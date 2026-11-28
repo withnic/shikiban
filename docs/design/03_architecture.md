@@ -144,10 +144,12 @@ shikiban/
 * `2026-11-28`: 最初は IDE ウィンドウへの吸着・追従と、IDE が開いているフォルダーの自動検出を MVP に入れていたが、外した。エージェントは外部ターミナルで動かすので、連動で得られるのは「パスを選ばなくて済む」「IDE の横に出る」だけで、そのために Win32 のウィンドウ追従・タイトル解析・IDE の状態ファイルの読み取りという壊れやすい部分を抱えることになる。ユーザーの本当の手間は「reifu new のあとターミナルを開いて Phase 0 をコピペすること」で、それはプロジェクト中心のアプリで解消できる。向きを逆にして、アプリからエディターを開く（「エディターで開く」）。
 * `2026-11-28`: 対話（Phase 0 / 機能追加）は外部ターミナル（Windows Terminal の新規タブ）で行う。エージェントに最初の指示を引数で渡して対話モードで起動する（例: `claude "<指示>"`、`codex "<指示>"`、`gemini -i "<指示>"`）。指示はプロンプトファイルの全文ではなく「ファイルを読んで従って」という短い固定の文字列にして、コマンドラインの長さ・エスケープ・文字コードの問題を避ける。
 * `2026-11-28`: 対話が終わったことは自動で検出しない（外部ターミナルのプロセスを追わない）。段階は `status` の取り直しで判定し、ウィンドウが前面に戻ったときにも取り直す。
-* `2026-11-28`: Antigravity の対話モードは `agy -i "<指示>"`（`--prompt-interactive`）で始める（agy 1.5.18 の `--help` で確認）。非対話の `--print` は値としてプロンプトを受け取り、stdin を読まない。ヘッドレスではコマンド実行の権限が自動で拒否されるので、`settings.json` の `permissions.allow` か `--dangerously-skip-permissions` が要る。
+* `2026-11-28`: Antigravity の対話モードは `agy -i "<指示>"`（`--prompt-interactive`）で始める（agy 1.5.18 / 1.5.19 の `--help` で確認）。非対話の `--print` は値としてプロンプトを受け取り、stdin を読まない。ヘッドレスではコマンド実行の権限が自動で拒否されるので、`settings.json` の `permissions.allow` か `--dangerously-skip-permissions` が要る。
 * `2026-11-28`: UI はフレームワークなしの TypeScript。右クリックメニューも HTML で作る（ネイティブメニューより見た目と挙動を制御しやすい）。画面が増えて辛くなったら、その時点でフレームワークを入れるか判断する。
 * `2026-11-28`: 設定は TOML（手で編集しやすく、コメントを書ける）。reifu の `.reifu.jsonc` とは別物。
 * `2026-11-28`: ランの寿命は shikiban に紐づく（`--cancel-on-stdin-eof` を使うので、shikiban が終わるとランも中止される）。ランを shikiban から切り離したくなったら、外部ターミナルで `reifu run` を起動する方式を足す。
 * `2026-11-28`: Tauri 2 の `app.path().app_config_dir()` は識別子（`dev.shikiban.app`）配下になるため、`%APPDATA%\shikiban\` に一致させる目的で `app.path().config_dir()?.join("shikiban")` を使う。
 * `2026-11-28`: ワークスペース列挙では `symlink_metadata` に加え、Windows の `FILE_ATTRIBUTE_REPARSE_POINT`（`0x0000_0400`）を検査してシンボリックリンクと NTFS ジャンクションの両方を辿らないようにする。
 * `2026-11-28`: TypeScript 7（`tsc --noEmit`）では CSS の副作用インポート（`import "./styles.css"`）に型宣言が必要なため、`ui/src/vite-env.d.ts` で `/// <reference types="vite/client" />` を読み込む。
+* `2026-11-28`: Windows の `PATH` 解決では、npm や VS Code が配置する拡張子なしの Git Bash 用シム（`claude`, `codex`, `code`, `zed`）を誤選択しないよう、拡張子なしのコマンド名は常に `PATHEXT`（既定 `.COM;.EXE;.BAT;.CMD`）を付与して通常ファイルを探索する。
+* `2026-11-28`: `.cmd` / `.bat` を `cmd.exe /d /c` で直接起動する際（`Console` / `DetachedGui`、例: `Microsoft VS Code\bin\code.cmd`）、実行ファイルパスと引数の両方に空白が含まれると `cmd.exe /c` が両端の `"` を剥がす Windows 仕様があるため、`shikiban-infra::launch` では危険文字（`"` を含む）を拒否済みの要素列を `CommandExt::raw_arg` で外側から二重引用（`""<cmd>" "<arg>""`）して渡す。また `CREATE_NEW_CONSOLE` 時は新しいコンソールウィンドウへ標準入出力を割り当てるため `Stdio::null()` を指定せず既定継承のままにする。

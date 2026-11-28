@@ -62,6 +62,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::add_project,
             commands::remove_project,
             commands::select_project,
+            commands::launch_agent,
+            commands::open_in_editor,
+            commands::list_dir,
         ])
         .run(tauri::generate_context!())?;
 

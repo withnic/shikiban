@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type LauncherKind = "windows_terminal" | "console";
+export type PromptKind = "phase0" | "add_feature";
+export type LaunchMode = "windows_terminal" | "console" | "detached_gui";
 
 export interface GeneralConfig {
   reifu_path: string;
@@ -48,6 +50,7 @@ export interface ConfigResponse {
   config_error: string | null;
   state_warning: string | null;
   config_path: string;
+  default_agent: string;
 }
 
 export interface ProjectListItem {
@@ -61,6 +64,26 @@ export interface ProjectListItem {
 export interface ProjectListResponse {
   projects: ProjectListItem[];
   selected: string | null;
+}
+
+export interface LaunchResult {
+  name: string;
+  cwd: string;
+  mode: LaunchMode;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_link: boolean;
+  outside_root: boolean;
+}
+
+export interface DirListing {
+  dir: string;
+  entries: DirEntry[];
+  truncated: number;
 }
 
 export type ErrorCode =
@@ -123,4 +146,27 @@ export async function removeProject(path: string): Promise<ProjectListResponse> 
 
 export async function selectProject(path: string): Promise<ProjectListResponse> {
   return invoke<ProjectListResponse>("select_project", { path });
+}
+
+export async function launchAgent(
+  agentId: string,
+  dir?: string,
+  prompt?: PromptKind,
+): Promise<LaunchResult> {
+  const payload: Record<string, unknown> = { agentId };
+  if (dir !== undefined) {
+    payload["dir"] = dir;
+  }
+  if (prompt !== undefined) {
+    payload["prompt"] = prompt;
+  }
+  return invoke<LaunchResult>("launch_agent", payload);
+}
+
+export async function openInEditor(editorId: string): Promise<LaunchResult> {
+  return invoke<LaunchResult>("open_in_editor", { editorId });
+}
+
+export async function listDir(dir: string): Promise<DirListing> {
+  return invoke<DirListing>("list_dir", { dir });
 }

@@ -7,9 +7,15 @@ publish.workspace = true
 
 [dependencies]
 dunce = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 shikiban-core = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 junction = { workspace = true }
 tempfile = { workspace = true }
+
+[[test]]
+name = "launch_console_test"
+harness = false

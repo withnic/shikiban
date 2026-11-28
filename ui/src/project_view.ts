@@ -1,0 +1,215 @@
+import type { AgentDef, Config, EditorDef, ProjectListItem } from "./api";
+import { type ProjectTreeState, renderFileTree } from "./tree";
+
+/**
+ * 有効なエージェントの中から既定選択 ID を決定する。
+ * `savedDefaultAgent` が有効なエージェントに一致すればそれを返し、なければ先頭、0 件なら null。
+ */
+export function resolveDefaultAgentId(
+  agents: readonly AgentDef[],
+  savedDefaultAgent: string,
+): string | null {
+  const enabled = agents.filter((a) => a.enabled);
+  if (enabled.length === 0) {
+    return null;
+  }
+  if (savedDefaultAgent.length > 0 && enabled.some((a) => a.id === savedDefaultAgent)) {
+    return savedDefaultAgent;
+  }
+  return enabled[0]?.id ?? null;
+}
+
+export function getEnabledEditors(editors: readonly EditorDef[]): EditorDef[] {
+  return editors.filter((e) => e.enabled);
+}
+
+export interface ProjectViewProps {
+  project: ProjectListItem | null;
+  config: Config | null;
+  selectedAgentId: string | null;
+  treeState: ProjectTreeState | null;
+}
+
+export interface ProjectViewCallbacks {
+  onSelectAgent: (agentId: string) => void;
+  onLaunchAgent: (agentId: string, dir?: string) => void;
+  onOpenEditor: (editorId: string) => void;
+  onToggleDir: (dirPath: string) => void;
+  onRefreshTree: () => void;
+  onFolderContextMenu: (dirPath: string, clientX: number, clientY: number) => void;
+}
+
+export function renderProjectView(
+  container: HTMLElement,
+  props: ProjectViewProps,
+  callbacks: ProjectViewCallbacks,
+): void {
+  container.replaceChildren();
+
+  const { project, config, selectedAgentId, treeState } = props;
+  if (project === null) {
+    const empty = document.createElement("p");
+    empty.className = "project-detail-empty";
+    empty.textContent = "左の一覧からプロジェクトを選択してください。";
+    container.appendChild(empty);
+    return;
+  }
+
+  // プロジェクトヘッダー
+  const header = document.createElement("header");
+  header.className = "project-header";
+
+  const title = document.createElement("h2");
+  title.className = "project-detail-title";
+  title.textContent = project.name;
+
+  const path = document.createElement("p");
+  path.className = "project-detail-path";
+  path.textContent = project.path;
+
+  header.append(title, path);
+  container.appendChild(header);
+
+  if (project.missing) {
+    const notice = document.createElement("div");
+    notice.className = "project-detail-missing";
+    notice.textContent =
+      "このフォルダーが見つかりません。移動・削除された場合は「一覧から外す」で登録を解除できます。";
+    container.appendChild(notice);
+    return;
+  }
+
+  // Phase 3 / 4 の段階表示・reifu パネル差し込み口
+  const stageSlot = document.createElement("div");
+  stageSlot.id = "project-stage-slot";
+  stageSlot.className = "project-stage-slot";
+  container.appendChild(stageSlot);
+
+  // エージェント起動・エディターで開くツールバー
+  if (config !== null) {
+    const toolbar = document.createElement("section");
+    toolbar.className = "project-actions";
+    toolbar.setAttribute("aria-label", "プロジェクト操作");
+
+    // エージェント起動グループ
+    const agentGroup = document.createElement("div");
+    agentGroup.className = "action-group";
+
+    const enabledAgents = config.agents.filter((a) => a.enabled);
+    if (enabledAgents.length === 0) {
+      const hint = document.createElement("span");
+      hint.className = "action-hint";
+      hint.textContent = "設定でエージェントを有効にしてください";
+      agentGroup.appendChild(hint);
+    } else {
+      const label = document.createElement("label");
+      label.className = "action-label";
+      label.htmlFor = "agent-select";
+      label.textContent = "エージェント:";
+
+      const select = document.createElement("select");
+      select.id = "agent-select";
+      select.className = "select";
+
+      const effectiveId =
+        selectedAgentId !== null && enabledAgents.some((a) => a.id === selectedAgentId)
+          ? selectedAgentId
+          : enabledAgents[0]!.id;
+
+      for (const agent of enabledAgents) {
+        const opt = document.createElement("option");
+        opt.value = agent.id;
+        opt.textContent = agent.name;
+        opt.selected = agent.id === effectiveId;
+        select.appendChild(opt);
+      }
+
+      select.addEventListener("change", () => {
+        callbacks.onSelectAgent(select.value);
+      });
+
+      const launchBtn = document.createElement("button");
+      launchBtn.id = "launch-agent-btn";
+      launchBtn.type = "button";
+      launchBtn.className = "btn btn-primary";
+      launchBtn.textContent = "エージェントを起動";
+      launchBtn.addEventListener("click", () => {
+        callbacks.onLaunchAgent(select.value);
+      });
+
+      agentGroup.append(label, select, launchBtn);
+    }
+
+    // エディター起動グループ
+    const editorGroup = document.createElement("div");
+    editorGroup.className = "action-group";
+
+    const enabledEditors = getEnabledEditors(config.editors);
+    if (enabledEditors.length > 0) {
+      const editorLabel = document.createElement("span");
+      editorLabel.className = "action-label";
+      editorLabel.textContent = "エディターで開く:";
+      editorGroup.appendChild(editorLabel);
+
+      for (const editor of enabledEditors) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.textContent = editor.name;
+        btn.addEventListener("click", () => {
+          callbacks.onOpenEditor(editor.id);
+        });
+        editorGroup.appendChild(btn);
+      }
+    }
+
+    toolbar.append(agentGroup, editorGroup);
+    container.appendChild(toolbar);
+  }
+
+  // Phase 3 の reifu パネル差し込み口
+  const reifuSlot = document.createElement("div");
+  reifuSlot.id = "project-reifu-slot";
+  reifuSlot.className = "project-reifu-slot";
+  container.appendChild(reifuSlot);
+
+  // ファイルツリーセクション
+  const treeSection = document.createElement("section");
+  treeSection.className = "tree-section";
+  treeSection.setAttribute("aria-label", "ファイルツリー");
+
+  const treeHeader = document.createElement("div");
+  treeHeader.className = "tree-header";
+
+  const treeTitle = document.createElement("h3");
+  treeTitle.className = "tree-title";
+  treeTitle.textContent = "ファイル";
+
+  const treeHint = document.createElement("span");
+  treeHint.className = "tree-hint";
+  treeHint.textContent = "フォルダーを右クリックしてエージェントを起動できます";
+
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "btn";
+  refreshBtn.textContent = "再読み込み";
+  refreshBtn.addEventListener("click", () => {
+    callbacks.onRefreshTree();
+  });
+
+  treeHeader.append(treeTitle, treeHint, refreshBtn);
+
+  const treeBody = document.createElement("div");
+  treeBody.id = "file-tree-body";
+  treeBody.className = "tree-body";
+
+  if (treeState !== null) {
+    renderFileTree(treeBody, project.path, treeState, {
+      onToggleDir: callbacks.onToggleDir,
+      onFolderContextMenu: callbacks.onFolderContextMenu,
+    });
+  }
+
+  treeSection.append(treeHeader, treeBody);
+  container.appendChild(treeSection);
+}

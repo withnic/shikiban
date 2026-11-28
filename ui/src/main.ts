@@ -1,16 +1,37 @@
 import "./styles.css";
 import {
+  type Config,
   type ProjectListItem,
   type ProjectListResponse,
   addProject,
   getConfig,
+  launchAgent,
+  listDir,
   listProjects,
+  openInEditor,
   pickProjectFolder,
   removeProject,
   selectProject,
 } from "./api";
-import { buildProjectRows, findSelectedProject, renderProjectList } from "./projects";
+import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
+import { renderProjectView, resolveDefaultAgentId } from "./project_view";
+import {
+  buildProjectRows,
+  findSelectedProject,
+  normalizePathKey,
+  renderProjectList,
+} from "./projects";
 import { formatError, showToast } from "./toast";
+import {
+  type TreeStateStore,
+  applyDirListing,
+  clearProjectTreeListings,
+  getOrCreateProjectTreeState,
+  markDirError,
+  markDirLoading,
+  renderFileTree,
+  toggleDirExpanded,
+} from "./tree";
 
 function getRequiredElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -27,37 +48,168 @@ const projectListEl = getRequiredElement<HTMLUListElement>("project-list");
 const projectDetailEl = getRequiredElement<HTMLElement>("project-detail");
 const toastContainer = getRequiredElement<HTMLDivElement>("toast-container");
 
+let currentConfig: Config | null = null;
+let selectedAgentId: string | null = null;
 let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
 let latestListRequestId = 0;
 
-function renderDetail(project: ProjectListItem | null): void {
-  projectDetailEl.replaceChildren();
+const treeStore: TreeStateStore = new Map();
+const contextMenu = new ContextMenuController();
 
-  if (project === null) {
-    const empty = document.createElement("p");
-    empty.className = "project-detail-empty";
-    empty.textContent = "左の一覧からプロジェクトを選択してください。";
-    projectDetailEl.appendChild(empty);
+function getSelectedProject(): ProjectListItem | null {
+  return findSelectedProject(currentProjects, currentSelected);
+}
+
+function rerenderTreeOnly(): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) {
     return;
   }
+  const treeBody = document.getElementById("file-tree-body");
+  if (treeBody === null) {
+    return;
+  }
+  const treeState = getOrCreateProjectTreeState(treeStore, project.path);
+  renderFileTree(treeBody, project.path, treeState, {
+    onToggleDir: (dirPath) => handleToggleDir(project.path, dirPath),
+    onFolderContextMenu: (dirPath, x, y) => handleFolderContextMenu(dirPath, x, y),
+  });
+}
 
-  const title = document.createElement("h2");
-  title.className = "project-detail-title";
-  title.textContent = project.name;
+function renderDetail(project: ProjectListItem | null): void {
+  contextMenu.close();
+  const treeState =
+    project !== null && !project.missing
+      ? getOrCreateProjectTreeState(treeStore, project.path)
+      : null;
 
-  const path = document.createElement("p");
-  path.className = "project-detail-path";
-  path.textContent = project.path;
+  renderProjectView(
+    projectDetailEl,
+    {
+      project,
+      config: currentConfig,
+      selectedAgentId,
+      treeState,
+    },
+    {
+      onSelectAgent: (agentId) => {
+        selectedAgentId = agentId;
+      },
+      onLaunchAgent: (agentId, dir) => {
+        void handleLaunchAgent(agentId, dir);
+      },
+      onOpenEditor: (editorId) => {
+        void handleOpenEditor(editorId);
+      },
+      onToggleDir: (dirPath) => {
+        if (project !== null) {
+          handleToggleDir(project.path, dirPath);
+        }
+      },
+      onRefreshTree: () => {
+        if (project !== null) {
+          handleRefreshTree(project.path);
+        }
+      },
+      onFolderContextMenu: (dirPath, x, y) => {
+        handleFolderContextMenu(dirPath, x, y);
+      },
+    },
+  );
 
-  projectDetailEl.append(title, path);
+  if (project !== null && !project.missing && treeState !== null) {
+    const rootKey = normalizePathKey(project.path);
+    if (!treeState.listings.has(rootKey) && !treeState.loading.has(rootKey)) {
+      void loadDirForProject(project.path, project.path);
+    }
+  }
+}
 
-  if (project.missing) {
-    const notice = document.createElement("div");
-    notice.className = "project-detail-missing";
-    notice.textContent =
-      "このフォルダーが見つかりません。移動・削除された場合は「一覧から外す」で登録を解除できます。";
-    projectDetailEl.appendChild(notice);
+async function loadDirForProject(projectPath: string, dirPath: string): Promise<void> {
+  const treeState = getOrCreateProjectTreeState(treeStore, projectPath);
+  markDirLoading(treeState, dirPath);
+  if (isCurrentProject(projectPath)) {
+    rerenderTreeOnly();
+  }
+
+  try {
+    const listing = await listDir(dirPath);
+    applyDirListing(treeState, listing);
+  } catch (err) {
+    const formatted = formatError(err);
+    markDirError(treeState, dirPath, formatted.text);
+    showToast(toastContainer, formatted.text, "error");
+  }
+
+  if (isCurrentProject(projectPath)) {
+    rerenderTreeOnly();
+  }
+}
+
+function isCurrentProject(projectPath: string): boolean {
+  return (
+    currentSelected !== null &&
+    normalizePathKey(currentSelected) === normalizePathKey(projectPath)
+  );
+}
+
+function handleToggleDir(projectPath: string, dirPath: string): void {
+  const treeState = getOrCreateProjectTreeState(treeStore, projectPath);
+  const { shouldLoad } = toggleDirExpanded(treeState, dirPath);
+  rerenderTreeOnly();
+  if (shouldLoad) {
+    void loadDirForProject(projectPath, dirPath);
+  }
+}
+
+function handleRefreshTree(projectPath: string): void {
+  const treeState = getOrCreateProjectTreeState(treeStore, projectPath);
+  // 既に展開されていたディレクトリの元パスをキャッシュから回収しておく
+  const expandedPaths: string[] = [];
+  for (const listing of treeState.listings.values()) {
+    for (const entry of listing.entries) {
+      if (entry.is_dir && !entry.outside_root && treeState.expanded.has(normalizePathKey(entry.path))) {
+        expandedPaths.push(entry.path);
+      }
+    }
+  }
+  clearProjectTreeListings(treeState);
+  rerenderTreeOnly();
+  void loadDirForProject(projectPath, projectPath);
+  for (const dirPath of expandedPaths) {
+    void loadDirForProject(projectPath, dirPath);
+  }
+}
+
+function handleFolderContextMenu(dirPath: string, clientX: number, clientY: number): void {
+  if (currentConfig === null) {
+    return;
+  }
+  const items = buildFolderContextMenuItems(currentConfig.agents, dirPath);
+  contextMenu.open(clientX, clientY, items, (item) => {
+    void handleLaunchAgent(item.agentId, item.targetDir);
+  });
+}
+
+async function handleLaunchAgent(agentId: string, dir?: string): Promise<void> {
+  try {
+    const res = await launchAgent(agentId, dir);
+    selectedAgentId = agentId;
+    showToast(toastContainer, `${res.name} を起動しました`, "info");
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  }
+}
+
+async function handleOpenEditor(editorId: string): Promise<void> {
+  try {
+    const res = await openInEditor(editorId);
+    showToast(toastContainer, `${res.name} で開きました`, "info");
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
   }
 }
 
@@ -132,6 +284,9 @@ async function init(): Promise<void> {
 
   try {
     const cfgRes = await getConfig();
+    currentConfig = cfgRes.config;
+    selectedAgentId = resolveDefaultAgentId(cfgRes.config.agents, cfgRes.default_agent);
+
     if (cfgRes.config_error !== null) {
       configErrorBanner.hidden = false;
       configErrorBanner.textContent = `設定ファイルの読み込みエラー（既定値で動作中）: ${cfgRes.config_error}（${cfgRes.config_path}）`;

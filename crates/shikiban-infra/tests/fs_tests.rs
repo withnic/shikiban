@@ -2,7 +2,9 @@ use std::fs;
 
 use shikiban_core::error::ErrorCode;
 use shikiban_core::path_policy::{resolve_project_dir, resolve_within_root, FsProbe};
-use shikiban_infra::fs::{discover_workspace_projects, is_symlink_or_junction, OsFsProbe};
+use shikiban_infra::fs::{
+    discover_workspace_projects, is_symlink_or_junction, list_dir, OsFsProbe, MAX_TREE_ENTRIES,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -89,4 +91,113 @@ fn resolve_within_root_rejects_real_ntfs_junction_escape() {
     let err = resolve_within_root(proj_str, escape_str, &OsFsProbe)
         .expect_err("junction escaping project must be rejected");
     assert_eq!(err.code, ErrorCode::PathOutsideRoot);
+}
+
+#[test]
+fn list_dir_sorts_folders_first_filters_hidden_and_marks_junctions() {
+    let project = tempdir().expect("project");
+    let outside = tempdir().expect("outside");
+
+    fs::create_dir(project.path().join(".git")).unwrap();
+    fs::create_dir(project.path().join("node_modules")).unwrap();
+    fs::create_dir(project.path().join("Zeta")).unwrap();
+    fs::create_dir(project.path().join("alpha")).unwrap();
+    fs::write(project.path().join("README.md"), "hi").unwrap();
+    fs::write(project.path().join("a.txt"), "a").unwrap();
+    fs::write(project.path().join(".hidden_file"), "h").unwrap();
+
+    // プロジェクト内を指すジャンクション -> is_link = true, outside_root = false
+    let inside_link = project.path().join("link_inside");
+    junction::create(project.path().join("alpha"), &inside_link).expect("inside junction");
+
+    // プロジェクト外を指すジャンクション -> is_link = true, outside_root = true
+    let outside_link = project.path().join("link_outside");
+    junction::create(outside.path(), &outside_link).expect("outside junction");
+
+    let proj_str = project.path().to_str().unwrap();
+    let hidden = vec![
+        ".git".to_string(),
+        "node_modules".to_string(),
+        ".hidden_file".to_string(),
+    ];
+
+    let listing = list_dir(proj_str, proj_str, &hidden).expect("list_dir");
+    assert_eq!(listing.truncated, 0);
+
+    let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+    // フォルダーが先（alpha, link_inside, link_outside, Zeta）、次にファイル（a.txt, README.md）
+    assert_eq!(
+        names,
+        vec![
+            "alpha",
+            "link_inside",
+            "link_outside",
+            "Zeta",
+            "a.txt",
+            "README.md"
+        ]
+    );
+
+    let inside_entry = listing
+        .entries
+        .iter()
+        .find(|e| e.name == "link_inside")
+        .unwrap();
+    assert!(inside_entry.is_dir);
+    assert!(inside_entry.is_link);
+    assert!(!inside_entry.outside_root);
+
+    let outside_entry = listing
+        .entries
+        .iter()
+        .find(|e| e.name == "link_outside")
+        .unwrap();
+    assert!(outside_entry.is_dir);
+    assert!(outside_entry.is_link);
+    assert!(outside_entry.outside_root);
+
+    let normal_dir = listing.entries.iter().find(|e| e.name == "alpha").unwrap();
+    assert!(normal_dir.is_dir);
+    assert!(!normal_dir.is_link);
+    assert!(!normal_dir.outside_root);
+
+    // プロジェクト外の dir、およびプロジェクト外を指すジャンクションの展開は拒否される
+    let outside_err = list_dir(proj_str, outside.path().to_str().unwrap(), &hidden)
+        .expect_err("outside dir must be rejected");
+    assert_eq!(outside_err.code, ErrorCode::PathOutsideRoot);
+
+    let junction_err = list_dir(proj_str, outside_link.to_str().unwrap(), &hidden)
+        .expect_err("outside junction dir must be rejected");
+    assert_eq!(junction_err.code, ErrorCode::PathOutsideRoot);
+
+    let traversal = format!(r"{}\..", proj_str);
+    let traversal_err =
+        list_dir(proj_str, &traversal, &hidden).expect_err(".. traversal must be rejected");
+    assert_eq!(traversal_err.code, ErrorCode::PathOutsideRoot);
+}
+
+#[test]
+fn list_dir_caps_at_2000_entries_and_reports_truncated_count() {
+    let project = tempdir().expect("project");
+    let many_dir = project.path().join("many");
+    fs::create_dir(&many_dir).unwrap();
+
+    // フォルダー 1 つ + ファイル 2,004 個 = 2,005 個
+    fs::create_dir(many_dir.join("z_folder")).unwrap();
+    for i in 0..2_004 {
+        let file = many_dir.join(format!("file_{i:04}.txt"));
+        fs::File::create(file).unwrap();
+    }
+
+    let proj_str = project.path().to_str().unwrap();
+    let many_str = many_dir.to_str().unwrap();
+
+    let listing = list_dir(proj_str, many_str, &[]).expect("list_dir many");
+    assert_eq!(listing.entries.len(), MAX_TREE_ENTRIES);
+    assert_eq!(listing.truncated, 5);
+    // ソート後に上限を適用するため、先頭はフォルダーになる
+    assert_eq!(listing.entries[0].name, "z_folder");
+    assert!(listing.entries[0].is_dir);
+    assert_eq!(listing.entries[1].name, "file_0000.txt");
+    assert_eq!(listing.entries[1_999].name, "file_1998.txt");
 }
