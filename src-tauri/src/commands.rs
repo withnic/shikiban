@@ -1080,6 +1080,43 @@ mod tests {
     }
 
     #[test]
+    fn git_commands_only_target_the_selected_project() {
+        let tmp = tempdir().unwrap();
+        let base = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let selected = join_child_path(&base, "selected");
+        let other = join_child_path(&base, "other");
+        fs::create_dir(&selected).unwrap();
+        fs::create_dir(&other).unwrap();
+
+        let runtime = ManagedRuntime(std::sync::Mutex::new(test_runtime(&tmp.path().join("app"))));
+        assert!(project_git_context(&runtime, &selected).is_err());
+
+        runtime
+            .0
+            .lock()
+            .unwrap()
+            .state
+            .select_project(&selected, "2026-11-28T00:00:00Z")
+            .unwrap();
+        let (_, _, root) = project_git_context(&runtime, &selected).unwrap();
+        assert_eq!(normalize_path_key(&root), normalize_path_key(&selected));
+        assert_eq!(
+            project_git_context(&runtime, &other).unwrap_err().code,
+            ErrorCode::PathOutsideRoot
+        );
+        assert_eq!(
+            project_git_context(&runtime, r"\\server\share\selected")
+                .unwrap_err()
+                .code,
+            ErrorCode::PathInvalid
+        );
+        assert_eq!(
+            require_git_root(&selected).unwrap_err().code,
+            ErrorCode::GitFailed
+        );
+    }
+
+    #[test]
     fn invalid_setup_paths_never_start_reifu() {
         let tmp = tempdir().unwrap();
         let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();

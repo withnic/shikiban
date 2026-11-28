@@ -16,6 +16,10 @@
 * **Phase 3 で用意済みの run 向け土台**:
   * `shikiban-core::reifu`: `RunOptions`、`args_run`、`RunEvent` / `RunEventType` / `PhaseStatus` / `RunPlan` / `RunState` / `PhaseRunRecord`、`parse_run_event_line`（`schema_version == 1` 検査・未知 `type` / `status` の `Other` フォールバック）、`classify_exit_code(ReifuCommandKind::Run, ...)`。
   * `shikiban-infra::exec::ProjectBusyTracker`: `ActiveOp::Run` バリアントと `is_running(project_dir)` が用意済み（`ReifuClient::is_project_running` 経由で `get_project_status` の `Stage::Running` 判定へ接続済み）。
+* **Phase 4 で用意済みの差し込み口**:
+  * `ui/src/reifu_panel.ts` の `buildActionButton` は `start_run` / `resume_run` / `cancel_run` をまだ表示だけにしている。`StageSlotCallbacks.onSetupAction(kind)`（`main.ts` の `rerenderStageSlotOnly`）に分岐を足せば有効化できる。
+  * ダイアログの部品は `ui/src/dialog.ts`（`openDialog` / `dialogButton` / `dialogText` / `dialogField`）。IPC の重い処理は `src-tauri::commands::run_blocking` で `spawn_blocking` に逃がしている。
+  * Git 操作の IPC は `project_git_context` で選択中のプロジェクトに限定している。ラン系の IPC も同じ方針で選択中のプロジェクトだけを対象にする。
   * `crates/fake-reifu`: `run` サブコマンド用に `ok`、`run_blocked`、`run_cancel_on_eof`、`run_hang_on_eof`、`schema_v2`、`--dry-run`（`run_plan`）シナリオを用意済み。
 
 ## 3. 今回の実装タスク

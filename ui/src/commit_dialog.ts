@@ -62,7 +62,8 @@ export function showCommitDialog(project: string, onCommitted: () => void): void
           error.textContent = formatError(err).text;
         } finally {
           pending = false;
-          commit.disabled = close.disabled = message.disabled = false;
+          close.disabled = message.disabled = false;
+          commit.disabled = !validCommitMessage(message.value);
         }
       }
     } catch (err) {
