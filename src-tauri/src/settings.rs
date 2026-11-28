@@ -77,9 +77,11 @@ pub async fn save_config(settings: SettingsInput, app: AppHandle) -> CommandResu
     run_blocking(move || {
         let managed = app.state::<ManagedRuntime>();
         let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
-        apply_settings(&mut runtime, settings, |response| {
+        let response = apply_settings(&mut runtime, settings, |response| {
             let _ = app.emit("config-changed", response);
-        })
+        })?;
+        crate::executables::schedule(&app, response.config.clone())?;
+        Ok(response)
     })
     .await
 }
@@ -95,14 +97,22 @@ fn reload(runtime: &mut AppRuntime) -> ConfigResponse {
     config_response(runtime)
 }
 
+fn reload_and_detect<R: tauri::Runtime>(
+    runtime: &mut AppRuntime,
+    app: &AppHandle<R>,
+) -> CommandResult<ConfigResponse> {
+    let response = reload(runtime);
+    let _ = app.emit("config-changed", &response);
+    crate::executables::schedule(app, response.config.clone())?;
+    Ok(response)
+}
+
 #[tauri::command]
 pub async fn reload_config(app: AppHandle) -> CommandResult<ConfigResponse> {
     run_blocking(move || {
         let managed = app.state::<ManagedRuntime>();
         let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
-        let response = reload(&mut runtime);
-        let _ = app.emit("config-changed", &response);
-        Ok(response)
+        reload_and_detect(&mut runtime, &app)
     })
     .await
 }
@@ -258,5 +268,77 @@ mod tests {
         changed.tree.hidden = vec!["target".into()];
         let saved = apply_settings(&mut runtime, changed, |_| {}).unwrap();
         assert_eq!(saved.config.tree.hidden, ["target"]);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn startup_and_reload_publish_executable_detections() {
+        use crate::executables::{schedule, DetectionGeneration};
+        use serde_json::{json, Value};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::Listener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(tmp.path());
+        let fake_git = tmp.path().join("git.exe");
+        let fake_reifu = tmp.path().join("reifu.exe");
+        std::fs::write(&fake_git, []).unwrap();
+        std::fs::write(&fake_reifu, []).unwrap();
+        let git = dunce_path(&fake_git);
+        let reifu = dunce_path(&fake_reifu);
+        runtime.config.general.git_path = git.clone();
+        runtime.config.general.reifu_path = reifu;
+        // Use absolute paths for every enabled tool so the test never probes host PATH.
+        for agent in &mut runtime.config.agents {
+            agent.command[0] = tmp.path().join("missing.exe").display().to_string();
+        }
+        for editor in &mut runtime.config.editors {
+            editor.command[0] = git.clone();
+        }
+        runtime
+            .config_store
+            .save(&runtime.config, &OsFsProbe)
+            .unwrap();
+
+        let app = tauri::test::mock_app();
+        app.manage(DetectionGeneration::default());
+        let (tx, rx) = mpsc::channel();
+        app.listen("executables-detected", move |event| {
+            tx.send(serde_json::from_str::<Vec<Value>>(event.payload()).unwrap())
+                .unwrap();
+        });
+        let read = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        schedule(app.handle(), runtime.config.clone()).unwrap();
+        let startup = read();
+        assert_eq!(
+            startup[1],
+            json!({
+                "kind": "git", "id": "git", "name": "Git", "status": "found",
+                "path": git, "source": "config",
+            })
+        );
+        assert!(startup.iter().any(|row| row["kind"] == "agent"
+            && row["status"] == "not_found"
+            && row["source"].is_null()
+            && row["path"].is_null()));
+        assert!(startup
+            .iter()
+            .any(|row| row["kind"] == "editor" && row["status"] == "found"));
+
+        let mut edited = runtime.config.clone();
+        for editor in &mut edited.editors {
+            editor.enabled = false;
+        }
+        runtime.config_store.save(&edited, &OsFsProbe).unwrap();
+        reload_and_detect(&mut runtime, app.handle()).unwrap();
+        let reloaded = read();
+        assert!(!reloaded.iter().any(|row| row["kind"] == "editor"));
+        assert_eq!(reloaded[1], startup[1]);
+    }
+
+    #[cfg(windows)]
+    fn dunce_path(path: &std::path::Path) -> String {
+        use shikiban_core::path_policy::FsProbe;
+        OsFsProbe.canonicalize(path.to_str().unwrap()).unwrap()
     }
 }

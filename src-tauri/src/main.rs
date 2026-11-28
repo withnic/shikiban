@@ -3,6 +3,7 @@
 mod app;
 mod commands;
 mod error;
+mod executables;
 mod runs;
 mod settings;
 

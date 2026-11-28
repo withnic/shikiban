@@ -19,3 +19,6 @@ tauri-plugin-single-instance = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+tauri = { workspace = true, features = ["test"] }

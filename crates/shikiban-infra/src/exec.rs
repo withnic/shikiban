@@ -1,16 +1,15 @@
 use std::collections::HashMap;
 use std::env;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::path_policy::{
-    has_control_chars, is_local_absolute_path, is_unc_path, normalize_path_key,
-};
+use shikiban_core::executables::{goland_version, known_locations, InstallLocation};
+use shikiban_core::path_policy::{has_control_chars, is_local_absolute_path, normalize_path_key};
 
 /// 単発コマンド実行エラー時の stderr 末尾行数（02 §5.2）。
 pub const STDERR_TAIL_LINES: usize = 20;
@@ -74,69 +73,221 @@ impl From<ExecError> for UiError {
     }
 }
 
-/// 現在の環境変数 `PATH` / `PATHEXT` を使って実行ファイルを解決する。
-pub fn resolve_executable(program: &str) -> Result<String, UiError> {
-    let path_env = env::var("PATH").ok();
-    let pathext_env = env::var("PATHEXT").ok();
-    resolve_executable_with_env(program, path_env.as_deref(), pathext_env.as_deref())
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutableSource {
+    Config,
+    Path,
+    Known,
 }
 
-/// 指定された `PATH` / `PATHEXT` 文字列を使って実行ファイルを解決する（テストで環境変数を汚さないための API）。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedExecutable {
+    pub path: String,
+    pub source: ExecutableSource,
+}
+
+pub fn resolve_executable(program: &str) -> Result<String, UiError> {
+    resolve_executable_details(program).map(|found| found.path)
+}
+
+pub fn resolve_executable_details(program: &str) -> Result<ResolvedExecutable, UiError> {
+    resolve_executable_with(
+        program,
+        |key| env::var(key).ok(),
+        canonical_local_file,
+        read_directory_names,
+    )
+}
+
+pub(crate) fn resolve_required_exe(
+    configured_path: &str,
+    default: &str,
+    error_code: ErrorCode,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Result<ResolvedExecutable, UiError> {
+    let configured_path = configured_path.trim();
+    let program = if configured_path.is_empty() {
+        default
+    } else {
+        configured_path
+    };
+    let is_exe = |path: &Path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    };
+    let result = if configured_path.is_empty()
+        || (is_local_absolute_path(program) && is_exe(Path::new(program)))
+    {
+        resolve_executable_with(
+            program,
+            get_env,
+            |path| canonical_local_file(path).filter(|path| is_exe(Path::new(path))),
+            read_directory_names,
+        )
+    } else {
+        Err(command_not_found(program, &[]))
+    };
+    result.map_err(|err| UiError::new(error_code, err.message))
+}
+
+/// PATH/PATHEXT だけを差し替える既存の API。絶対パスの拡張子補完にも対応する。
 pub fn resolve_executable_with_env(
     program: &str,
     path_env: Option<&str>,
     pathext_env: Option<&str>,
 ) -> Result<String, UiError> {
-    if program.is_empty() || has_control_chars(program) || is_unc_path(program) {
-        return Err(command_not_found(program));
-    }
-
-    let exts = parse_pathext(pathext_env);
-
-    // パス区切りを含む場合は絶対パスとして直接確認（相対パスは拒否）。
-    if program.contains('\\') || program.contains('/') {
-        if !is_local_absolute_path(program) {
-            return Err(command_not_found(program));
-        }
-        return resolve_in_direct_path(Path::new(program), &exts)
-            .ok_or_else(|| command_not_found(program));
-    }
-
-    if program == "." || program == ".." || program.contains(':') {
-        return Err(command_not_found(program));
-    }
-
-    let Some(path_str) = path_env else {
-        return Err(command_not_found(program));
-    };
-
-    let has_exec_ext = has_executable_extension(Path::new(program), &exts);
-
-    for dir in env::split_paths(path_str) {
-        let Some(dir_str) = dir.to_str() else {
-            continue;
-        };
-        // UNC や相対パス（`.` 等）にはファイルシステムアクセス自体を行わない。
-        if !is_local_absolute_path(dir_str) || is_unc_path(dir_str) {
-            continue;
-        }
-        if has_exec_ext {
-            let candidate = dir.join(program);
-            if let Some(canon) = canonical_local_file(&candidate) {
-                return Ok(canon);
-            }
-        }
-        for ext in &exts {
-            let candidate = dir.join(format!("{program}{ext}"));
-            if let Some(canon) = canonical_local_file(&candidate) {
-                return Ok(canon);
+    let result = resolve_executable_with(
+        program,
+        |key| match key {
+            "PATH" => path_env.map(str::to_owned),
+            "PATHEXT" => pathext_env.map(str::to_owned),
+            _ => None,
+        },
+        canonical_local_file,
+        read_directory_names,
+    );
+    if result.is_err()
+        && is_local_absolute_path(program)
+        && Path::new(program).extension().is_none()
+    {
+        for ext in parse_pathext(pathext_env) {
+            if let Some(path) = canonical_local_file(Path::new(&format!("{program}{ext}"))) {
+                return Ok(path);
             }
         }
     }
-
-    Err(command_not_found(program))
+    result.map(|found| found.path)
 }
 
+/// 環境とファイルシステムを差し替えて解決する。ファイルの確認は通常ファイルの
+/// 正規化済みローカルパスを返し、ディレクトリの列挙は直下の名前だけを返す。
+pub fn resolve_executable_with(
+    program: &str,
+    get_env: impl Fn(&str) -> Option<String>,
+    canonical_file: impl Fn(&Path) -> Option<String>,
+    directory_names: impl Fn(&Path) -> Vec<String>,
+) -> Result<ResolvedExecutable, UiError> {
+    let mut searched = Vec::new();
+    if program.is_empty() || has_control_chars(program) {
+        return Err(command_not_found(program, &searched));
+    }
+
+    if program.contains(['\\', '/']) {
+        if is_local_absolute_path(program) {
+            searched.push(program.to_owned());
+            let path = Path::new(program);
+            if has_executable_extension(path, &[])
+                || (path.extension().is_some()
+                    && has_executable_extension(
+                        path,
+                        &parse_pathext(get_env("PATHEXT").as_deref()),
+                    ))
+            {
+                if let Some(path) = canonical_file(path) {
+                    return Ok(ResolvedExecutable {
+                        path,
+                        source: ExecutableSource::Config,
+                    });
+                }
+            }
+        }
+        return Err(command_not_found(program, &searched));
+    }
+    if program == "." || program == ".." || program.contains(':') {
+        return Err(command_not_found(program, &searched));
+    }
+
+    let exts = parse_pathext(get_env("PATHEXT").as_deref());
+    let mut names = Vec::new();
+    if has_executable_extension(Path::new(program), &exts) {
+        names.push(program.to_owned());
+    }
+    names.extend(exts.iter().map(|ext| format!("{program}{ext}")));
+
+    if let Some(path) = get_env("PATH") {
+        for dir in env::split_paths(&path) {
+            if !dir.to_str().is_some_and(is_local_absolute_path) {
+                continue;
+            }
+            searched.push(format!("PATH: {}", dir.display()));
+            for name in &names {
+                if let Some(path) = canonical_file(&dir.join(name)) {
+                    return Ok(ResolvedExecutable {
+                        path,
+                        source: ExecutableSource::Path,
+                    });
+                }
+            }
+        }
+    }
+
+    for location in known_locations(program) {
+        let (variable, relative) = match location {
+            InstallLocation::File(variable, relative) => (*variable, *relative),
+            InstallLocation::VersionedGoLand => ("ProgramFiles", "JetBrains"),
+        };
+        let Some(root) = get_env(variable).filter(|root| is_local_absolute_path(root)) else {
+            continue;
+        };
+        let candidate = Path::new(&root).join(relative);
+        match location {
+            InstallLocation::File(..) => {
+                searched.push(candidate.display().to_string());
+                if let Some(found) = known_file(&candidate, &canonical_file) {
+                    return Ok(found);
+                }
+            }
+            InstallLocation::VersionedGoLand => {
+                searched.push(
+                    candidate
+                        .join("GoLand */bin/goland64.exe")
+                        .display()
+                        .to_string(),
+                );
+                let mut versions: Vec<_> = directory_names(&candidate)
+                    .into_iter()
+                    .filter_map(|name| Some((goland_version(&name)?, name)))
+                    .collect();
+                versions.sort_unstable_by(|left, right| right.cmp(left));
+                for (_, name) in versions {
+                    if let Some(found) = known_file(
+                        &candidate.join(name).join("bin/goland64.exe"),
+                        &canonical_file,
+                    ) {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
+
+    Err(command_not_found(program, &searched))
+}
+
+fn known_file(
+    path: &Path,
+    canonical_file: impl Fn(&Path) -> Option<String>,
+) -> Option<ResolvedExecutable> {
+    let path = canonical_file(path)?;
+    let ext = Path::new(&path).extension()?.to_str()?;
+    (ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("cmd")).then_some(
+        ResolvedExecutable {
+            path,
+            source: ExecutableSource::Known,
+        },
+    )
+}
+
+fn read_directory_names(path: &Path) -> Vec<String> {
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
 fn has_executable_extension(path: &Path, exts: &[String]) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -149,22 +300,6 @@ fn has_executable_extension(path: &Path, exts: &[String]) -> bool {
         )
 }
 
-fn resolve_in_direct_path(path: &Path, exts: &[String]) -> Option<String> {
-    if has_executable_extension(path, exts) {
-        if let Some(canon) = canonical_local_file(path) {
-            return Some(canon);
-        }
-    }
-    let base = path.as_os_str().to_string_lossy();
-    for ext in exts {
-        let candidate = PathBuf::from(format!("{base}{ext}"));
-        if let Some(canon) = canonical_local_file(&candidate) {
-            return Some(canon);
-        }
-    }
-    None
-}
-
 fn canonical_local_file(path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
@@ -174,7 +309,7 @@ fn canonical_local_file(path: &Path) -> Option<String> {
         return None;
     }
     let s = canon.to_str()?;
-    if !is_local_absolute_path(s) || is_unc_path(s) {
+    if !is_local_absolute_path(s) {
         return None;
     }
     Some(s.to_string())
@@ -187,7 +322,12 @@ fn parse_pathext(pathext_env: Option<&str>) -> Vec<String> {
     let mut exts = Vec::new();
     for part in raw.split(';') {
         let trimmed = part.trim();
-        if trimmed.is_empty() {
+        if !trimmed
+            .trim_start_matches('.')
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+            || trimmed.trim_start_matches('.').is_empty()
+        {
             continue;
         }
         let normalized = if trimmed.starts_with('.') {
@@ -212,10 +352,10 @@ fn parse_pathext(pathext_env: Option<&str>) -> Vec<String> {
     }
 }
 
-fn command_not_found(program: &str) -> UiError {
+fn command_not_found(program: &str, searched: &[String]) -> UiError {
     UiError::new(
         ErrorCode::CommandNotFound,
-        format!("実行ファイル '{program}' が見つかりません"),
+        format!("実行ファイル '{program}' が見つかりません。探した場所: {}。設定で絶対パスを指定できます", if searched.is_empty() { "なし".into() } else { searched.join("、") }),
     )
 }
 
@@ -413,5 +553,133 @@ impl ProjectBusyTracker {
 
     pub fn is_running(&self, project_dir: &str) -> bool {
         self.active_op(project_dir) == Some(ActiveOp::Run)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod detection_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn fake_file(root: &Path, relative: &str) -> PathBuf {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, []).unwrap();
+        path
+    }
+
+    fn resolve(program: &str, vars: &[(&str, &Path)]) -> Result<ResolvedExecutable, UiError> {
+        resolve_executable_with(
+            program,
+            |key| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, path)| path.display().to_string())
+            },
+            canonical_local_file,
+            read_directory_names,
+        )
+    }
+
+    #[test]
+    fn explicit_path_is_the_only_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = fake_file(tmp.path(), "goland.exe");
+        let program = path.to_str().unwrap();
+        let search = || {
+            resolve_executable_with(
+                program,
+                |key| panic!("unexpected environment lookup: {key}"),
+                |candidate| {
+                    assert_eq!(candidate, path);
+                    canonical_local_file(candidate)
+                },
+                |_| panic!("unexpected directory listing"),
+            )
+        };
+        assert_eq!(search().unwrap().source, ExecutableSource::Config);
+        fs::remove_file(&path).unwrap();
+        fake_file(tmp.path(), "goland.exe.cmd");
+        let error = search().unwrap_err();
+        assert_eq!(error.code, ErrorCode::CommandNotFound);
+        assert!(error.message.contains(program));
+    }
+
+    #[test]
+    fn path_precedes_known_and_each_resolution_reads_the_filesystem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path_dir = tmp.path().join("path");
+        let program_files = tmp.path().join("ProgramFiles");
+        let path_git = fake_file(&path_dir, "git.exe");
+        let known_git = fake_file(&program_files, "Git/cmd/git.exe");
+        let vars = [
+            ("PATH", path_dir.as_path()),
+            ("ProgramFiles", program_files.as_path()),
+        ];
+        let found = resolve("git.exe", &vars).unwrap();
+        assert_eq!(found.source, ExecutableSource::Path);
+        assert_eq!(found.path, canonical_local_file(&path_git).unwrap());
+
+        fs::remove_file(path_git).unwrap();
+        let found = resolve("git.exe", &vars).unwrap();
+        assert_eq!(found.source, ExecutableSource::Known);
+        assert_eq!(found.path, canonical_local_file(&known_git).unwrap());
+
+        fs::remove_file(&known_git).unwrap();
+        fs::create_dir(&known_git).unwrap();
+        fake_file(&program_files, "Git/cmd/git.txt");
+        let error = resolve("git.exe", &vars).unwrap_err();
+        assert_eq!(error.code, ErrorCode::CommandNotFound);
+        assert!(error.message.contains(path_dir.to_str().unwrap()));
+        assert!(error.message.contains(known_git.to_str().unwrap()));
+        assert!(error.message.contains("設定で絶対パスを指定できます"));
+    }
+
+    #[test]
+    fn goland_checks_toolbox_before_sorting_valid_versions_numerically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program_files = tmp.path().join("ProgramFiles");
+        let local_app_data = tmp.path().join("LOCALAPPDATA");
+        for version in ["GoLand 2025.2", "GoLand 2026.3.0.1", "GoLand", "GoLand x.y"] {
+            fake_file(
+                &program_files,
+                &format!("JetBrains/{version}/bin/goland64.exe"),
+            );
+        }
+        let newest = fake_file(&program_files, "JetBrains/GoLand 2026.10/bin/goland64.exe");
+        let toolbox = fake_file(&local_app_data, "JetBrains/Toolbox/scripts/goland.cmd");
+        let vars = [
+            ("ProgramFiles", program_files.as_path()),
+            ("LOCALAPPDATA", local_app_data.as_path()),
+        ];
+        assert_eq!(
+            resolve("goland", &vars).unwrap().path,
+            canonical_local_file(&toolbox).unwrap()
+        );
+        fs::remove_file(toolbox).unwrap();
+        assert_eq!(
+            resolve("goland", &vars).unwrap().path,
+            canonical_local_file(&newest).unwrap()
+        );
+        fs::remove_file(newest).unwrap();
+        let older = resolve("goland", &vars).unwrap();
+        assert!(older.path.contains("GoLand 2026.3.0.1"));
+    }
+
+    #[test]
+    fn missing_unc_and_relative_search_roots_are_never_probed() {
+        for root in [None, Some(r"\\server\share"), Some(r".\relative")] {
+            let error = resolve_executable_with(
+                "goland",
+                |key| match key {
+                    "ProgramFiles" | "LOCALAPPDATA" | "PATH" => root.map(str::to_owned),
+                    _ => None,
+                },
+                |path| panic!("unexpected file probe: {path:?}"),
+                |path| panic!("unexpected directory probe: {path:?}"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::CommandNotFound);
+        }
     }
 }

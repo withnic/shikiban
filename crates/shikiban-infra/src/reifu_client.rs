@@ -1,10 +1,8 @@
 use std::env;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::path_policy::is_local_absolute_path;
 use shikiban_core::reifu::{
     args_init, args_link, args_new, args_preset_list, args_status, args_sync, classify_exit_code,
     parse_link_report, parse_presets, parse_setup_report, parse_status_report, parse_sync_report,
@@ -13,8 +11,8 @@ use shikiban_core::reifu::{
 };
 
 use crate::exec::{
-    resolve_executable_with_env, run_command, stderr_tail, ActiveOp, ExecOutput, ExecRequest,
-    ProjectBusyTracker, STDERR_TAIL_LINES,
+    resolve_required_exe, run_command, stderr_tail, ActiveOp, ExecOutput, ExecRequest,
+    ProjectBusyTracker, ResolvedExecutable, STDERR_TAIL_LINES,
 };
 
 /// `reifu new` / `reifu init` の既定タイムアウト（02 §4.3）。
@@ -39,53 +37,36 @@ impl Default for ReifuTimeouts {
     }
 }
 
-/// 現在の環境から reifu 実行ファイルを解決する（`configured_path` が空なら `PATH` の `reifu.exe`）。
 pub fn resolve_reifu(configured_path: &str) -> Result<String, UiError> {
-    let path_env = env::var("PATH").ok();
-    let pathext_env = env::var("PATHEXT").ok();
-    resolve_reifu_with_env(configured_path, path_env.as_deref(), pathext_env.as_deref())
+    resolve_reifu_details(configured_path).map(|found| found.path)
 }
 
-/// 指定した `PATH` / `PATHEXT` で reifu 実行ファイルを解決する。
+pub fn resolve_reifu_details(configured_path: &str) -> Result<ResolvedExecutable, UiError> {
+    resolve_required_exe(
+        configured_path,
+        "reifu.exe",
+        ErrorCode::ReifuNotFound,
+        |key| env::var(key).ok(),
+    )
+}
+
+/// 指定した PATH / PATHEXT だけを使うテスト用 API。
 pub fn resolve_reifu_with_env(
     configured_path: &str,
     path_env: Option<&str>,
     pathext_env: Option<&str>,
 ) -> Result<String, UiError> {
-    let trimmed = configured_path.trim();
-    let resolved = if trimmed.is_empty() {
-        resolve_executable_with_env("reifu.exe", path_env, pathext_env)
-    } else {
-        if !is_local_absolute_path(trimmed) || !is_exe_path(trimmed) {
-            return Err(reifu_not_found(trimmed));
-        }
-        resolve_executable_with_env(trimmed, None, None)
-    };
-
-    match resolved {
-        Ok(path) if is_exe_path(&path) => Ok(path),
-        _ => Err(reifu_not_found(if trimmed.is_empty() {
-            "reifu.exe"
-        } else {
-            trimmed
-        })),
-    }
-}
-
-fn is_exe_path(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-}
-
-fn reifu_not_found(target: &str) -> UiError {
-    UiError::new(
+    resolve_required_exe(
+        configured_path,
+        "reifu.exe",
         ErrorCode::ReifuNotFound,
-        format!(
-            "reifu が見つかりません（{target}）。PATH または設定の reifu_path を確認してください"
-        ),
+        |key| match key {
+            "PATH" => path_env.map(str::to_owned),
+            "PATHEXT" => pathext_env.map(str::to_owned),
+            _ => None,
+        },
     )
+    .map(|found| found.path)
 }
 
 /// reifu CLI クライアント。

@@ -411,3 +411,16 @@ export const onRunWarning = (callback: (error: UiError) => void) =>
 export const onRunCloseRequested = (callback: () => void) => listen("reifu-confirm-close", callback);
 export const onConfigChanged = (callback: (response: ConfigResponse) => void) =>
   listen<ConfigResponse>("config-changed", ({ payload }) => callback(payload));
+
+export interface ExecutableDetection {
+  kind: "reifu" | "git" | "agent" | "editor";
+  id: string;
+  name: string;
+  status: "found" | "not_found";
+  path: string | null;
+  source: "config" | "path" | "known" | null;
+}
+
+export const detectExecutables = () => invoke<void>("detect_executables");
+export const onExecutablesDetected = (callback: (results: ExecutableDetection[]) => void) =>
+  listen<ExecutableDetection[]>("executables-detected", ({ payload }) => callback(payload));

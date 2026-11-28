@@ -46,7 +46,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
 | `shikiban-infra` | `store` | 設定・状態ファイルの読み書き（アトミックな置き換え）。保存先のディレクトリは引数で受ける |
 |  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトの列挙 |
-|  | `exec` | 実行ファイルの解決（`PATH` / `PATHEXT`）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
+|  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認 |
@@ -76,7 +76,7 @@ shikiban/
 ├── tsconfig.json
 ├── crates/
 │   ├── shikiban-core/
-│   │   ├── src/{lib,config,state,path_policy,launch,reifu,git,stage,error}.rs
+│   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
 │   │   ├── src/{lib,store,fs,exec,launch,reifu_client,git_client}.rs
@@ -171,3 +171,7 @@ shikiban/
 * `2026-11-28`: `crates/fake-reifu` はワークスペース内のテスト専用バイナリクレートとし、`shikiban-infra` の結合テストでは `cargo build -p fake-reifu --message-format=json` の出力からバイナリパスを動的に取得して使用する（Tauri の配布バンドルには含めない）。
 * `2026-11-28`: `GitClient::has_head_commit`（`git rev-parse --verify HEAD`）は、非英語ロケール環境でも未コミット初期リポジトリと非 Git リポジトリ・権限エラー（`dubious ownership`）を誤判定しないよう `LC_ALL=C` を付与して実行し、Exit 128 のうち stderr に `needed a single revision` を含む場合のみ `Ok(false)` とする。
 * `2026-11-29`: Phase 6 では `.git` の存在を `FsProbe` で確認し、親リポジトリを検出する。Git コマンド、Git の環境変数や `.gitignore` に依存せず、親の `.git` の内容が壊れていても警告する。プレビュー後に親が初期化された場合は適用を拒否し、UI がプレビューを取り直す。
+
+* `2026-11-29` Phase 7 の既知の場所と GoLand のフォルダー名の解析は `shikiban-core::executables` に定義する。`shikiban-infra::exec` は設定の絶対パスを単独で確認し、コマンド名は `PATH`、仕様 003 §3.2 の固定候補の順で探す。環境変数とファイルシステムはテストで差し替えられる。GoLand は JetBrains 直下だけを列挙し、バージョンを数値列で比較する。
+* `2026-11-29` 起動・設定の更新・「探し直す」の一括検出はバックグラウンドで実行し、最新の要求に対して `executables-detected` を送る。設定画面はイベントを購読してから初回の検索を要求する。起動イベントが購読より先に届く場合も一覧を表示できる。
+* `2026-11-29` 検出されたパスを設定へ書くとツールを更新した際に古い絶対パスが優先されるため、絶対パスの指定はユーザーが行う。実行時は毎回解決する。インストール先の変化を次の操作で拾えるため、実行ファイル解決のキャッシュは持たない。

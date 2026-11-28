@@ -35,6 +35,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(crate::runs::Runs::default())
+        .manage(crate::executables::DetectionGeneration::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<crate::runs::Runs>().intercept_close(window) {
@@ -63,7 +64,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let git_client = GitClient::with_busy_tracker(busy_tracker);
 
             app.manage(ManagedRuntime(Mutex::new(AppRuntime {
-                config,
+                config: config.clone(),
                 config_error,
                 state_warning: state_load.warning,
                 state: state_load.state,
@@ -73,6 +74,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 git_client,
             })));
 
+            crate::executables::schedule(app.handle(), config)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -100,6 +102,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::runs::reifu_cancel_and_exit,
             crate::settings::save_config,
             crate::settings::reload_config,
+            crate::executables::detect_executables,
             crate::settings::open_config_file,
         ])
         .run(tauri::generate_context!())?;

@@ -33,8 +33,8 @@
 version = 1
 
 [general]
-reifu_path = ""                  # 空なら PATH から reifu.exe を探す
-git_path = ""                    # 空なら PATH から git.exe を探す
+reifu_path = ""                  # 空なら reifu.exe を自動検出する
+git_path = ""                    # 空なら git.exe を自動検出する
 launcher = "windows_terminal"    # windows_terminal | console
 workspace_dirs = []              # 例: ['C:\Users\me\projects']。直下だけを見る
 
@@ -88,13 +88,15 @@ enabled = true
 [[editors]]
 id = "goland"
 name = "GoLand"
-command = ["goland"]             # PATH にない場合は goland64.exe の絶対パスを書く
+command = ["goland"]             # PATH と既知のインストール先から探す
 enabled = true
 ```
 
 * ユーザーの `[[agents]]` / `[[editors]]` は、同じ `id` の内蔵定義を丸ごと置き換える。内蔵にない `id` は追加になる。内蔵を消すには `enabled = false` にする。並び順は内蔵 → 追加の順。
 * 既定の最初の指示が ASCII だけなのは、`.cmd` 経由で起動するエージェント（npm でインストールした CLI など）でも文字化けや危険文字の問題が起きないようにするため。対話の言語は各プロジェクトの `AGENTS.md` とエージェント側の設定に従う。
 * エージェントの起動時の引数は `command` → `prompt_args`（`{prompt}` を最初の指示に置き換えたもの）の順。最初の指示なしで起動するときは `command` だけ。
+
+実行ファイルの設定が空、またはエージェント・エディターのコマンドがファイル名の場合は、PATH のあとに仕様 003 §3.2 の既知の場所を探す。設定で絶対パスを指定した場合はそのパスだけを確認する。検出結果は設定画面で参照でき、config.toml には保存しない。
 
 ### 2.2 状態ファイル `%APPDATA%\shikiban\state.json`
 
@@ -149,7 +151,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
   * コミットメッセージ: 1〜2000 文字、`\0` を含まない（改行は可）。
 * **拒否する入力**:
   * **パス**: 相対パス、UNC（`\\` で始まる、`\\?\UNC\` を含む）、実在しない、ディレクトリでない、正規化後にプロジェクトの外になるもの（`..`・シンボリックリンク・ジャンクションでの脱出）。ツリーもこの検査を通ったものだけ展開する（脱出するリンクは表示するが開けない）。
-  * **コマンドインジェクション**: シェルは使わない。`command[0]` を `PATH` と `PATHEXT` で解決し、`.exe` は直接起動する。`.cmd` / `.bat` に解決された場合だけ `cmd.exe /d /c` で包み、そのときは残りの引数（最初の指示・パスを含む）に `& | < > ^ % ! " ( )` と改行が含まれていれば拒否する（BatBadBut 対策）。
+  * **コマンドインジェクション**: シェルは使わない。`command[0]` を絶対パス、`PATH`（`PATHEXT`）、既知の場所の順で解決し、`.exe` は直接起動する。`.cmd` / `.bat` に解決された場合だけ `cmd.exe /d /c` で包み、そのときは残りの引数（最初の指示・パスを含む）に `& | < > ^ % ! " ( )` と改行が含まれていれば拒否する（BatBadBut 対策）。
   * **Windows Terminal の引数**: `wt.exe` はコマンドライン中の `;` を区切りとして解釈するので、`wt.exe` に渡す要素に含まれる `;` は `\;` にエスケープする。
   * **自由入力**: 画面で入力された文字列のうちコマンドラインに入るのは、プロジェクト名（上の規則で検査済み）とコミットメッセージ（`git.exe` に配列で直接渡す。シェルも `cmd.exe` も通さない）だけ。
   * **境界外値**: 上限を超える設定値は読み込みエラーにする（黙って丸めない）。
@@ -224,10 +226,10 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `project_exists` | 作成先がすでに存在する |
 | `project_limit_reached` | 登録済みプロジェクト数が上限（500 件）に達している |
 | `prompt_unsupported` | 最初の指示の渡し方（`prompt_args`）がないエージェントで対話を始めようとした |
-| `command_not_found` | エージェント・エディター・`wt.exe` の実行ファイルが見つからない（名前を出す） |
+| `command_not_found` | エージェント・エディター・`wt.exe` の実行ファイルが見つからない（名前・探した場所・設定で絶対パスを指定できることを表示） |
 | `unsafe_argument` | `.cmd` / `.bat` 経由で危険な文字を含む引数 |
 | `launch_failed` | プロセスの起動に失敗した |
-| `reifu_not_found` / `git_not_found` | reifu / Git の実行ファイルが見つからない |
+| `reifu_not_found` / `git_not_found` | reifu / Git の実行ファイルが見つからない（探した場所と絶対パスの指定方法を案内） |
 | `reifu_failed` / `git_failed` | 想定外の終了コードで終わった（stderr の末尾 20 行を含める） |
 | `reifu_bad_output` | JSON として読めない・`schema_version` が非対応 |
 | `busy` | 同じプロジェクトで別の操作またはランが実行中 |

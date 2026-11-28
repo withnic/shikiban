@@ -1,4 +1,4 @@
-import { openConfigFile, pickProjectFolder, reloadConfig, saveConfig, type ConfigResponse, type SettingsInput } from "./api";
+import { detectExecutables, onExecutablesDetected, type ExecutableDetection, openConfigFile, pickProjectFolder, reloadConfig, saveConfig, type ConfigResponse, type SettingsInput } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { normalizePathKey } from "./projects";
 import { formatError } from "./toast";
@@ -44,8 +44,63 @@ function toggles(title: string, items: readonly { id: string; name: string; enab
   };
 }
 
+const executableSources = {
+  config: "設定の絶対パス",
+  path: "PATH",
+  known: "既知の場所",
+};
+
+export function executableSection(dialog: HTMLDialogElement): HTMLFieldSetElement {
+  const section = document.createElement("fieldset");
+  const rows = document.createElement("ul");
+  const status = dialogText("p", "");
+  status.setAttribute("role", "status");
+
+  async function scan(): Promise<void> {
+    if (scanButton.disabled) return;
+    scanButton.disabled = true;
+    status.textContent = "検索中…";
+    try {
+      await detectExecutables();
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = formatError(error).text;
+    } finally {
+      scanButton.disabled = false;
+    }
+  }
+
+  const scanButton = dialogButton("探し直す", () => { void scan(); });
+  scanButton.disabled = true;
+  section.append(dialogText("legend", "実行ファイル"), rows, status, scanButton);
+  let closed = false;
+  let stopListening: (() => void) | undefined;
+  dialog.addEventListener("close", () => {
+    closed = true;
+    stopListening?.();
+  }, { once: true });
+  void onExecutablesDetected((results: ExecutableDetection[]) => {
+    rows.replaceChildren(...results.map(({ name, status, path, source }) => {
+      const detail = status === "found" && source !== null
+        ? `${path}（${executableSources[source]}）`
+        : "見つからない";
+      return dialogText("li", `${name} — ${detail}`);
+    }));
+  }).then((unlisten) => {
+    if (closed) {
+      unlisten();
+      return;
+    }
+    stopListening = unlisten;
+    scanButton.disabled = false;
+    void scan();
+  }).catch((error: unknown) => { status.textContent = formatError(error).text; });
+  return section;
+}
+
 export function showSettings(response: ConfigResponse): void {
   const dialog = openDialog("設定");
+  const executables = executableSection(dialog);
   let busy = false;
   dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
 
@@ -94,8 +149,8 @@ export function showSettings(response: ConfigResponse): void {
 
     const form = document.createElement("fieldset");
     form.className = "settings-fields";
-    form.append(workspace, dialogField("起動先", launcher), dialogField("reifu のパス（空欄は PATH）", reifu),
-      dialogField("Git のパス（空欄は PATH）", git),
+    form.append(workspace, dialogField("起動先", launcher), dialogField("reifu のパス（空欄は自動検出）", reifu),
+      dialogField("Git のパス（空欄は自動検出）", git),
       dialogField("ツリーで隠す名前（1 行に 1 件）", hidden), agents.group, editors.group);
 
     const save = dialogButton("保存", () => {
@@ -141,7 +196,7 @@ export function showSettings(response: ConfigResponse): void {
     const footer = document.createElement("footer");
     footer.append(...buttons);
     dialog.replaceChildren(dialogText("h2", "設定"), dialogText("p", response.config_path),
-      form, error, footer);
+      form, executables, error, footer);
     setBusy(false);
   }
 
