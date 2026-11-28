@@ -52,6 +52,11 @@ describe("run phase selection", () => {
         pending_phases: pending,
       })).toBe("resume");
     }
+    // completed でも完了数が総数に届かないランは、段階の表示（中断あり）と同じく再開を選ぶ。
+    expect(defaultRunPhaseMode({
+      latest_run: { ...latest, completed: 3 },
+      pending_phases: pending,
+    })).toBe("resume");
   });
 
   it("defaults to skipping completed phases when new phases exist", () => {

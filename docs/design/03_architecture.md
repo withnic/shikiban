@@ -174,5 +174,4 @@ shikiban/
 * `2026-11-29`: Phase 7 の既知の場所と GoLand のフォルダー名の解析は `shikiban-core::executables` に定義する。`shikiban-infra::exec` は設定の絶対パスを単独で確認し、コマンド名は `PATH`、仕様 003 §3.2 の固定候補の順で探す。環境変数とファイルシステムはテストで差し替えられる。GoLand は JetBrains 直下だけを列挙し、バージョンを数値列で比較する。
 * `2026-11-29`: Phase 7 の起動・設定の更新・「探し直す」の一括検出はバックグラウンドで実行し、最新の要求に対して `executables-detected` を送る。設定画面はイベントを購読してから初回の検索を要求する。起動イベントが購読より先に届く場合も一覧を表示できる。
 * `2026-11-29`: Phase 7 で検出されたパスを設定へ書くとツールを更新した際に古い絶対パスが優先されるため、絶対パスの指定はユーザーが行う。実行時は毎回解決する。インストール先の変化を次の操作で拾えるため、実行ファイル解決のキャッシュは持たない。設定の絶対パスに拡張子がなければ、そのパスに `PATHEXT` を足した名前だけを確かめる（PATH や既知の場所は探さない）。
-
-* `2026-11-29`: Phase 8 では reifu の `runner.pending_phases` を使って、完了済みのランに新しいフェーズが追加されたときの段階を判定する。IPC の `reifu_run_start(project, options)` は `options.skip_completed` を core に渡し、core が `--resume` との併用を拒否する。完了フェーズの引き継ぎは reifu が行う。`pending_phases` を返さない旧版 reifu では、最新ランだけで段階を判定する。
+* `2026-11-29`: Phase 8 では reifu の `runner.pending_phases` を使って、完了済みのランに新しいフェーズが追加されたときの段階を判定する。IPC の `reifu_run_start(project, options)` は `options.skip_completed` を core に渡し、core が `--resume` との併用を拒否する。完了フェーズの引き継ぎは reifu が行う。`pending_phases` を返さない旧版 reifu では、最新ランだけで段階を判定する。開始ダイアログの `--resume` の既定は段階の「中断あり」（`completed` 以外、または `completed < total`）にそろえ、表示と既定値が食い違わないようにする。

@@ -32,10 +32,9 @@ export function defaultRunPhaseMode(
   { latest_run: latest, pending_phases: pending }: Pick<RunnerStatus, "latest_run" | "pending_phases">,
 ): RunPhaseMode | null {
   if (!latest) return null;
-  if (latest.status !== "completed") return "resume";
-  if (latest.total > 0 && latest.completed === latest.total && pending?.length) {
-    return "skip_completed";
-  }
+  // 段階の resume_recommended（core の is_interrupted_run）と同じく、completed でも完了数が足りなければ再開を選ぶ。
+  if (latest.status !== "completed" || latest.completed < latest.total) return "resume";
+  if (latest.total > 0 && pending?.length) return "skip_completed";
   return null;
 }
 
