@@ -1,7 +1,15 @@
 import "./styles.css";
+import { dialogButton, dialogText, openDialog } from "./dialog";
+import { renderRunView, showRunDialog } from "./run_view";
+import { showSettings } from "./settings";
 import {
   type AgentDef,
   type Config,
+  type ConfigResponse,
+  type RunDefaults,
+  type RunUpdate,
+  cancelRun,
+  cancelRunsAndExit,
   type NewDefaults,
   type ProjectListItem,
   type ProjectListResponse,
@@ -14,6 +22,10 @@ import {
   listDir,
   listProjects,
   openInEditor,
+  onConfigChanged,
+  onRunUpdated,
+  onRunWarning,
+  onRunCloseRequested,
   pickProjectFolder,
   reifuLink,
   reifuSync,
@@ -63,6 +75,7 @@ function getRequiredElement<T extends HTMLElement>(id: string): T {
 const configErrorBanner = getRequiredElement<HTMLDivElement>("config-error-banner");
 const stateWarningBanner = getRequiredElement<HTMLDivElement>("state-warning-banner");
 const addProjectBtn = getRequiredElement<HTMLButtonElement>("add-project-btn");
+const settingsBtn = getRequiredElement<HTMLButtonElement>("settings-btn");
 const newProjectBtn = getRequiredElement<HTMLButtonElement>("new-project-btn");
 const projectListEl = getRequiredElement<HTMLUListElement>("project-list");
 const projectDetailEl = getRequiredElement<HTMLElement>("project-detail");
@@ -74,6 +87,11 @@ let selectedAgentId: string | null = null;
 let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
 let latestListRequestId = 0;
+
+let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: false, notify: true };
+const runUpdates = new Map<string, RunUpdate>();
+const runningProjects = new Set<string>();
+const cancelingRuns = new Set<string>();
 
 const treeStore: TreeStateStore = new Map();
 const reifuStore: ReifuStateStore = new Map();
@@ -129,6 +147,9 @@ function rerenderStageSlotOnly(): void {
     agent,
     reifuState.loadingStatus,
   );
+  if (runningProjects.has(normalizePathKey(project.path))) {
+    vm.actionButton = null;
+  }
   renderStageSlot(stageSlot, vm, {
     onNextPromptAction: (promptKind) => {
       const agent = getEffectiveSelectedAgent();
@@ -141,6 +162,20 @@ function rerenderStageSlotOnly(): void {
     },
     onSetupAction: (kind) => {
       switch (kind) {
+        case "start_run":
+        case "resume_run": {
+          const status = reifuState.statusRes;
+          if (status?.status) {
+            showRunDialog(project.path, status.status.runner.agents, runDefaults,
+              status.stage?.resume_recommended === true, () => {
+                void getConfig().then((response) => { runDefaults = response.run_defaults; }).catch(reportError);
+              });
+          }
+          break;
+        }
+        case "cancel_run":
+          void handleRunCancel(project.path);
+          break;
         case "init_reifu":
           openSetup(project.path);
           break;
@@ -230,7 +265,7 @@ function rerenderReifuPanelOnly(): void {
       reifuState.confirmForceLink = false;
       rerenderReifuPanelOnly();
     },
-  });
+  }, runningProjects.has(normalizePathKey(project.path)));
 }
 
 function rerenderTreeOnly(): void {
@@ -303,6 +338,7 @@ function renderDetail(project: ProjectListItem | null): void {
   if (project !== null && !project.missing && treeState !== null) {
     rerenderStageSlotOnly();
     rerenderReifuPanelOnly();
+    rerenderRunOnly();
     void refreshProjectStatus(project.path, true);
 
     const rootKey = normalizePathKey(project.path);
@@ -654,7 +690,12 @@ async function handleOpenEditor(editorId: string): Promise<void> {
 function applyProjectList(response: ProjectListResponse): void {
   currentProjects = response.projects;
   currentSelected = response.selected;
-  const rows = buildProjectRows(currentProjects, currentSelected);
+  renderProjectRows();
+  renderDetail(getSelectedProject());
+}
+
+function renderProjectRows(): void {
+  const rows = buildProjectRows(currentProjects, currentSelected, runningProjects);
   renderProjectList(projectListEl, rows, {
     onSelect: (path) => {
       void handleSelectProject(path);
@@ -663,7 +704,6 @@ function applyProjectList(response: ProjectListResponse): void {
       void handleRemoveProject(path);
     },
   });
-  renderDetail(findSelectedProject(currentProjects, currentSelected));
 }
 
 async function handleAddProject(): Promise<void> {
@@ -718,7 +758,112 @@ async function handleRemoveProject(path: string): Promise<void> {
   }
 }
 
+function reportError(error: unknown): void {
+  showToast(toastContainer, formatError(error).text, "error");
+}
+
+async function handleRunCancel(project: string): Promise<void> {
+  const key = normalizePathKey(project);
+  if (cancelingRuns.has(key)) return;
+  cancelingRuns.add(key);
+  rerenderRunOnly();
+  try {
+    await cancelRun(project);
+  } catch (error) {
+    cancelingRuns.delete(key);
+    rerenderRunOnly();
+    reportError(error);
+  }
+}
+
+function rerenderRunOnly(): void {
+  const slot = document.getElementById("project-run-slot");
+  if (slot === null || currentSelected === null) return;
+  const project = currentSelected;
+  const key = normalizePathKey(project);
+  renderRunView(slot, runUpdates.get(key), cancelingRuns.has(key), () => {
+    void handleRunCancel(project);
+  });
+}
+
+function handleRunUpdate(update: RunUpdate): void {
+  const key = normalizePathKey(update.project);
+  const wasRunning = runningProjects.has(key);
+  runUpdates.set(key, update);
+  if (update.running) {
+    runningProjects.add(key);
+  } else {
+    runningProjects.delete(key);
+    cancelingRuns.delete(key);
+  }
+  if (wasRunning !== update.running || !update.running) {
+    renderProjectRows();
+    // Invalidate the cached stage for projects that are refreshed on their next selection.
+    const state = getOrCreateProjectReifuState(reifuStore, update.project);
+    state.statusGeneration++;
+    state.loadingStatus = false;
+    state.statusRes = null;
+    if (isCurrentProject(update.project)) {
+      void refreshProjectStatus(update.project, true, true);
+      if (!update.running) handleRefreshTree(update.project);
+    }
+  }
+  if (isCurrentProject(update.project)) rerenderRunOnly();
+}
+
+function applyConfigResponse(response: ConfigResponse): void {
+  currentConfig = response.config;
+  newDefaults = response.new_defaults;
+  runDefaults = response.run_defaults;
+  newProjectBtn.disabled = !response.reifu_available;
+  newProjectBtn.title = response.reifu_available ? "" : "reifu.exe が見つかりません";
+  selectedAgentId = resolveDefaultAgentId(response.config.agents, response.default_agent);
+  configErrorBanner.hidden = response.config_error === null;
+  configErrorBanner.textContent = response.config_error === null
+    ? "" : `設定ファイルの読み込みエラー: ${response.config_error}（${response.config_path}）`;
+  stateWarningBanner.hidden = response.state_warning === null;
+  stateWarningBanner.textContent = response.state_warning ?? "";
+}
+
+async function refreshAfterConfig(response: ConfigResponse): Promise<void> {
+  applyConfigResponse(response);
+  if (response.config_error !== null) return;
+  treeStore.clear();
+  reifuStore.clear();
+  const reqId = ++latestListRequestId;
+  const projects = await listProjects();
+  if (reqId === latestListRequestId) applyProjectList(projects);
+}
+
+function confirmClose(): void {
+  if (document.getElementById("run-close-confirm") !== null) return;
+  const dialog = openDialog("実行中のランを中止しますか？");
+  dialog.id = "run-close-confirm";
+  const cancel = dialogButton("キャンセル", () => dialog.close());
+  const message = dialogText("p", "実行中のランがあります。中止して終了しますか？");
+  const exit = dialogButton("ランを中止して終了", () => {
+    exit.disabled = cancel.disabled = true;
+    message.textContent = "ランを中止しています…";
+    void cancelRunsAndExit().catch((error: unknown) => {
+      exit.disabled = cancel.disabled = false;
+      message.textContent = formatError(error).text;
+    });
+  }, true);
+  dialog.addEventListener("cancel", (event) => { if (exit.disabled) event.preventDefault(); });
+  const footer = document.createElement("footer");
+  footer.append(cancel, exit);
+  dialog.append(dialogText("h2", "shikiban を終了"), message, footer);
+  cancel.focus();
+}
+
 async function init(): Promise<void> {
+  await Promise.all([
+    onRunUpdated(handleRunUpdate),
+    onRunCloseRequested(confirmClose),
+    onRunWarning(reportError),
+    onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
+  ]).catch(reportError);
+  settingsBtn.addEventListener("click", () => { void getConfig().then(showSettings).catch(reportError); });
   newProjectBtn.addEventListener("click", () => openSetup(null));
   addProjectBtn.addEventListener("click", () => {
     void handleAddProject();
@@ -732,28 +877,7 @@ async function init(): Promise<void> {
   });
 
   try {
-    const cfgRes = await getConfig();
-    currentConfig = cfgRes.config;
-    newDefaults = cfgRes.new_defaults;
-    newProjectBtn.disabled = !cfgRes.reifu_available;
-    if (!cfgRes.reifu_available) {
-      newProjectBtn.title = "reifu.exe が見つかりません";
-    }
-    selectedAgentId = resolveDefaultAgentId(cfgRes.config.agents, cfgRes.default_agent);
-
-    if (cfgRes.config_error !== null) {
-      configErrorBanner.hidden = false;
-      configErrorBanner.textContent = `設定ファイルの読み込みエラー（既定値で動作中）: ${cfgRes.config_error}（${cfgRes.config_path}）`;
-    } else {
-      configErrorBanner.hidden = true;
-    }
-
-    if (cfgRes.state_warning !== null) {
-      stateWarningBanner.hidden = false;
-      stateWarningBanner.textContent = cfgRes.state_warning;
-    } else {
-      stateWarningBanner.hidden = true;
-    }
+    applyConfigResponse(await getConfig());
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");

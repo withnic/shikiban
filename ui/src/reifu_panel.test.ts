@@ -148,7 +148,7 @@ describe("buildStageViewModel", () => {
     expect(vmNoAgent.actionButton?.disabledReason).toContain("エージェント");
   });
 
-  it("enables setup and commit with their tools and defers run actions", () => {
+  it("enables stage actions when their tools are available", () => {
     const stages: StageInfo[] = [
       {
         stage: "not_reifu",
@@ -201,21 +201,21 @@ describe("buildStageViewModel", () => {
     ];
 
     for (const stage of stages) {
-      const implemented = ["init_reifu", "git_init", "commit_design"].includes(stage.action);
       const vm = buildStageViewModel(
         makeResponse({ stage }),
         agentWithPrompt,
         false,
       );
-      expect(vm.actionButton?.enabled).toBe(implemented);
-      expect(vm.actionButton?.disabledReason === null).toBe(implemented);
+      expect(vm.actionButton?.enabled).toBe(true);
+      expect(vm.actionButton?.disabledReason).toBeNull();
       const missing = buildStageViewModel(
         makeResponse({ stage, reifu_available: false, git_available: false }),
         agentWithPrompt,
         false,
       );
-      expect(missing.actionButton?.enabled).toBe(false);
-      expect(missing.actionButton?.disabledReason).not.toBeNull();
+      expect(missing.actionButton?.enabled).toBe(stage.action === "cancel_run");
+      if (stage.action === "cancel_run") expect(missing.actionButton?.disabledReason).toBeNull();
+      else expect(missing.actionButton?.disabledReason).toBeTruthy();
     }
   });
 

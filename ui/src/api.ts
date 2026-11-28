@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type LauncherKind = "windows_terminal" | "console";
@@ -52,6 +53,7 @@ export interface ConfigResponse {
   config_path: string;
   default_agent: string;
   new_defaults: NewDefaults;
+  run_defaults: RunDefaults;
   reifu_available: boolean;
 }
 
@@ -346,3 +348,60 @@ export async function reifuSync(apply: boolean): Promise<SyncReport> {
 export async function reifuLink(mode: LinkAction): Promise<LinkCommandReport> {
   return invoke<LinkCommandReport>("reifu_link", { mode });
 }
+
+export interface RunDefaults {
+  implementer: string;
+  reviewer: string;
+  no_review: boolean;
+  notify: boolean;
+}
+
+export interface RunOptions {
+  implementer: string;
+  reviewer: string | null;
+  no_review: boolean;
+  resume: boolean;
+  allow_dirty: boolean;
+  notify: boolean;
+}
+
+export interface RunUpdate {
+  project: string;
+  running: boolean;
+  progress: {
+    phases: [string, string][];
+    phase: string | null;
+    phase_index: number;
+    phase_total: number;
+    step: string | null;
+    agent: string | null;
+    elapsed_ms: number;
+    last_heartbeat: string | null;
+    logs: string[];
+    result: "planned" | "completed" | "blocked" | "failed" | "canceled" | "timed_out" | null;
+    error: string | null;
+  };
+}
+
+export interface SettingsInput {
+  general: GeneralConfig;
+  tree: TreeConfig;
+  enabled_agents: string[];
+  enabled_editors: string[];
+}
+
+export const startRun = (project: string, options: RunOptions) => invoke<void>("reifu_run_start", { project, options });
+export const cancelRun = (project: string) => invoke<void>("reifu_run_cancel", { project });
+export const cancelRunsAndExit = () => invoke<void>("reifu_cancel_and_exit");
+export const saveConfig = (settings: SettingsInput) => invoke<ConfigResponse>("save_config", { settings });
+export const reloadConfig = () => invoke<ConfigResponse>("reload_config");
+export const openConfigFile = () => invoke<void>("open_config_file");
+
+
+export const onRunUpdated = (callback: (update: RunUpdate) => void) =>
+  listen<RunUpdate>("reifu-run-event", ({ payload }) => callback(payload));
+export const onRunWarning = (callback: (error: UiError) => void) =>
+  listen<UiError>("reifu-run-warning", ({ payload }) => callback(payload));
+export const onRunCloseRequested = (callback: () => void) => listen("reifu-confirm-close", callback);
+export const onConfigChanged = (callback: (response: ConfigResponse) => void) =>
+  listen<ConfigResponse>("config-changed", ({ payload }) => callback(payload));

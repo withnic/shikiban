@@ -5,7 +5,7 @@
 ## 1. 技術スタック・前提
 
 * **プリセット**: `rust-cli`（reifu 側の管理。workflow は Tauri と UI に合わせて Phase 1 で調整する。スタックは以下のとおり）
-* **言語 / ランタイム**: Rust（stable、edition 2021）＋ Tauri 2。UI は TypeScript ＋ Vite（UI フレームワークなし）。Node.js 20 以降。
+* **言語 / ランタイム**: Rust（stable、edition 2021）＋ Tauri 2。UI は TypeScript ＋ Vite（UI フレームワークなし）。Node.js 20.19 以降の 20 系または 22.12 以降。
 * **OS**: Windows 10 22H2 以降 / Windows 11（x64）。WebView2 ランタイム。実行時に使う外部コマンド: `reifu.exe`、`git.exe`、`wt.exe`（なければコンソール）、各エージェントとエディター。
 * **主なクレート**: `tauri`、`tauri-plugin-single-instance`、`tauri-plugin-dialog`、`serde` / `serde_json` / `toml`、`dunce`、`thiserror`、`windows-sys`（`CREATE_NO_WINDOW` などのフラグ用、必要な場合のみ）。テスト用に `tempfile`、`junction`。
 * **リンター / フォーマッター**: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run typecheck`（`tsc --noEmit`）。
@@ -51,12 +51,13 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認 |
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
-|  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）と、イベント `reifu-run-event` の送信 |
+|  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
+|  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
 | `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面 |
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config` / `reload_config`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(options)` / `reifu_run_cancel(project)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 
@@ -86,7 +87,7 @@ shikiban/
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/
-│   └── src/{main,app,commands,runs,error}.rs
+│   └── src/{main,app,commands,runs,settings,error}.rs
 ├── ui/
 │   ├── index.html
 │   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,commit_dialog,run_view,settings,toast}.ts
@@ -115,7 +116,7 @@ shikiban/
 * **OS / WSL 差異**:
   * パスは Windows 形式で扱い、`\\?\` は `dunce` で外す。UNC（`\\wsl$` を含む）は MVP では拒否する。
   * 生成・編集するファイルは UTF-8（BOM なし）・LF。
-  * 子プロセスの出力は UTF-8 として読み、壊れたバイト列は置換文字にする（Git の出力は `-c core.quotepath=false` を使わず、`-z` で受ける）。
+  * 子プロセスの出力は UTF-8 として読み、単発操作の壊れたバイト列は置換文字にする。ランの stdout で壊れた UTF-8 や JSON を検出した場合は stdin を閉じて中止する（Git の出力は `-c core.quotepath=false` を使わず、`-z` で受ける）。
 
 ## 5. テスト戦略
 
@@ -127,7 +128,7 @@ shikiban/
    * `git_client`: 一時ディレクトリで本物の `git` を使い、`init` → ファイル作成 → `status` → `add -A` → `commit` を確かめる（テスト内で `user.name` / `user.email` を環境変数で渡し、グローバル設定を変えない）。`git` がない環境ではテストを失敗させ、理由を出す。
    * `launch`: 起動計画の検証に加え、`console` 方式でテスト用のヘルパーを起動し、作業ディレクトリと引数が正しく渡ることを確かめる。
 3. **セキュリティテスト**: `..`・UNC・ジャンクションでの脱出、`.cmd` 経由の危険文字、`wt` の `;`、制御文字入りの設定、壊れた設定ファイルを上書きしないこと、UI から任意の最初の指示を渡せないこと、Git の危険なサブコマンドを組み立てられないこと。
-4. **UI テスト（vitest）**: 段階から「次にやること」の表示を作る処理、ランのイベントから表示状態を作る処理、ツリーの展開状態、新規作成の入力検査、設定フォームの検証など、DOM に依存しない純粋な関数。
+4. **UI テスト（vitest）**: 段階から「次にやること」の表示を作る処理、ランの担当の選択肢、ツリーの展開状態、新規作成の入力検査、設定フォームの検証など、DOM に依存しない純粋な関数。
 5. **手動の E2E**: 実際に「New → Phase 0 開始 → 設計をコミット → run 開始」を小さな試験用プロジェクトで通し、`docs/specs/001_initial_mvp.md` の §3 で確かめる。
 6. **完了検証コマンド**: `.reifu.jsonc` の `workflow.verify_steps` に以下を設定し、`reifu hook verify` で自動検証する。
    * `cargo fmt --all --check`
@@ -135,9 +136,13 @@ shikiban/
    * `cargo test --workspace`
    * `npm run typecheck`
    * `npm test`
-   * ビルドの確認はフェーズ完了時に `npm run tauri build -- --no-bundle` で行う（時間がかかるので verify_steps には入れない）。
+   * ビルドの確認はフェーズ完了時に `npm run tauri build -- --no-bundle` で行い、MVP の配布確認では `npm run tauri build` で NSIS を生成する（時間がかかるので verify_steps には入れない）。
 
 ## 6. 設計判断・ハマりどころメモ（ADR）
+
+* Phase 5 のランの開始と中止の IPC は選択中のプロジェクトに限定する。実行中のプロセスは Rust がプロジェクトごとに保持し、`reifu-run-event` にはラン自身のプロジェクトを付ける。UI は進捗をプロジェクト別に保持し、終了後に段階を取り直す。別のプロジェクトを表示中は次に選択したときに取り直す。
+* ランの stdout と stderr は独立したスレッドで読む。中止は stdin の EOF で通知し、Rust が 10 秒後の強制終了を担う。通常のウィンドウ終了では Rust が閉じる操作を止め、確認後に全ランを並行して中止する。
+* 設定の保存 IPC は一般設定・ツリー・有効な定義の ID だけを受け取る。設定の保存と再読み込みは `config-changed` で UI に伝え、プロジェクト一覧・段階・ツリーを取り直す。設定ファイルは固定のパスを Windows の既定アプリで開く。拡張子に関連付けがなければアプリの選択を表示する。
 
 * Phase 4 では、入力中の `check_setup_target` がファイルシステム上の作成先を検査する。プレビューと適用はそれぞれ対象とその時点のプリセット一覧を再検査する。新規作成先の存在検査は壊れたリンクも検出する。
 * Git 操作は選択中のプロジェクトを対象とする。プロジェクト直下の `.git`（ディレクトリまたは worktree のファイル）を確認し、親のリポジトリに変更を加えない。設計のコミットはプロジェクト単位の同じ排他ロック内で `git add -A` と `git commit` を順に実行する。コミットに失敗すると Git のエラーを表示し、ステージング済みの変更は Git に残る。

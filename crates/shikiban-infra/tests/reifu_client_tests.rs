@@ -363,3 +363,167 @@ fn reports_reifu_not_found_when_missing() {
         ErrorCode::ReifuNotFound
     );
 }
+
+fn run_options() -> shikiban_core::reifu::RunOptions {
+    shikiban_core::reifu::RunOptions {
+        implementer: "codex".into(),
+        reviewer: Some("claude".into()),
+        no_review: false,
+        resume: true,
+        allow_dirty: false,
+        notify: false,
+    }
+}
+
+#[test]
+fn receives_ordered_run_events_and_drains_large_stderr() {
+    use shikiban_core::reifu::RunEventType::*;
+
+    let tmp = tempdir().unwrap();
+    let project = tmp.path().to_str().unwrap();
+    let args_file = tmp.path().join("args.json");
+    let client = client_with_scenario("heavy_stderr", Some(&args_file));
+    let run = client
+        .start_run(fake_reifu_exe(), project, &run_options())
+        .unwrap();
+    let mut events = Vec::new();
+    run.wait(Duration::from_secs(1), |event| events.push(event))
+        .unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.event_type).collect::<Vec<_>>(),
+        [
+            RunStarted,
+            PhaseStarted,
+            StepStarted,
+            Log,
+            Heartbeat,
+            Commit,
+            StepCompleted,
+            PhaseCompleted,
+            RunCompleted
+        ],
+    );
+    assert_eq!(events[2].agent.as_deref(), Some("codex"));
+    assert_eq!(events[3].text.as_deref(), Some("implementing phase 01"));
+    assert_eq!(events[4].elapsed_ms, 2000);
+    assert_eq!(
+        read_recorded_args(&args_file),
+        [
+            "run",
+            project,
+            "--implementer",
+            "codex",
+            "--reviewer",
+            "claude",
+            "--resume",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ],
+    );
+    assert!(!client.is_project_running(project));
+}
+
+#[test]
+fn run_cancel_closes_stdin_and_busy_is_project_scoped() {
+    use shikiban_core::reifu::{RunProgress, RunResult};
+
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    let a = a.path().to_str().unwrap();
+    let b = b.path().to_str().unwrap();
+    let client = client_with_scenario("run_cancel_on_eof", None);
+    let bin = fake_reifu_exe();
+    let run_a = client.start_run(bin, a, &run_options()).unwrap();
+    assert!(client.is_project_running(a));
+    let Err(error) = client.start_run(bin, a, &run_options()) else {
+        panic!("duplicate run");
+    };
+    assert_eq!(error.code, ErrorCode::Busy);
+    assert_eq!(client.sync(bin, a, true).unwrap_err().code, ErrorCode::Busy);
+    let run_b = client.start_run(bin, b, &run_options()).unwrap();
+    assert!(client.is_project_running(b));
+    let cancel_a = run_a.cancel_handle();
+    let mut progress = RunProgress::default();
+    run_a
+        .wait(Duration::from_secs(2), |event| {
+            if event.event_type == shikiban_core::reifu::RunEventType::StepStarted {
+                cancel_a.cancel();
+            }
+            progress.apply(&event);
+        })
+        .unwrap();
+    assert_eq!(progress.result, Some(RunResult::Canceled));
+    assert!(!client.is_project_running(a));
+    assert!(client.is_project_running(b));
+    run_b.cancel_handle().cancel();
+    run_b.wait(Duration::from_secs(2), |_| {}).unwrap();
+}
+
+#[test]
+fn forcibly_terminates_a_run_that_ignores_eof() {
+    let project = tempdir().unwrap();
+    let project = project.path().to_str().unwrap();
+    let client = client_with_scenario("run_hang_on_eof", None);
+    let run = client
+        .start_run(fake_reifu_exe(), project, &run_options())
+        .unwrap();
+    let cancel = run.cancel_handle();
+    let started = std::time::Instant::now();
+    let error = run
+        .wait(Duration::from_millis(80), |_| cancel.cancel())
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(!client.is_project_running(project));
+}
+
+#[test]
+fn invalid_ndjson_closes_stdin_and_releases_busy() {
+    let tmp = tempdir().unwrap();
+    let project = tmp.path().to_str().unwrap();
+    for scenario in ["run_bad_json", "schema_v2"] {
+        let marker = tmp.path().join(scenario);
+        let client = ReifuClient::new().with_extra_env(vec![
+            ("FAKE_REIFU_SCENARIO".into(), scenario.into()),
+            (
+                "FAKE_REIFU_EOF_FILE".into(),
+                marker.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let run = client
+            .start_run(fake_reifu_exe(), project, &run_options())
+            .unwrap();
+        let error = run
+            .wait(Duration::from_secs(2), |_| {
+                panic!("invalid event delivered")
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ReifuBadOutput);
+        assert_eq!(fs::read_to_string(marker).unwrap(), "EOF");
+        assert!(!client.is_project_running(project));
+    }
+}
+
+#[test]
+fn nonzero_run_exits_report_blocked_or_stderr() {
+    use shikiban_core::reifu::{RunProgress, RunResult};
+    let tmp = tempdir().unwrap();
+    let project = tmp.path().to_str().unwrap();
+    let run = client_with_scenario("run_blocked", None)
+        .start_run(fake_reifu_exe(), project, &run_options())
+        .unwrap();
+    let mut progress = RunProgress::default();
+    run.wait(Duration::from_secs(1), |event| progress.apply(&event))
+        .unwrap();
+    assert_eq!(progress.result, Some(RunResult::Blocked));
+
+    let run = client_with_scenario("heavy_stderr_fail", None)
+        .start_run(fake_reifu_exe(), project, &run_options())
+        .unwrap();
+    let error = run
+        .wait(Duration::from_secs(1), |_| panic!("unexpected event"))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ReifuFailed);
+    assert!(error.message.contains("stderr-line-4000"));
+    assert!(!error.message.contains("stderr-line-3980"));
+}

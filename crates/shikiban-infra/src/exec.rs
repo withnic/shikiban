@@ -20,7 +20,7 @@ pub const STDERR_TAIL_LINES: usize = 20;
 const TIMEOUT_PIPE_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 

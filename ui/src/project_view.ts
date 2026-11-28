@@ -188,6 +188,9 @@ export function renderProjectView(
     container.appendChild(toolbar);
   }
   container.appendChild(stageSlot);
+  const runSlot = document.createElement("div");
+  runSlot.id = "project-run-slot";
+  container.appendChild(runSlot);
 
   // Phase 3 の reifu パネル差し込み口
   const reifuSlot = document.createElement("div");

@@ -3,7 +3,8 @@ use shikiban_core::reifu::{
     args_init, args_link, args_new, args_preset_list, args_run, args_status, args_sync,
     classify_exit_code, parse_link_report, parse_presets, parse_run_event_line, parse_setup_report,
     parse_status_report, parse_sync_report, validate_agent_name, LinkAction, PhaseStatus,
-    ReifuCommandKind, ReifuExitOutcome, RunEventType, RunOptions, RUN_EVENT_SCHEMA_VERSION,
+    ReifuCommandKind, ReifuExitOutcome, RunEvent, RunEventType, RunOptions, RunProgress, RunResult,
+    RUN_EVENT_SCHEMA_VERSION,
 };
 
 const SAMPLE_DIR: &str = r"C:\Users\me\projects\sample";
@@ -88,6 +89,24 @@ fn builds_run_args_for_all_option_combinations() {
             "run",
             SAMPLE_DIR,
             "--implementer",
+            "codex",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ]
+    );
+
+    let same_reviewer = RunOptions {
+        reviewer: Some(minimal.implementer.clone()),
+        ..minimal
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &same_reviewer).unwrap(),
+        [
+            "run",
+            SAMPLE_DIR,
+            "--implementer",
+            "codex",
+            "--reviewer",
             "codex",
             "--stream-json",
             "--cancel-on-stdin-eof"
@@ -404,4 +423,135 @@ fn classifies_exit_codes_according_to_reifu_spec() {
             .code,
         ErrorCode::ReifuFailed
     );
+}
+
+fn progress_event(kind: &str, fields: serde_json::Value) -> RunEvent {
+    let mut json = serde_json::json!({
+        "schema_version": 1,
+        "type": kind,
+        "timestamp": "2026-11-28T09:00:00Z",
+        "elapsed_ms": 0,
+    });
+    json.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    parse_run_event_line(&json.to_string()).unwrap()
+}
+
+fn progress_state() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "run_id": "example",
+        "started_at": "",
+        "updated_at": "",
+        "implementer": "codex",
+        "reviewer": "claude",
+        "phases": [
+            {"file":"01.md","name":"01","status":"completed"},
+            {"file":"02.md","name":"02","status":"implemented"}
+        ]
+    })
+}
+
+#[test]
+fn reduces_resumed_steps_heartbeat_and_completion() {
+    use serde_json::json;
+
+    let mut progress = RunProgress::default();
+    progress.apply(&progress_event(
+        "run_started",
+        json!({"state": progress_state()}),
+    ));
+    assert_eq!(
+        progress.phases,
+        [
+            ("01".into(), PhaseStatus::Completed),
+            ("02".into(), PhaseStatus::Implemented)
+        ]
+    );
+    progress.apply(&progress_event(
+        "phase_started",
+        json!({"phase":"02","phase_index":2,"phase_total":2}),
+    ));
+    progress.apply(&progress_event(
+        "commit",
+        json!({"phase":"02","step":"implement_commit"}),
+    ));
+    assert_eq!(progress.agent.as_deref(), Some("codex"));
+    progress.apply(&progress_event(
+        "step_completed",
+        json!({"phase":"02","step":"review_commit","elapsed_ms":12}),
+    ));
+    assert_eq!(progress.step.as_deref(), Some("review_commit"));
+    assert_eq!(progress.agent.as_deref(), Some("claude"));
+    progress.apply(&progress_event(
+        "heartbeat",
+        json!({"elapsed_ms":4321,"timestamp":"2026-11-28T09:00:10Z"}),
+    ));
+    assert_eq!(progress.elapsed_ms, 4321);
+    assert_eq!(
+        progress.last_heartbeat.as_deref(),
+        Some("2026-11-28T09:00:10Z")
+    );
+    progress.apply(&progress_event(
+        "phase_completed",
+        json!({"phase":"02","elapsed_ms":5000}),
+    ));
+    progress.apply(&progress_event("run_completed", json!({})));
+    assert_eq!((progress.phase_index, progress.phase_total), (2, 2));
+    assert_eq!(progress.phases[1].1, PhaseStatus::Completed);
+    assert_eq!(progress.result, Some(RunResult::Completed));
+    assert_eq!(progress.elapsed_ms, 5000);
+}
+
+#[test]
+fn classifies_terminal_results_and_loads_plan() {
+    use serde_json::json;
+    for (status, message, expected) in [
+        ("blocked", "BLOCKED_REPORT.md", RunResult::Blocked),
+        ("failed", "step: context canceled", RunResult::Canceled),
+        (
+            "failed",
+            "step: context deadline exceeded",
+            RunResult::TimedOut,
+        ),
+        ("failed", "launch failed", RunResult::Failed),
+    ] {
+        let mut progress = RunProgress::default();
+        progress.apply(&progress_event(
+            "run_failed",
+            json!({"status":status,"error":message}),
+        ));
+        assert_eq!(progress.result, Some(expected));
+        assert_eq!(progress.error.as_deref(), Some(message));
+    }
+    let mut progress = RunProgress::default();
+    progress.apply(&progress_event(
+        "run_plan",
+        json!({"plan":{
+            "implementer": {"name":"codex"}, "state": progress_state()
+        }}),
+    ));
+    assert_eq!(progress.result, Some(RunResult::Planned));
+    assert_eq!(progress.phase_total, 2);
+}
+
+#[test]
+fn keeps_only_last_500_log_lines_and_ignores_future_events() {
+    use serde_json::json;
+    let mut progress = RunProgress::default();
+    for i in 0..251 {
+        progress.apply(&progress_event(
+            "log",
+            json!({"text":format!("{i}a\r\n{i}b")}),
+        ));
+    }
+    progress.apply(&progress_event(
+        "future_event",
+        json!({"text":"discard","phase":"unknown"}),
+    ));
+    assert_eq!(progress.logs.len(), 500);
+    assert_eq!(progress.logs.front().map(String::as_str), Some("1a"));
+    assert_eq!(progress.logs.back().map(String::as_str), Some("250b"));
+    assert_eq!(progress.phase, None);
 }

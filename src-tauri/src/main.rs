@@ -3,6 +3,8 @@
 mod app;
 mod commands;
 mod error;
+mod runs;
+mod settings;
 
 fn main() {
     if let Err(err) = app::run() {

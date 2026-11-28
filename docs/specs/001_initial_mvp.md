@@ -13,7 +13,8 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] Cargo workspace（`crates/shikiban-core`・`crates/shikiban-infra`・`crates/fake-reifu`・`src-tauri`）と、ルートの `package.json`（Vite・TypeScript・vitest・`@tauri-apps/cli`）がある
 - [x] `shikiban-core` がファイル IO・プロセス起動・`tauri` に依存していない（`cargo tree` で確かめられる）
 - [x] `.reifu.jsonc` の `workflow.verify_steps` に fmt / clippy / test / typecheck / UI テストが入り、`reifu hook verify` が通る
-- [x] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test`・`npm run tauri build` がすべて通る
+- [x] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test` が通る
+- [ ] `npm run tauri build` で NSIS インストーラーを生成できる。アプリ本体のビルドは通った。NSIS 3.13 を取得する接続が Windows のソケット権限エラー（10013）で拒否された。
 - [x] `Cargo.lock` と `package-lock.json` がコミットされ、依存は正確なバージョンで指定されている
 
 ### 2.2 設定・状態
@@ -23,13 +24,13 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] 02 §3 のバリデーション規則どおりに不正な設定を拒否し、エラーにキー名（TOML の構文エラーなら行番号）が入る
 - [x] 壊れた設定ファイルは上書きされず、既定値で起動してエラーを表示する
 - [x] 設定・状態はアトミックに保存され、`projects` は 500 件を超えると追加できない旨を表示する
-- [ ] 設定画面でワークスペースフォルダー・起動先・reifu と Git のパス・ツリーで隠す名前・エージェントとエディターの有効 / 無効を変えて保存でき、再起動なしで反映される。「設定ファイルを開く」「再読み込み」がある
+- [x] 設定画面でワークスペースフォルダー・起動先・reifu と Git のパス・ツリーで隠す名前・エージェントとエディターの有効 / 無効を変えて保存でき、再起動なしで反映される。「設定ファイルを開く」「再読み込み」がある
 
 ### 2.3 プロジェクト一覧
 
 - [x] 登録済みのプロジェクトが `last_opened_at` の新しい順に出て、ワークスペースフォルダー直下の未登録の reifu プロジェクトがその後ろに出る
 - [x] 「フォルダーを追加」「一覧から外す」（ファイルは消さない）ができる。実在しないプロジェクトは「見つからない」と表示される
-- [ ] 実行中のランがあるプロジェクトに印が出る
+- [x] 実行中のランがあるプロジェクトに印が出る
 
 ### 2.4 新規作成・導入
 
@@ -64,12 +65,12 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] `status --json` のリンク・同期・フェーズ・Git・最新ランの状態が表示される
 - [x] `sync` は `--dry-run --json` の変更点と警告を表示し、「適用」を押したときだけ適用する
 - [x] `link --check --json`（Exit 3 を含む）の結果を表示し、「修復」（`link --json`）と、確認付きの「強制再構築」（`link --force --json`）ができる
-- [ ] 「run 開始」で、実装担当・レビュー担当（なし / 同じ / 別）・`--resume`・`--allow-dirty`（確認付き）・`--notify` を選んで `--stream-json --cancel-on-stdin-eof` で起動でき、前回の選択が既定値として入る
-- [ ] フェーズ i / N・ステップ・経過時間・ハートビート・ログの末尾（最大 500 行）・終端の結果が表示される
-- [ ] 「中止」で stdin を閉じ、10 秒で終わらなければ強制終了する
-- [ ] 別のプロジェクトに切り替えてもランは続き、戻ると進み具合が表示される
+- [x] 「run 開始」で、実装担当・レビュー担当（なし / 同じ / 別）・`--resume`・`--allow-dirty`（確認付き）・`--notify` を選んで `--stream-json --cancel-on-stdin-eof` で起動でき、前回の選択が既定値として入る
+- [x] フェーズ i / N・ステップ・経過時間・ハートビート・ログの末尾（最大 500 行）・終端の結果が表示される
+- [x] 「中止」で stdin を閉じ、10 秒で終わらなければ強制終了する
+- [x] 別のプロジェクトに切り替えてもランは続き、戻ると進み具合が表示される
 - [x] 同じプロジェクトで操作が重なると `busy` になり、単発の操作はタイムアウトする
-- [ ] 実行中のランがある状態でウィンドウを閉じようとすると確認が出る
+- [x] 実行中のランがある状態でウィンドウを閉じようとすると確認が出る
 
 ### 2.8 エディター・ツリー
 
@@ -89,9 +90,11 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] UI から任意の最初の指示を渡せない（IPC は種類だけを受け取る。テストあり）
 - [x] Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` だけ（テストあり）
 - [x] フロントエンドの capability は `core:default` と `dialog:allow-open` だけで、CSP が `default-src 'self'` になっている
-- [ ] shikiban 自身が書き込むのは `%APPDATA%\shikiban\` だけ
+- [x] shikiban 自身が管理するファイルの書き込み先は `%APPDATA%\shikiban\` の設定と状態だけ（WebView2 のランタイムデータや reifu / Git の書き込みは各プロセスが管理する）
 
 ## 3. 手動 E2E 確認（実機）
+
+以下は通常の Windows セッションでの操作確認待ち。自動テストでは fake-reifu を使った新規作成・Git 初期化、ランの順序付きイベント・中止・強制終了・プロジェクト単位の排他、設定の保存・再読み込みを確認した。
 
 - [ ] 「New」で試験用プロジェクトを作り、`git init` まで済んでいる
 - [ ] 「Phase 0 開始」（Claude）で Windows Terminal に Claude が起動し、コピペなしで Phase 0 の対話が始まる
@@ -100,3 +103,11 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [ ] 「run 開始」で進み具合が表示され、完了すると段階が「機能追加を始める」になる
 - [ ] 「エディターで開く」で Zed / VS Code / GoLand が開く
 - [ ] ツリーでサブフォルダーを右クリックしてエージェントを起動し、作業ディレクトリがそのフォルダーになっている
+
+### 引き継ぎ
+
+- 通常の Windows セッションで上記 7 項目を確認する。Phase 4 の検証環境では Windows Terminal の実行エイリアスへのアクセスが拒否された。Phase 5 の自動テストでは本物の reifu のランや AI エージェントを起動していない。
+- 2 つの試験プロジェクトで実行中の印、切り替え後の進捗、中止と再開、終了確認の両方の選択肢を確認する。設定画面で隠す名前やワークスペースの変更が保存直後に反映され、TOML を既定アプリで開いて再読み込みできることも確認する。
+- NSIS を取得できる環境で `npm run tauri build` を実行し、`target/release/bundle/nsis/` にセットアップ EXE が生成されることを確認する。
+
+次の機能追加の候補は IDE ウィンドウへの吸着とフォルダーの自動検出、内蔵ターミナル、macOS 対応。採用する場合は [機能追加の手順](../../prompts/add_feature.md) で詰める。

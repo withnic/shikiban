@@ -284,3 +284,227 @@ impl ReifuClient {
         Ok((output, outcome))
     }
 }
+
+pub const RUN_CANCEL_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct RunCancel(Arc<std::sync::Mutex<RunInput>>);
+
+struct RunInput {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    canceled_at: Option<std::time::Instant>,
+}
+
+impl RunCancel {
+    pub fn cancel(&self) {
+        let mut input = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        input
+            .canceled_at
+            .get_or_insert_with(std::time::Instant::now);
+        drop(input.stdin.take());
+    }
+
+    pub fn force_kill(&self) -> Result<(), UiError> {
+        let mut input = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let child = &mut input.child;
+        let wait_error = |err: std::io::Error| crate::exec::ExecError::WaitFailed(err.to_string());
+        if child.try_wait().map_err(wait_error)?.is_none() {
+            child.kill().map_err(wait_error)?;
+        }
+        Ok(())
+    }
+
+    fn canceled_at(&self) -> Option<std::time::Instant> {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .canceled_at
+    }
+}
+
+pub struct RunningReifu {
+    cancel: RunCancel,
+    _lease: crate::exec::BusyLease,
+}
+
+impl ReifuClient {
+    pub fn start_run(
+        &self,
+        configured_path: &str,
+        project: &str,
+        options: &shikiban_core::reifu::RunOptions,
+    ) -> Result<RunningReifu, UiError> {
+        use std::process::{Command, Stdio};
+
+        let args = shikiban_core::reifu::args_run(project, options)?;
+        let lease = self.busy_tracker.try_acquire(project, ActiveOp::Run)?;
+        let program = resolve_reifu(configured_path)?;
+        let mut command = Command::new(&program);
+        command
+            .args(args)
+            .envs(self.extra_env.iter().cloned())
+            .current_dir(project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(crate::exec::CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|err| crate::exec::ExecError::SpawnFailed {
+                program,
+                message: err.to_string(),
+            })?;
+        let stdin = child.stdin.take();
+        let cancel = RunCancel(Arc::new(std::sync::Mutex::new(RunInput {
+            child,
+            stdin,
+            canceled_at: None,
+        })));
+        Ok(RunningReifu {
+            cancel,
+            _lease: lease,
+        })
+    }
+}
+
+impl RunningReifu {
+    pub fn cancel_handle(&self) -> RunCancel {
+        self.cancel.clone()
+    }
+
+    pub fn wait(
+        self,
+        cancel_grace: Duration,
+        mut on_event: impl FnMut(shikiban_core::reifu::RunEvent),
+    ) -> Result<(), UiError> {
+        use shikiban_core::reifu::{parse_run_event_line, RunEventType};
+        use std::io::{BufRead, BufReader, Read};
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let (stdout, stderr) = {
+            let mut input = self.cancel.0.lock().unwrap_or_else(|err| err.into_inner());
+            (
+                input.child.stdout.take().expect("piped stdout"),
+                input.child.stderr.take().expect("piped stderr"),
+            )
+        };
+        let (events_tx, events_rx) = mpsc::sync_channel(64);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            for line in reader.by_ref().lines() {
+                let event = line
+                    .map_err(|err| UiError::new(ErrorCode::ReifuBadOutput, err.to_string()))
+                    .and_then(|line| parse_run_event_line(&line));
+                let invalid = event.is_err();
+                if events_tx.send(event).is_err() {
+                    return;
+                }
+                if invalid {
+                    drop(events_tx);
+                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                    return;
+                }
+            }
+        });
+        let (stderr_tx, stderr_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stderr = stderr;
+            let mut tail = Vec::new();
+            let mut chunk = [0; 4096];
+            while let Ok(count @ 1..) = stderr.read(&mut chunk) {
+                tail.extend_from_slice(&chunk[..count]);
+                tail.drain(..tail.len().saturating_sub(16384));
+            }
+            let _ = stderr_tx.send(tail);
+        });
+
+        let mut output_error = None;
+        let mut terminal = false;
+        let mut stdout_closed = false;
+        let mut exited_at = None;
+        let exit = loop {
+            let status = self
+                .cancel
+                .0
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .child
+                .try_wait()
+                .map_err(|err| crate::exec::ExecError::WaitFailed(err.to_string()))?;
+            if let Some(status) = status {
+                let since = exited_at.get_or_insert_with(Instant::now);
+                if stdout_closed || since.elapsed() >= Duration::from_millis(500) {
+                    break status;
+                }
+            } else if self
+                .cancel
+                .canceled_at()
+                .is_some_and(|at| at.elapsed() >= cancel_grace)
+            {
+                self.cancel.force_kill()?;
+                return Err(output_error.unwrap_or_else(|| {
+                    UiError::new(
+                        ErrorCode::Timeout,
+                        "中止の猶予時間を超えたため reifu を強制終了しました",
+                    )
+                }));
+            }
+            if stdout_closed {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            match events_rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(Ok(event)) => {
+                    terminal |= matches!(
+                        event.event_type,
+                        RunEventType::RunCompleted
+                            | RunEventType::RunFailed
+                            | RunEventType::RunPlan
+                    );
+                    on_event(event);
+                }
+                Ok(Err(err)) => {
+                    self.cancel.cancel();
+                    output_error = Some(err);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    stdout_closed = true;
+                    if !terminal {
+                        self.cancel.cancel();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if let Some(err) = output_error {
+            return Err(err);
+        }
+        let stderr = stderr_rx
+            .recv_timeout(Duration::from_millis(100))
+            .unwrap_or_default();
+        let tail = stderr_tail(&String::from_utf8_lossy(&stderr), STDERR_TAIL_LINES);
+        classify_exit_code(ReifuCommandKind::Run, exit.code(), &tail)?;
+        if !terminal {
+            return Err(UiError::new(
+                ErrorCode::ReifuBadOutput,
+                format!("reifu の終端イベントがありません\n{tail}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RunningReifu {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        let _ = self.cancel.force_kill();
+        let mut input = self.cancel.0.lock().unwrap_or_else(|err| err.into_inner());
+        let _ = input.child.wait();
+    }
+}

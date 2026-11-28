@@ -37,12 +37,12 @@ impl ConfigStore {
     /// ファイルがなければ既定値を返す。壊れていれば `Err` を返し、以降の保存を拒否する。
     pub fn load(&mut self, probe: &dyn FsProbe) -> Result<Config, UiError> {
         let path = self.config_path();
-        if !path.exists() {
-            self.broken = false;
-            return Ok(Config::default());
-        }
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.broken = false;
+                return Ok(Config::default());
+            }
             Err(err) => {
                 self.broken = true;
                 return Err(UiError::new(
@@ -73,6 +73,8 @@ impl ConfigStore {
                 "設定ファイルにエラーがあるため保存できません。修正してから再読み込みしてください",
             ));
         }
+        // The file may have been edited after the last reload.
+        self.clone().load(probe)?;
         validate_config(config, probe)?;
         let content = serialize_config(config);
         atomic_write_utf8_lf(&self.config_path(), &content)

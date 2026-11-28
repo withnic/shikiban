@@ -146,14 +146,15 @@ function buildActionButton(
     }
     case "start_run":
     case "resume_run":
-    case "cancel_run":
       return {
         kind: stage.action,
         label: stage.action_label,
-        enabled: false,
+        enabled: status.reifu_available && status.git_available,
         promptKind: null,
-        disabledReason: "この操作はラン実行機能（Phase 5）で有効になります",
+        disabledReason: !status.reifu_available ? "reifu が見つかりません" : !status.git_available ? "Git が見つかりません" : null,
       };
+    case "cancel_run":
+      return { kind: stage.action, label: stage.action_label, enabled: true, promptKind: null, disabledReason: null };
   }
 }
 
@@ -554,11 +555,12 @@ export function renderReifuPanel(
   container: HTMLElement,
   uiState: ProjectReifuUiState,
   callbacks: ReifuPanelCallbacks,
+  running = false,
 ): void {
   container.replaceChildren();
 
   const summary = buildReifuPanelSummary(uiState.statusRes, uiState.loadingStatus);
-  const busy = uiState.busyOp !== null;
+  const busy = running || uiState.busyOp !== null;
 
   const section = document.createElement("section");
   section.className = "reifu-panel";
@@ -672,12 +674,12 @@ export function renderReifuPanel(
   body.appendChild(grid);
 
   // sync dry-run 確認エリア
-  if (uiState.syncPreview !== null) {
+  if (!running && uiState.syncPreview !== null) {
     body.appendChild(renderSyncPreviewBox(uiState.syncPreview, uiState.busyOp, callbacks));
   }
 
   // link 検査結果エリア
-  if (uiState.linkReport !== null) {
+  if (!running && uiState.linkReport !== null) {
     body.appendChild(
       renderLinkReportBox(
         uiState.linkReport,

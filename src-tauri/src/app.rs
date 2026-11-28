@@ -34,6 +34,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .manage(crate::runs::Runs::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<crate::runs::Runs>().intercept_close(window) {
+                    api.prevent_close();
+                }
+            }
+        })
         .setup(|app| {
             let base_dir = app
                 .path()
@@ -87,6 +95,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::commit_preview,
             commands::commit_apply,
             commands::set_default_agent,
+            crate::runs::reifu_run_start,
+            crate::runs::reifu_run_cancel,
+            crate::runs::reifu_cancel_and_exit,
+            crate::settings::save_config,
+            crate::settings::reload_config,
+            crate::settings::open_config_file,
         ])
         .run(tauri::generate_context!())?;
 

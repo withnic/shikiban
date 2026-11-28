@@ -388,6 +388,16 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
     let no_review = has_flag(args, "--no-review");
     let dry_run = has_flag(args, "--dry-run");
 
+    if scenario == "run_bad_json" {
+        println!("invalid NDJSON");
+        let mut input = Vec::new();
+        let _ = io::stdin().read_to_end(&mut input);
+        if let Ok(path) = env::var("FAKE_REIFU_EOF_FILE") {
+            let _ = std::fs::write(path, "EOF");
+        }
+        return ExitCode::from(2);
+    }
+
     if scenario == "schema_v2" {
         emit_event(&json!({
             "schema_version": 2,
@@ -396,7 +406,12 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             "run_id": "20261128T090000Z-v2",
             "elapsed_ms": 0
         }));
-        return ExitCode::SUCCESS;
+        let mut input = Vec::new();
+        let _ = io::stdin().read_to_end(&mut input);
+        if let Ok(path) = env::var("FAKE_REIFU_EOF_FILE") {
+            let _ = std::fs::write(path, "EOF");
+        }
+        return ExitCode::from(2);
     }
 
     if dry_run {

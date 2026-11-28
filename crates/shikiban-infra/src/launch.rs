@@ -183,6 +183,48 @@ fn quote_cmd_token(token: &str) -> String {
     }
 }
 
+#[cfg(windows)]
+pub fn open_with_default_app(path: &std::path::Path) -> Result<(), UiError> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *const c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Use the registered default verb for this file, without a command line.
+    let mut result = unsafe { ShellExecuteW(null(), null(), path.as_ptr(), null(), null(), 1) };
+    if result == 31 {
+        let open_as: Vec<u16> = "openas".encode_utf16().chain([0]).collect();
+        result =
+            unsafe { ShellExecuteW(null(), open_as.as_ptr(), path.as_ptr(), null(), null(), 1) };
+    }
+    if result <= 32 {
+        return Err(UiError::new(
+            ErrorCode::LaunchFailed,
+            format!("設定ファイルを開けませんでした（Windows エラー {result}）"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_with_default_app(_: &std::path::Path) -> Result<(), UiError> {
+    Err(UiError::new(
+        ErrorCode::LaunchFailed,
+        "設定ファイルを開く操作は Windows に対応しています",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

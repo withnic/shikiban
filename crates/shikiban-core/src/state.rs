@@ -277,3 +277,19 @@ fn cmp_name_then_path(a: &ProjectListItem, b: &ProjectListItem) -> Ordering {
         .cmp(&b.name.to_lowercase())
         .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
 }
+
+impl RunDefaults {
+    pub fn remember(&mut self, options: &crate::reifu::RunOptions) {
+        self.implementer.clone_from(&options.implementer);
+        self.reviewer = if options.no_review {
+            String::new()
+        } else {
+            options
+                .reviewer
+                .clone()
+                .unwrap_or_else(|| options.implementer.clone())
+        };
+        self.no_review = options.no_review;
+        self.notify = options.notify;
+    }
+}

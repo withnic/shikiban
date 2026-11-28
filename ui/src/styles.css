@@ -913,3 +913,68 @@ body {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.workflow-dialog [hidden] {
+  display: none;
+}
+
+.workflow-dialog select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  font: inherit;
+}
+
+.workflow-dialog label:not([hidden]):has(input[type="checkbox"]) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-direction: row-reverse;
+  justify-content: start;
+}
+
+.workflow-dialog fieldset {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin: 8px 0;
+}
+
+.workflow-dialog .settings-fields {
+  border: 0;
+  padding: 0;
+}
+
+.settings-fields li {
+  margin-block: 4px;
+}
+
+.settings-fields li button {
+  margin-inline-start: 8px;
+}
+
+.badge-running {
+  color: var(--accent);
+  border: 1px solid currentColor;
+}
+
+.run-card {
+  margin-block: 12px;
+}
+
+.run-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.run-card pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  padding: 8px;
+}

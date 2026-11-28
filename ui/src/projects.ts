@@ -7,7 +7,7 @@ export interface ProjectRowViewModel {
   missing: boolean;
   isSelected: boolean;
   badgeText: string | null;
-  badgeKind: "missing" | "workspace" | null;
+  badgeKind: "missing" | "workspace" | "running" | null;
   canRemove: boolean;
 }
 
@@ -22,14 +22,18 @@ export function normalizePathKey(path: string): string {
 export function buildProjectRows(
   projects: readonly ProjectListItem[],
   selectedPath: string | null,
+  runningProjects: ReadonlySet<string> = new Set(),
 ): ProjectRowViewModel[] {
   const selectedKey = selectedPath !== null ? normalizePathKey(selectedPath) : null;
 
   return projects.map((project) => {
     const isSelected = selectedKey !== null && normalizePathKey(project.path) === selectedKey;
     let badgeText: string | null = null;
-    let badgeKind: "missing" | "workspace" | null = null;
-    if (project.missing) {
+    let badgeKind: "missing" | "workspace" | "running" | null = null;
+    if (runningProjects.has(normalizePathKey(project.path))) {
+      badgeText = "実行中";
+      badgeKind = "running";
+    } else if (project.missing) {
       badgeText = "見つからない";
       badgeKind = "missing";
     } else if (!project.registered) {

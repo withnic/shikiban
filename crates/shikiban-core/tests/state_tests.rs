@@ -237,3 +237,33 @@ fn build_project_list_never_probes_unc_paths() {
     assert_eq!(list.len(), 1);
     assert!(list[0].missing);
 }
+
+#[test]
+fn remembers_run_roles_and_notify_without_persisting_per_run_permissions() {
+    use shikiban_core::reifu::RunOptions;
+    use shikiban_core::state::RunDefaults;
+
+    let mut defaults = RunDefaults::default();
+    let mut options = RunOptions {
+        implementer: "gemini".into(),
+        reviewer: Some("codex".into()),
+        no_review: false,
+        resume: true,
+        allow_dirty: true,
+        notify: false,
+    };
+    defaults.remember(&options);
+    assert_eq!(defaults.implementer, "gemini");
+    assert_eq!(defaults.reviewer, "codex");
+    assert!(!defaults.notify);
+    let json = serde_json::to_value(&defaults).unwrap();
+    assert!(json.get("resume").is_none());
+    assert!(json.get("allow_dirty").is_none());
+    options.reviewer = None;
+    defaults.remember(&options);
+    assert_eq!(defaults.reviewer, "gemini");
+    options.no_review = true;
+    defaults.remember(&options);
+    assert!(defaults.no_review);
+    assert!(defaults.reviewer.is_empty());
+}

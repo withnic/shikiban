@@ -1,0 +1,180 @@
+import { startRun, type AgentStatus, type RunDefaults, type RunUpdate } from "./api";
+import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
+import { formatError } from "./toast";
+
+export function agentChoices(agents: readonly AgentStatus[], preferred: string) {
+  const available = agents.filter((agent) => agent.available);
+  return {
+    options: agents.map(({ name, available }) => ({
+      value: name,
+      label: available ? name : `${name}（利用不可）`,
+      disabled: !available,
+    })),
+    selected: available.find((agent) => agent.name === preferred)?.name ?? available[0]?.name ?? "",
+  };
+}
+
+function agentSelect(agents: readonly AgentStatus[], preferred: string): HTMLSelectElement {
+  const select = document.createElement("select");
+  const choices = agentChoices(agents, preferred);
+  for (const choice of choices.options) {
+    const option = new Option(choice.label, choice.value);
+    option.disabled = choice.disabled;
+    select.add(option);
+  }
+  select.value = choices.selected;
+  return select;
+}
+
+export function showRunDialog(
+  project: string,
+  agents: readonly AgentStatus[],
+  defaults: RunDefaults,
+  resumeRecommended: boolean,
+  onStarted: () => void,
+): void {
+  const dialog = openDialog("run 開始");
+  const implementer = agentSelect(agents, defaults.implementer);
+  const reviewer = agentSelect(agents, defaults.reviewer);
+  const mode = document.createElement("select");
+  mode.add(new Option("なし", "none"));
+  mode.add(new Option("実装担当と同じ", "same"));
+  mode.add(new Option("別の担当", "other"));
+  mode.value = defaults.no_review ? "none"
+    : !defaults.reviewer || defaults.reviewer === defaults.implementer ? "same" : "other";
+
+  const resume = checkbox(resumeRecommended);
+  const allowDirty = checkbox(false);
+  const confirmDirty = checkbox(false);
+  const notify = checkbox(defaults.notify);
+  const reviewerField = dialogField("別のレビュー担当", reviewer);
+  const confirmation = dialogField("未コミットの変更がある状態で実行することを確認しました", confirmDirty);
+  const message = dialogText("pre", implementer.value ? "" : "利用可能な実装担当がいません。");
+  message.setAttribute("role", "alert");
+
+  let starting = false;
+  const start = dialogButton("run 開始", () => {
+    if (start.disabled) return;
+    starting = true;
+    update();
+    message.textContent = "";
+    void startRun(project, {
+      implementer: implementer.value,
+      reviewer: mode.value === "other" ? reviewer.value : null,
+      no_review: mode.value === "none",
+      resume: resume.checked,
+      allow_dirty: allowDirty.checked,
+      notify: notify.checked,
+    }).then(() => {
+      dialog.close();
+      onStarted();
+    }).catch((err: unknown) => {
+      message.textContent = formatError(err).text;
+    }).finally(() => {
+      starting = false;
+      update();
+    });
+  }, true);
+  const cancel = dialogButton("キャンセル", () => dialog.close());
+  function update() {
+    const other = mode.value === "other";
+    reviewerField.hidden = !other;
+    confirmation.hidden = !allowDirty.checked;
+    if (!allowDirty.checked) confirmDirty.checked = false;
+    start.disabled = starting || !implementer.value ||
+      (other && (!reviewer.value || reviewer.value === implementer.value)) ||
+      (allowDirty.checked && !confirmDirty.checked);
+    cancel.disabled = starting;
+  }
+
+  dialog.addEventListener("change", update);
+  dialog.addEventListener("cancel", (event) => { if (starting) event.preventDefault(); });
+  const footer = document.createElement("footer");
+  footer.append(cancel, start);
+  dialog.append(
+    dialogText("h2", "run 開始"),
+    dialogField("実装担当", implementer),
+    dialogField("レビュー担当", mode),
+    reviewerField,
+    dialogField("前回の続きから再開（--resume）", resume),
+    dialogField("未コミットの変更を許可（--allow-dirty）", allowDirty),
+    confirmation,
+    dialogField("通知（--notify）", notify),
+    message,
+    footer,
+  );
+  update();
+}
+
+function checkbox(checked: boolean): HTMLInputElement {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  return input;
+}
+
+const results = {
+  planned: "実行計画", completed: "完了", blocked: "停止",
+  failed: "失敗", canceled: "中止", timed_out: "タイムアウト",
+};
+
+export function formatRunProgress(progress: RunUpdate["progress"]): string {
+  return [
+    progress.phase_total ? `フェーズ ${progress.phase_index} / ${progress.phase_total}` : "",
+    progress.phase,
+    progress.step,
+    progress.agent,
+    `${Math.floor(progress.elapsed_ms / 1000)} 秒`,
+  ].filter(Boolean).join(" · ");
+}
+
+export function renderRunView(
+  slot: HTMLElement,
+  update: RunUpdate | undefined,
+  canceling: boolean,
+  onCancel: () => void,
+): void {
+  if (update === undefined) {
+    slot.replaceChildren();
+    return;
+  }
+  const { progress, running } = update;
+  const existingLog = slot.querySelector("pre");
+  const follow = !existingLog || existingLog.scrollHeight - existingLog.scrollTop - existingLog.clientHeight < 8;
+  const focused = slot.contains(document.activeElement);
+  const logFocused = existingLog === document.activeElement;
+  const card = document.createElement("section");
+  card.className = "stage-card run-card";
+  const heading = progress.result ? results[progress.result] : "実行中";
+  const header = document.createElement("header");
+  header.append(dialogText("strong", heading));
+  let cancelButton: HTMLButtonElement | undefined;
+  if (running) {
+    cancelButton = dialogButton(canceling ? "中止中…" : "中止", onCancel);
+    cancelButton.disabled = canceling;
+    header.append(cancelButton);
+  }
+  card.append(header, dialogText("p", formatRunProgress(progress)));
+  if (progress.last_heartbeat) {
+    const date = new Date(progress.last_heartbeat);
+    card.append(dialogText("p", `最終ハートビート ${date.toLocaleTimeString("ja-JP")}`));
+  }
+  if (progress.phases.length) {
+    const phases = document.createElement("ol");
+    for (const [name, state] of progress.phases) {
+      phases.append(dialogText("li", `${name}（${state}）`));
+    }
+    card.append(phases);
+  }
+  if (progress.error) card.append(dialogText("p", progress.error));
+  const log = dialogText("pre", progress.logs.join("\n"));
+  log.setAttribute("aria-label", "ランのログ");
+  log.tabIndex = 0;
+  if (progress.logs.length) card.append(log);
+  slot.replaceChildren(card);
+  log.scrollTop = follow ? log.scrollHeight : existingLog?.scrollTop ?? 0;
+  if (focused) {
+    if (logFocused) log.focus({ preventScroll: true });
+    else cancelButton?.focus({ preventScroll: true });
+  }
+}

@@ -703,3 +703,153 @@ pub fn parse_run_event_line(line: &str) -> Result<RunEvent, UiError> {
     }
     Ok(event)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunResult {
+    Planned,
+    Completed,
+    Failed,
+    Blocked,
+    Canceled,
+    TimedOut,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RunProgress {
+    pub phases: Vec<(String, PhaseStatus)>,
+    pub phase: Option<String>,
+    pub phase_index: u32,
+    pub phase_total: u32,
+    pub step: Option<String>,
+    pub agent: Option<String>,
+    pub elapsed_ms: i64,
+    pub last_heartbeat: Option<String>,
+    pub logs: std::collections::VecDeque<String>,
+    pub result: Option<RunResult>,
+    pub error: Option<String>,
+    implementer: String,
+    reviewer: String,
+}
+
+impl RunProgress {
+    pub fn apply(&mut self, event: &RunEvent) {
+        use RunEventType::*;
+        if event.event_type == Other || self.result.is_some() {
+            return;
+        }
+        if let Some(state) = event
+            .state
+            .as_ref()
+            .or(event.plan.as_ref().map(|p| &p.state))
+        {
+            self.phases = state
+                .phases
+                .iter()
+                .map(|p| (p.name.clone(), p.status))
+                .collect();
+            self.phase_total = self.phases.len() as u32;
+            self.implementer.clone_from(&state.implementer);
+            self.reviewer.clone_from(&state.reviewer);
+            if matches!(event.event_type, RunStarted | RunPlan) {
+                self.phase_index = self
+                    .phases
+                    .iter()
+                    .take_while(|(_, status)| *status == PhaseStatus::Completed)
+                    .count() as u32;
+            } else if event.event_type == RunCompleted {
+                self.phase_index = self.phase_total;
+            }
+        }
+        if let Some(phase) = &event.phase {
+            if self.phase.as_ref() != Some(phase) {
+                self.phase = Some(phase.clone());
+                self.step = None;
+                self.agent = None;
+                self.elapsed_ms = 0;
+            }
+            let status = match event.event_type {
+                PhaseCompleted => Some(PhaseStatus::Completed),
+                PhaseFailed => Some(event.status.unwrap_or(PhaseStatus::Failed)),
+                StepStarted => match event.step.as_deref() {
+                    Some("implement") => Some(PhaseStatus::Implementing),
+                    Some("review") => Some(PhaseStatus::Reviewing),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match self.phases.iter_mut().find(|(name, _)| name == phase) {
+                Some((_, current)) => {
+                    if let Some(status) = status {
+                        *current = status;
+                    }
+                }
+                None => self
+                    .phases
+                    .push((phase.clone(), status.unwrap_or(PhaseStatus::Pending))),
+            }
+        }
+        if let Some(index) = event.phase_index {
+            self.phase_index = index;
+        } else if let Some(phase) = &event.phase {
+            if let Some(index) = self.phases.iter().position(|(name, _)| name == phase) {
+                self.phase_index = index as u32 + 1;
+            }
+        }
+        if let Some(total) = event.phase_total {
+            self.phase_total = total;
+        }
+        if let Some(step) = &event.step {
+            if self.step.as_ref() != Some(step) {
+                self.step = Some(step.clone());
+                self.elapsed_ms = 0;
+                self.agent = if step.starts_with("review") {
+                    Some(self.reviewer.clone())
+                } else if step.starts_with("implement") {
+                    Some(self.implementer.clone())
+                } else {
+                    None
+                }
+                .filter(|name| !name.is_empty());
+            }
+        }
+        if let Some(agent) = &event.agent {
+            self.agent = Some(agent.clone());
+        }
+        if matches!(
+            event.event_type,
+            Heartbeat | StepCompleted | PhaseCompleted | PhaseFailed
+        ) {
+            self.elapsed_ms = event.elapsed_ms;
+        }
+        if event.event_type == Heartbeat {
+            self.last_heartbeat = Some(event.timestamp.clone());
+        }
+        if let Some(text) = event.text.as_ref().filter(|_| event.event_type == Log) {
+            for line in text.split('\n') {
+                if self.logs.len() == 500 {
+                    self.logs.pop_front();
+                }
+                self.logs.push_back(line.trim_end_matches('\r').to_owned());
+            }
+        }
+        self.result = match event.event_type {
+            RunPlan => Some(RunResult::Planned),
+            RunCompleted => Some(RunResult::Completed),
+            RunFailed => {
+                self.error.clone_from(&event.error);
+                let message = event.error.as_deref().unwrap_or_default();
+                Some(if message.contains("context canceled") {
+                    RunResult::Canceled
+                } else if message.contains("context deadline exceeded") {
+                    RunResult::TimedOut
+                } else if event.status == Some(PhaseStatus::Blocked) {
+                    RunResult::Blocked
+                } else {
+                    RunResult::Failed
+                })
+            }
+            _ => None,
+        };
+    }
+}

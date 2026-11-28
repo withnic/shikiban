@@ -35,6 +35,7 @@ pub struct ConfigResponse {
     pub config_path: String,
     pub default_agent: String,
     pub new_defaults: NewDefaults,
+    pub run_defaults: shikiban_core::state::RunDefaults,
     pub reifu_available: bool,
 }
 
@@ -65,7 +66,11 @@ pub struct ProjectStatusResponse {
 #[tauri::command]
 pub fn get_config(runtime: State<'_, ManagedRuntime>) -> CommandResult<ConfigResponse> {
     let guard = runtime.0.lock().map_err(|_| lock_error())?;
-    Ok(ConfigResponse {
+    Ok(config_response(&guard))
+}
+
+pub(crate) fn config_response(guard: &AppRuntime) -> ConfigResponse {
+    ConfigResponse {
         config: guard.config.clone(),
         config_error: guard.config_error.clone(),
         state_warning: guard.state_warning.clone(),
@@ -76,10 +81,11 @@ pub fn get_config(runtime: State<'_, ManagedRuntime>) -> CommandResult<ConfigRes
             .into_owned(),
         default_agent: guard.state.new_defaults.agent.clone(),
         new_defaults: guard.state.new_defaults.clone(),
+        run_defaults: guard.state.run_defaults.clone(),
         reifu_available: guard
             .reifu_client
             .is_available(&guard.config.general.reifu_path),
-    })
+    }
 }
 
 #[tauri::command]
@@ -284,7 +290,7 @@ struct EditorLaunchSnapshot {
     editor: EditorDef,
 }
 
-fn require_selected_project(runtime: &AppRuntime) -> CommandResult<String> {
+pub(crate) fn require_selected_project(runtime: &AppRuntime) -> CommandResult<String> {
     runtime
         .state
         .selected
@@ -568,7 +574,7 @@ pub fn set_default_agent(
     Ok(())
 }
 
-async fn run_blocking<T: Send + 'static>(
+pub(crate) async fn run_blocking<T: Send + 'static>(
     action: impl FnOnce() -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
     tauri::async_runtime::spawn_blocking(action)
@@ -713,7 +719,19 @@ fn project_git_context(
     project: &str,
 ) -> CommandResult<(GitClient, String, String)> {
     let guard = runtime.0.lock().map_err(|_| lock_error())?;
-    let selected = require_selected_project(&guard)?;
+    let root = selected_project_target(&guard, project)?;
+    Ok((
+        guard.git_client.clone(),
+        guard.config.general.git_path.clone(),
+        root,
+    ))
+}
+
+pub(crate) fn selected_project_target(
+    runtime: &AppRuntime,
+    project: &str,
+) -> CommandResult<String> {
+    let selected = require_selected_project(runtime)?;
     let root = resolve_project_dir(&selected, &OsFsProbe)?;
     let target = resolve_project_dir(project, &OsFsProbe)?;
     if normalize_path_key(&root) != normalize_path_key(&target) {
@@ -722,11 +740,7 @@ fn project_git_context(
             "選択中のプロジェクトを指定してください",
         ));
     }
-    Ok((
-        guard.git_client.clone(),
-        guard.config.general.git_path.clone(),
-        root,
-    ))
+    Ok(root)
 }
 
 #[tauri::command]
