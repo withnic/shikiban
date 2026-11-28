@@ -2,7 +2,7 @@
 
 ## 1. プロジェクト概要と参照ドキュメント
 
-このリポジトリは **shikiban**（プリセット: `minimal`）である。実装・変更前に必ず以下のドキュメントを読み込むこと。
+このリポジトリは **shikiban**（プリセット: `rust-cli`）である。実装・変更前に必ず以下のドキュメントを読み込むこと。
 
 * `docs/design/01_project_overview.md`: 目的・全体ワークフロー・MVPスコープ・非機能要件
 * `docs/design/02_data_modeling.md`: ドメイン用語・データ構造（ファイル / DB）・バリデーション・状態遷移・終了コード
@@ -32,10 +32,11 @@
 
 ## Development commands
 
-初回は `prompts/phase0.md` を使って設計書を整えた上で、以下の標準コマンドを使用する。
+初回は `prompts/phase0.md` を使って設計書と前提ファイル（`Cargo.toml`）を整えた上で、以下の標準コマンドを使用する。
 
-- Setup — `reifu sync --create`
-- Status — `reifu status`
-- Link check — `reifu link --check`
-- Verify — `reifu status --quiet`
-- Sync — `reifu sync`
+- Setup — `cargo fetch`
+- Run — `cargo run`
+- Format — `cargo fmt`
+- Lint — `cargo clippy --all-targets -- -D warnings`
+- Test — `cargo test`
+- Build — `cargo build --release`

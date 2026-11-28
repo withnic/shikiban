@@ -2,12 +2,31 @@
   "context": {
     "fileName": "AGENTS.md"
   },
+  "hooks": {
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "command": "reifu hook verify",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
   "tools": {
     "allowed": [
       "run_shell_command(reifu version)",
       "run_shell_command(reifu status*)",
       "run_shell_command(reifu link --check)",
       "run_shell_command(reifu hook verify)",
+      "run_shell_command(cargo fetch)",
+      "run_shell_command(cargo check *)",
+      "run_shell_command(cargo run *)",
+      "run_shell_command(cargo fmt *)",
+      "run_shell_command(cargo clippy *)",
+      "run_shell_command(cargo test *)",
+      "run_shell_command(cargo build *)",
       "run_shell_command(reifu link*)",
       "run_shell_command(reifu sync*)",
       "run_shell_command(cargo *)",

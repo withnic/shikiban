@@ -4,7 +4,7 @@
 
 ## 1. 技術スタック・前提
 
-* **プリセット**: `minimal`（reifu 側の管理。スタックは以下のとおり）
+* **プリセット**: `rust-cli`（reifu 側の管理。workflow は Tauri と UI に合わせて Phase 1 で調整する。スタックは以下のとおり）
 * **言語 / ランタイム**: Rust（stable、edition 2021）＋ Tauri 2。UI は TypeScript ＋ Vite（UI フレームワークなし）。Node.js 20 以降。
 * **OS**: Windows 10 22H2 以降 / Windows 11（x64）。WebView2 ランタイム。実行時に使う外部コマンド: `reifu.exe`、`git.exe`、`wt.exe`（なければコンソール）、各エージェントとエディター。
 * **主なクレート**: `tauri`、`tauri-plugin-single-instance`、`tauri-plugin-dialog`、`serde` / `serde_json` / `toml`、`dunce`、`thiserror`、`windows-sys`（`CREATE_NO_WINDOW` などのフラグ用、必要な場合のみ）。テスト用に `tempfile`、`junction`。

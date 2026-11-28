@@ -2,12 +2,13 @@
   // Project settings managed by reifu (Single Source of Truth).
   // Edit this file and run `reifu sync` to propagate changes to all agents.
   "version": 1,
-  "project": {"name":"shikiban","preset":"minimal"},
+  "project": {"name":"shikiban","preset":"rust-cli"},
   "agents": {"targets":["claude","codex","gemini"],"create_missing":false},
   "links": {"mode":"auto","targets":["CLAUDE.md","GEMINI.md"]},
   "permissions": {
     // Add project commands here or import additions with reifu sync --import.
     "allow_commands": [
+      "cargo fetch","cargo check *","cargo run *","cargo fmt *","cargo clippy *","cargo test *","cargo build *",
       "reifu version","reifu status*","reifu link --check","reifu link*","reifu sync*","reifu hook verify",
       "cargo *","rustc *","rustup *","npm *","npx *","node *",
       "git status*","git diff*","git log*","git show*","git rev-parse*",
@@ -17,7 +18,7 @@
     "deny_paths": [".env",".env.*","**/.env","**/.env.*"]
   },
   "sandbox": {"mode":"workspace-write","approval_policy":"never","network_access":true},
-  "hooks": {"verify_command":"","verify_command_windows":"","verify_command_unix":""},
+  "hooks": {"verify_command":"reifu hook verify","verify_command_windows":"","verify_command_unix":""},
   // Preset workflow: require_files / commands / verify_steps / gitignore.
-  "workflow": {"stack":"言語非依存（設定・ドキュメント管理）","linter":"（必要に応じて .reifu.jsonc の workflow.verify_steps で設定）","commands":[{"step":"Setup","run":"reifu sync --create"},{"step":"Status","run":"reifu status"},{"step":"Link check","run":"reifu link --check"},{"step":"Verify","run":"reifu status --quiet"},{"step":"Sync","run":"reifu sync"}]}
+  "workflow": {"stack":"Rust (Cargo / CLI)","linter":"cargo fmt --check / cargo clippy --all-targets","setup_note":"Step 1 または Phase 1 で `cargo init` を実行して `Cargo.toml` を作成します。","require_files":["Cargo.toml"],"commands":[{"step":"Setup","run":"cargo fetch"},{"step":"Run","run":"cargo run"},{"step":"Format","run":"cargo fmt"},{"step":"Lint","run":"cargo clippy --all-targets -- -D warnings"},{"step":"Test","run":"cargo test"},{"step":"Build","run":"cargo build --release"}],"verify_steps":[["cargo","fmt","--check"],["cargo","clippy","--all-targets"],["cargo","test"]],"gitignore":["target/","*.pdb"]}
 }
