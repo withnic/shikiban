@@ -104,7 +104,10 @@ fn prepare_wt_args(args: &[String]) -> Result<Vec<String>, UiError> {
 
 /// `cmd.exe /d /c <program> <args...>` 形式の場合、空白を含むパスと引数の組み合わせで
 /// `cmd.exe /c` が両端の `"` を剥がして壊れる Windows 固有の仕様を回避する。
-fn build_direct_or_cmd_command(program: &str, args: &[String]) -> Result<Command, UiError> {
+pub(crate) fn build_direct_or_cmd_command(
+    program: &str,
+    args: &[String],
+) -> Result<Command, UiError> {
     #[cfg(windows)]
     {
         if program.eq_ignore_ascii_case("cmd.exe")

@@ -106,6 +106,24 @@ pub(crate) fn resolve_required_exe(
     error_code: ErrorCode,
     get_env: impl Fn(&str) -> Option<String>,
 ) -> Result<ResolvedExecutable, UiError> {
+    resolve_required_exe_with(
+        configured_path,
+        default,
+        error_code,
+        get_env,
+        canonical_local_file,
+        read_directory_names,
+    )
+}
+
+pub(crate) fn resolve_required_exe_with(
+    configured_path: &str,
+    default: &str,
+    error_code: ErrorCode,
+    get_env: impl Fn(&str) -> Option<String>,
+    canonical_file: impl Fn(&Path) -> Option<String>,
+    directory_names: impl Fn(&Path) -> Vec<String>,
+) -> Result<ResolvedExecutable, UiError> {
     let configured_path = configured_path.trim();
     let program = if configured_path.is_empty() {
         default
@@ -123,8 +141,8 @@ pub(crate) fn resolve_required_exe(
         resolve_executable_with(
             program,
             get_env,
-            |path| canonical_local_file(path).filter(|path| is_exe(Path::new(path))),
-            read_directory_names,
+            |path| canonical_file(path).filter(|path| is_exe(Path::new(path))),
+            directory_names,
         )
     } else {
         Err(command_not_found(program, &[]))
@@ -282,7 +300,7 @@ fn known_file(
     )
 }
 
-fn read_directory_names(path: &Path) -> Vec<String> {
+pub(crate) fn read_directory_names(path: &Path) -> Vec<String> {
     std::fs::read_dir(path)
         .into_iter()
         .flatten()
@@ -302,7 +320,7 @@ fn has_executable_extension(path: &Path, exts: &[String]) -> bool {
         )
 }
 
-fn canonical_local_file(path: &Path) -> Option<String> {
+pub(crate) fn canonical_local_file(path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }

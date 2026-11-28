@@ -1,0 +1,629 @@
+pub mod registry;
+pub mod reifu_download;
+pub mod runner;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use shikiban_core::config::Config;
+use shikiban_core::error::{ErrorCode, UiError};
+use shikiban_core::path_policy::is_local_absolute_path;
+use shikiban_core::setup::{
+    build_git_config_get_args, build_git_config_set_args, build_npm_install_gemini_args,
+    build_rustup_toolchain_args, build_vswhere_args, build_winget_install_args, evaluate_setup,
+    is_winget_success_exit_code, setup_item_spec, validate_git_user_email, validate_git_user_name,
+    AgentProbe, GitConfigKey, GitIdentityProbe, InstallMethod, NodeProbe, ReifuArch, RustProbe,
+    SetupCheckReport, SetupItemId, SetupItemState, SetupItemStatus, SetupProbeResult,
+    WingetPackage, DEFAULT_INSTALL_TIMEOUT_SECS, INSTALL_CANCELLED_REASON, NPM_UNAVAILABLE_REASON,
+    POST_INSTALL_NOT_FOUND_REASON, REIFU_DOWNLOAD_TIMEOUT_SECS, WINGET_UNAVAILABLE_REASON,
+};
+
+use crate::exec::{resolve_executable_with, resolve_required_exe_with, ExecRequest};
+
+pub use registry::{
+    append_dir_to_user_path, refresh_process_path, OsSetupEnv, PathRegistry, RegPathKind,
+    RegPathValue, SetupEnv, WinPathRegistry,
+};
+pub use reifu_download::{
+    download_bytes_with_redirects, extract_reifu_exe_from_zip, install_reifu_from_release,
+    sha256_hex, HttpClient, HttpResponse, UreqHttpClient,
+};
+pub use runner::{OsSetupCommandRunner, SetupCommandRunner, StreamingOutcome, StreamingRequest};
+
+const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 導入 1 回分の結果（導入後の PATH 取り直しと再確認を含む）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallOutcome {
+    pub item: SetupItemState,
+    pub report: SetupCheckReport,
+    pub cancelled: bool,
+}
+
+#[derive(Debug)]
+struct ActiveInstall {
+    item: SetupItemId,
+    cancel: Arc<AtomicBool>,
+}
+
+struct InstallLease<'a> {
+    slot: &'a Mutex<Option<ActiveInstall>>,
+}
+
+impl Drop for InstallLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+enum StepRunResult {
+    Success,
+    Cancelled,
+    Failed(UiError),
+}
+
+/// セットアップの確認・導入・Git ユーザー設定・PATH 取り直しを統括するサービス。
+/// 通信・レジストリ・子プロセス・環境はすべて trait で差し替え可能。
+pub struct SetupService {
+    env: Arc<dyn SetupEnv>,
+    registry: Arc<dyn PathRegistry>,
+    http: Arc<dyn HttpClient>,
+    runner: Arc<dyn SetupCommandRunner>,
+    active: Mutex<Option<ActiveInstall>>,
+    install_timeout: Duration,
+    reifu_timeout: Duration,
+    arch: Option<ReifuArch>,
+    extra_env: Vec<(String, String)>,
+}
+
+impl Default for SetupService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SetupService {
+    pub fn new() -> Self {
+        Self::with_deps(
+            Arc::new(OsSetupEnv),
+            Arc::new(WinPathRegistry),
+            Arc::new(UreqHttpClient),
+            Arc::new(OsSetupCommandRunner),
+        )
+    }
+
+    pub fn with_deps(
+        env: Arc<dyn SetupEnv>,
+        registry: Arc<dyn PathRegistry>,
+        http: Arc<dyn HttpClient>,
+        runner: Arc<dyn SetupCommandRunner>,
+    ) -> Self {
+        Self {
+            env,
+            registry,
+            http,
+            runner,
+            active: Mutex::new(None),
+            install_timeout: Duration::from_secs(DEFAULT_INSTALL_TIMEOUT_SECS),
+            reifu_timeout: Duration::from_secs(REIFU_DOWNLOAD_TIMEOUT_SECS),
+            arch: ReifuArch::current(),
+            extra_env: Vec::new(),
+        }
+    }
+
+    pub fn with_install_timeout(mut self, timeout: Duration) -> Self {
+        self.install_timeout = timeout;
+        self
+    }
+
+    pub fn with_reifu_timeout(mut self, timeout: Duration) -> Self {
+        self.reifu_timeout = timeout;
+        self
+    }
+
+    pub fn with_arch(mut self, arch: ReifuArch) -> Self {
+        self.arch = Some(arch);
+        self
+    }
+
+    pub fn with_extra_env(mut self, extra_env: Vec<(String, String)>) -> Self {
+        self.extra_env = extra_env;
+        self
+    }
+
+    /// 現在実行中の導入項目を返す。
+    pub fn active_install(&self) -> Option<SetupItemId> {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|a| a.item))
+    }
+
+    /// 実行中の導入に中止シグナルを送る。実行中であれば `true`。
+    pub fn cancel_install(&self) -> bool {
+        let Ok(guard) = self.active.lock() else {
+            return false;
+        };
+        if let Some(active) = guard.as_ref() {
+            active.cancel.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// レジストリから `PATH` を取り直してプロセスの `PATH` を更新する（005 §3.7）。
+    pub fn refresh_path(&self) -> Result<String, UiError> {
+        refresh_process_path(self.registry.as_ref(), self.env.as_ref())
+    }
+
+    /// 各ツールの実在・Git の名前とメールアドレス・vswhere を確認して生データを返す。
+    pub fn probe(&self, config: &Config) -> SetupProbeResult {
+        let winget_path = self.resolve_program("winget.exe");
+        let git_path = self.resolve_required(&config.general.git_path, "git.exe");
+        let reifu_path = self.resolve_required(&config.general.reifu_path, "reifu.exe");
+
+        let git_identity = match git_path.as_deref() {
+            Some(git_exe) => GitIdentityProbe {
+                name: self.read_git_global_config(git_exe, GitConfigKey::UserName),
+                email: self.read_git_global_config(git_exe, GitConfigKey::UserEmail),
+            },
+            None => GitIdentityProbe::default(),
+        };
+
+        let agents = config
+            .agents
+            .iter()
+            .map(|agent| {
+                let path = agent
+                    .command
+                    .first()
+                    .and_then(|cmd| self.resolve_program(cmd));
+                AgentProbe {
+                    id: agent.id.clone(),
+                    enabled: agent.enabled,
+                    path,
+                }
+            })
+            .collect();
+
+        let rust = RustProbe {
+            cargo_path: self.resolve_program("cargo.exe"),
+            rustup_path: self.resolve_program("rustup.exe"),
+            has_msvc_tools: self.check_msvc_tools(),
+        };
+
+        let go_path = self.resolve_program("go.exe");
+        let node = NodeProbe {
+            node_path: self.resolve_program("node.exe"),
+            npm_path: self.resolve_program("npm"),
+        };
+        let wt_path = self.resolve_program("wt.exe");
+
+        SetupProbeResult {
+            winget_path,
+            git_path,
+            git_identity,
+            reifu_path,
+            agents,
+            rust,
+            go_path,
+            node,
+            wt_path,
+        }
+    }
+
+    /// 全項目を確認して判定結果レポートを返す（005 §3.2）。
+    pub fn check_all(&self, config: &Config) -> SetupCheckReport {
+        evaluate_setup(&self.probe(config))
+    }
+
+    /// Git のグローバルな名前とメールアドレスを検証して設定し、最新の確認結果を返す（005 §3.5）。
+    pub fn set_git_identity(
+        &self,
+        config: &Config,
+        name: &str,
+        email: &str,
+    ) -> Result<SetupCheckReport, UiError> {
+        let clean_name = validate_git_user_name(name)?;
+        let clean_email = validate_git_user_email(email)?;
+
+        let git_exe = self
+            .resolve_required(&config.general.git_path, "git.exe")
+            .ok_or_else(|| {
+                UiError::new(
+                    ErrorCode::GitNotFound,
+                    "Git が見つかりません。先に Git を入れてください",
+                )
+            })?;
+
+        self.run_git_config_set(&git_exe, GitConfigKey::UserName, &clean_name)?;
+        self.run_git_config_set(&git_exe, GitConfigKey::UserEmail, &clean_email)?;
+
+        Ok(self.check_all(config))
+    }
+
+    /// 指定された 1 項目を導入する。同時実行は 1 件に限る（実行中なら `ErrorCode::Busy`）。
+    /// 完了・中止・失敗のいずれも `PATH` を取り直してから全項目を再確認する（005 §3.3・§3.7）。
+    pub fn install_item(
+        &self,
+        item_id: SetupItemId,
+        config: &Config,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallOutcome, UiError> {
+        let spec = setup_item_spec(item_id);
+        if spec.install == InstallMethod::GitIdentityForm {
+            return Err(UiError::new(
+                ErrorCode::SetupFailed,
+                "Git の名前とメールアドレスは入力欄から設定してください",
+            ));
+        }
+
+        let (cancel, _lease) = self.acquire_install_lease(item_id)?;
+
+        let step_result = match spec.install {
+            InstallMethod::Winget(package) => self.run_winget_package(package, &cancel, on_log),
+            InstallMethod::NpmGlobal { .. } => self.run_npm_gemini(&cancel, on_log),
+            InstallMethod::ReifuRelease => self.run_reifu_install(&cancel, on_log),
+            InstallMethod::RustToolchain => self.run_rust_install(&cancel, on_log),
+            InstallMethod::GitIdentityForm => unreachable!(),
+        };
+
+        // 導入が終わるたびに PATH を取り直してから確かめ直す（005 §3.3・§3.7）。
+        if let Err(err) = self.refresh_path() {
+            on_log(&format!(
+                "PATH の取り直しで警告が発生しました: {}",
+                err.message
+            ));
+        }
+
+        let mut report = self.check_all(config);
+        let cancelled = matches!(step_result, StepRunResult::Cancelled);
+
+        if let Some(row) = report.items.iter_mut().find(|r| r.id == item_id) {
+            match step_result {
+                StepRunResult::Success => {
+                    if row.status != SetupItemStatus::Ok {
+                        row.status = SetupItemStatus::Failed;
+                        row.reason = Some(POST_INSTALL_NOT_FOUND_REASON.to_string());
+                    }
+                }
+                StepRunResult::Cancelled => {
+                    if row.status != SetupItemStatus::Ok {
+                        row.reason = Some(INSTALL_CANCELLED_REASON.to_string());
+                    }
+                }
+                StepRunResult::Failed(err) => {
+                    if row.status != SetupItemStatus::Ok {
+                        row.status = SetupItemStatus::Failed;
+                        row.reason = Some(err.message);
+                    }
+                }
+            }
+        }
+
+        let item = report
+            .items
+            .iter()
+            .find(|r| r.id == item_id)
+            .cloned()
+            .expect("item exists in report");
+
+        Ok(InstallOutcome {
+            item,
+            report,
+            cancelled,
+        })
+    }
+
+    fn acquire_install_lease(
+        &self,
+        item: SetupItemId,
+    ) -> Result<(Arc<AtomicBool>, InstallLease<'_>), UiError> {
+        let mut guard = self.active.lock().map_err(|_| {
+            UiError::new(
+                ErrorCode::StorageFailed,
+                "導入状態のロック取得に失敗しました",
+            )
+        })?;
+        if let Some(existing) = guard.as_ref() {
+            let label = setup_item_spec(existing.item).label;
+            return Err(UiError::new(
+                ErrorCode::Busy,
+                format!("別の項目（{label}）を導入中です"),
+            ));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *guard = Some(ActiveInstall {
+            item,
+            cancel: Arc::clone(&cancel),
+        });
+        Ok((cancel, InstallLease { slot: &self.active }))
+    }
+
+    fn run_winget_package(
+        &self,
+        package: WingetPackage,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> StepRunResult {
+        let Some(winget_exe) = self.resolve_program("winget.exe") else {
+            return StepRunResult::Failed(UiError::new(
+                ErrorCode::CommandNotFound,
+                WINGET_UNAVAILABLE_REASON,
+            ));
+        };
+        let args = build_winget_install_args(package);
+        let req = StreamingRequest {
+            program: winget_exe,
+            args,
+            env: self.child_env(),
+            timeout: self.install_timeout,
+        };
+        match self.runner.run_streaming(&req, cancel, on_log) {
+            Ok(StreamingOutcome::Exited(code)) if is_winget_success_exit_code(code) => {
+                StepRunResult::Success
+            }
+            Ok(StreamingOutcome::Exited(code)) => {
+                let code_label = code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "不明".to_string());
+                StepRunResult::Failed(UiError::new(
+                    ErrorCode::SetupFailed,
+                    format!(
+                        "winget による {} の導入が失敗しました（終了コード {code_label}）",
+                        package.package_id()
+                    ),
+                ))
+            }
+            Ok(StreamingOutcome::Cancelled) => StepRunResult::Cancelled,
+            Ok(StreamingOutcome::TimedOut { timeout_secs }) => StepRunResult::Failed(UiError::new(
+                ErrorCode::Timeout,
+                format!("導入がタイムアウトしました（{timeout_secs} 秒）"),
+            )),
+            Err(err) => StepRunResult::Failed(err.into()),
+        }
+    }
+
+    fn run_npm_gemini(&self, cancel: &AtomicBool, on_log: &mut dyn FnMut(&str)) -> StepRunResult {
+        let Some(npm_exe) = self.resolve_program("npm") else {
+            return StepRunResult::Failed(UiError::new(
+                ErrorCode::CommandNotFound,
+                NPM_UNAVAILABLE_REASON,
+            ));
+        };
+        let args = build_npm_install_gemini_args();
+        let req = StreamingRequest {
+            program: npm_exe,
+            args,
+            env: self.child_env(),
+            timeout: self.install_timeout,
+        };
+        match self.runner.run_streaming(&req, cancel, on_log) {
+            Ok(StreamingOutcome::Exited(Some(0))) => StepRunResult::Success,
+            Ok(StreamingOutcome::Exited(code)) => {
+                let code_label = code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "不明".to_string());
+                StepRunResult::Failed(UiError::new(
+                    ErrorCode::SetupFailed,
+                    format!(
+                        "npm による Gemini CLI の導入が失敗しました（終了コード {code_label}）"
+                    ),
+                ))
+            }
+            Ok(StreamingOutcome::Cancelled) => StepRunResult::Cancelled,
+            Ok(StreamingOutcome::TimedOut { timeout_secs }) => StepRunResult::Failed(UiError::new(
+                ErrorCode::Timeout,
+                format!("導入がタイムアウトしました（{timeout_secs} 秒）"),
+            )),
+            Err(err) => StepRunResult::Failed(err.into()),
+        }
+    }
+
+    fn run_reifu_install(
+        &self,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> StepRunResult {
+        let Some(arch) = self.arch else {
+            return StepRunResult::Failed(UiError::new(
+                ErrorCode::SetupFailed,
+                "この CPU アーキテクチャは reifu の自動取得に対応していません",
+            ));
+        };
+        match install_reifu_from_release(
+            self.http.as_ref(),
+            self.registry.as_ref(),
+            self.env.as_ref(),
+            arch,
+            self.reifu_timeout,
+            cancel,
+            on_log,
+        ) {
+            Ok(_) => StepRunResult::Success,
+            Err(err) if err.code == ErrorCode::Cancelled => StepRunResult::Cancelled,
+            Err(err) => StepRunResult::Failed(err),
+        }
+    }
+
+    fn run_rust_install(&self, cancel: &AtomicBool, on_log: &mut dyn FnMut(&str)) -> StepRunResult {
+        if self.resolve_program("rustup.exe").is_none() {
+            on_log("rustup を導入しています...");
+            match self.run_winget_package(WingetPackage::Rustup, cancel, on_log) {
+                StepRunResult::Success => {
+                    let _ = self.refresh_path();
+                }
+                other => return other,
+            }
+        }
+
+        if cancel.load(Ordering::Acquire) {
+            return StepRunResult::Cancelled;
+        }
+
+        let Some(rustup_exe) = self.resolve_program("rustup.exe") else {
+            return StepRunResult::Failed(UiError::new(
+                ErrorCode::SetupFailed,
+                POST_INSTALL_NOT_FOUND_REASON,
+            ));
+        };
+
+        on_log("Rust の stable ツールチェーンを導入しています...");
+        let rustup_req = StreamingRequest {
+            program: rustup_exe,
+            args: build_rustup_toolchain_args(),
+            env: self.child_env(),
+            timeout: self.install_timeout,
+        };
+        match self.runner.run_streaming(&rustup_req, cancel, on_log) {
+            Ok(StreamingOutcome::Exited(Some(0))) => {}
+            Ok(StreamingOutcome::Exited(code)) => {
+                let code_label = code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "不明".to_string());
+                return StepRunResult::Failed(UiError::new(
+                    ErrorCode::SetupFailed,
+                    format!(
+                        "rustup によるツールチェーンの導入が失敗しました（終了コード {code_label}）"
+                    ),
+                ));
+            }
+            Ok(StreamingOutcome::Cancelled) => return StepRunResult::Cancelled,
+            Ok(StreamingOutcome::TimedOut { timeout_secs }) => {
+                return StepRunResult::Failed(UiError::new(
+                    ErrorCode::Timeout,
+                    format!("導入がタイムアウトしました（{timeout_secs} 秒）"),
+                ));
+            }
+            Err(err) => return StepRunResult::Failed(err.into()),
+        }
+
+        if cancel.load(Ordering::Acquire) {
+            return StepRunResult::Cancelled;
+        }
+
+        if !self.check_msvc_tools() {
+            on_log("Visual Studio 2022 Build Tools（MSVC C++ ツール）を導入しています...");
+            return self.run_winget_package(WingetPackage::VsBuildTools, cancel, on_log);
+        }
+
+        StepRunResult::Success
+    }
+
+    fn resolve_program(&self, program: &str) -> Option<String> {
+        resolve_executable_with(
+            program,
+            |k| self.env.get_var(k),
+            |p| self.env.canonical_file(p),
+            |p| self.env.directory_names(p),
+        )
+        .ok()
+        .map(|found| found.path)
+    }
+
+    fn resolve_required(&self, configured_path: &str, default: &str) -> Option<String> {
+        resolve_required_exe_with(
+            configured_path,
+            default,
+            ErrorCode::CommandNotFound,
+            |k| self.env.get_var(k),
+            |p| self.env.canonical_file(p),
+            |p| self.env.directory_names(p),
+        )
+        .ok()
+        .map(|found| found.path)
+    }
+
+    fn read_git_global_config(&self, git_exe: &str, key: GitConfigKey) -> Option<String> {
+        let req = ExecRequest {
+            program: git_exe.to_string(),
+            args: build_git_config_get_args(key),
+            cwd: None,
+            env: self.child_env(),
+            timeout: PROBE_COMMAND_TIMEOUT,
+        };
+        let out = self.runner.run_capture(&req).ok()?;
+        if out.exit_code != Some(0) {
+            return None;
+        }
+        let val = out.stdout.trim();
+        (!val.is_empty()).then(|| val.to_string())
+    }
+
+    fn run_git_config_set(
+        &self,
+        git_exe: &str,
+        key: GitConfigKey,
+        value: &str,
+    ) -> Result<(), UiError> {
+        let args = build_git_config_set_args(key, value)?;
+        let req = ExecRequest {
+            program: git_exe.to_string(),
+            args,
+            cwd: None,
+            env: self.child_env(),
+            timeout: PROBE_COMMAND_TIMEOUT,
+        };
+        let out = self.runner.run_capture(&req).map_err(UiError::from)?;
+        if out.exit_code == Some(0) {
+            Ok(())
+        } else {
+            let code_label = out
+                .exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "不明".to_string());
+            Err(UiError::new(
+                ErrorCode::GitFailed,
+                format!(
+                    "git config --global {} の設定に失敗しました（終了コード {code_label}）",
+                    key.as_str()
+                ),
+            ))
+        }
+    }
+
+    fn check_msvc_tools(&self) -> bool {
+        let Some(vswhere_exe) = self.find_vswhere() else {
+            return false;
+        };
+        let req = ExecRequest {
+            program: vswhere_exe,
+            args: build_vswhere_args(),
+            cwd: None,
+            env: self.child_env(),
+            timeout: PROBE_COMMAND_TIMEOUT,
+        };
+        match self.runner.run_capture(&req) {
+            Ok(out) => out.exit_code == Some(0) && !out.stdout.trim().is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    fn find_vswhere(&self) -> Option<String> {
+        for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+            let Some(root) = self.env.get_var(var).filter(|v| is_local_absolute_path(v)) else {
+                continue;
+            };
+            let candidate = Path::new(&root)
+                .join("Microsoft Visual Studio")
+                .join("Installer")
+                .join("vswhere.exe");
+            if let Some(found) = self.env.canonical_file(&candidate) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn child_env(&self) -> Vec<(String, String)> {
+        let mut env = self.env.child_env_overrides();
+        env.extend(self.extra_env.iter().cloned());
+        env
+    }
+}

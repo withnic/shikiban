@@ -9,11 +9,21 @@ use InstallLocation::{File, VersionedGoLand};
 pub fn known_locations(command: &str) -> &'static [InstallLocation] {
     let name = command.to_ascii_lowercase();
     match name.as_str() {
-        "reifu" | "reifu.exe" => &[File("USERPROFILE", "go/bin/reifu.exe")],
+        "reifu" | "reifu.exe" => &[
+            File("LOCALAPPDATA", "Programs/reifu/reifu.exe"),
+            File("USERPROFILE", "go/bin/reifu.exe"),
+        ],
         "git" | "git.exe" => &[
             File("ProgramFiles", "Git/cmd/git.exe"),
             File("LOCALAPPDATA", "Programs/Git/cmd/git.exe"),
         ],
+        "cargo" | "cargo.exe" => &[File("USERPROFILE", ".cargo/bin/cargo.exe")],
+        "rustup" | "rustup.exe" => &[File("USERPROFILE", ".cargo/bin/rustup.exe")],
+        "go" | "go.exe" => &[File("ProgramFiles", "Go/bin/go.exe")],
+        "node" | "node.exe" => &[File("ProgramFiles", "nodejs/node.exe")],
+        "npm" | "npm.cmd" => &[File("ProgramFiles", "nodejs/npm.cmd")],
+        "wt" | "wt.exe" => &[File("LOCALAPPDATA", "Microsoft/WindowsApps/wt.exe")],
+        "winget" | "winget.exe" => &[File("LOCALAPPDATA", "Microsoft/WindowsApps/winget.exe")],
         "goland" => &[
             File("LOCALAPPDATA", "JetBrains/Toolbox/scripts/goland.cmd"),
             VersionedGoLand,

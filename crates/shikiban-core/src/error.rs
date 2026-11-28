@@ -25,6 +25,8 @@ pub enum ErrorCode {
     Busy,
     Timeout,
     StorageFailed,
+    SetupFailed,
+    Cancelled,
 }
 
 /// Tauri コマンドから UI へ返す構造化エラー。
@@ -90,6 +92,8 @@ mod tests {
             (ErrorCode::Busy, "busy"),
             (ErrorCode::Timeout, "timeout"),
             (ErrorCode::StorageFailed, "storage_failed"),
+            (ErrorCode::SetupFailed, "setup_failed"),
+            (ErrorCode::Cancelled, "cancelled"),
         ];
         for (code, expected) in cases {
             let serialized = serde_json::to_value(code).expect("serialize ErrorCode");

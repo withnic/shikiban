@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/fake-reifu",
+    "crates/fake-winget",
     "crates/shikiban-core",
     "crates/shikiban-infra",
     "src-tauri",
@@ -21,6 +22,11 @@ serde_json = "1.0.154"
 toml = "1.2.3"
 thiserror = "2.0.21"
 dunce = "1.0.5"
+sha2 = "0.11.2"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+winreg = "0.56.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 tempfile = "3.27.0"
 junction = "2.1.0"
 tauri = { version = "2.12.7", features = [] }

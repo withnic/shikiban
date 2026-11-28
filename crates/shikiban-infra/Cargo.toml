@@ -9,8 +9,15 @@ publish.workspace = true
 dunce = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 shikiban-core = { workspace = true }
 thiserror = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+winreg = { workspace = true }
 
 [dev-dependencies]
 junction = { workspace = true }
