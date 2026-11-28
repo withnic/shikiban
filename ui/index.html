@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>shikiban</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="config-error-banner" class="banner banner-error" role="alert" hidden></div>
+      <div id="state-warning-banner" class="banner banner-warning" role="status" hidden></div>
+      <div id="app-layout" class="app-layout">
+        <aside id="sidebar" class="sidebar" aria-label="プロジェクト一覧">
+          <header class="sidebar-header">
+            <h1 class="app-title">shikiban</h1>
+            <button id="add-project-btn" class="btn btn-primary" type="button">
+              フォルダーを追加
+            </button>
+          </header>
+          <ul id="project-list" class="project-list"></ul>
+        </aside>
+        <main id="main-pane" class="main-pane">
+          <section id="project-detail" class="project-detail"></section>
+        </main>
+      </div>
+      <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

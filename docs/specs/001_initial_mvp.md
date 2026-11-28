@@ -10,25 +10,25 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 
 ### 2.1 プロジェクト骨格・品質ゲート
 
-- [ ] Cargo workspace（`crates/shikiban-core`・`crates/shikiban-infra`・`crates/fake-reifu`・`src-tauri`）と、ルートの `package.json`（Vite・TypeScript・vitest・`@tauri-apps/cli`）がある
-- [ ] `shikiban-core` がファイル IO・プロセス起動・`tauri` に依存していない（`cargo tree` で確かめられる）
-- [ ] `.reifu.jsonc` の `workflow.verify_steps` に fmt / clippy / test / typecheck / UI テストが入り、`reifu hook verify` が通る
-- [ ] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test`・`npm run tauri build` がすべて通る
-- [ ] `Cargo.lock` と `package-lock.json` がコミットされ、依存は正確なバージョンで指定されている
+- [ ] Cargo workspace（`crates/shikiban-core`・`crates/shikiban-infra`・`crates/fake-reifu`・`src-tauri`）と、ルートの `package.json`（Vite・TypeScript・vitest・`@tauri-apps/cli`）がある（Phase 1 で `fake-reifu` 以外を作成済み）
+- [x] `shikiban-core` がファイル IO・プロセス起動・`tauri` に依存していない（`cargo tree` で確かめられる）
+- [x] `.reifu.jsonc` の `workflow.verify_steps` に fmt / clippy / test / typecheck / UI テストが入り、`reifu hook verify` が通る
+- [x] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test`・`npm run tauri build` がすべて通る
+- [x] `Cargo.lock` と `package-lock.json` がコミットされ、依存は正確なバージョンで指定されている
 
 ### 2.2 設定・状態
 
-- [ ] 設定ファイルがなくても内蔵の既定値（エージェント 4 つ・エディター 3 つ・最初の指示 2 つ）で動く
-- [ ] `[[agents]]` / `[[editors]]` で同じ `id` の内蔵定義を置き換えられ、新しい `id` を足せ、`enabled = false` で無効にできる
-- [ ] 02 §3 のバリデーション規則どおりに不正な設定を拒否し、エラーにキー名（TOML の構文エラーなら行番号）が入る
-- [ ] 壊れた設定ファイルは上書きされず、既定値で起動してエラーを表示する
-- [ ] 設定・状態はアトミックに保存され、`projects` は 500 件を超えると追加できない旨を表示する
+- [x] 設定ファイルがなくても内蔵の既定値（エージェント 4 つ・エディター 3 つ・最初の指示 2 つ）で動く
+- [x] `[[agents]]` / `[[editors]]` で同じ `id` の内蔵定義を置き換えられ、新しい `id` を足せ、`enabled = false` で無効にできる
+- [x] 02 §3 のバリデーション規則どおりに不正な設定を拒否し、エラーにキー名（TOML の構文エラーなら行番号）が入る
+- [x] 壊れた設定ファイルは上書きされず、既定値で起動してエラーを表示する
+- [x] 設定・状態はアトミックに保存され、`projects` は 500 件を超えると追加できない旨を表示する
 - [ ] 設定画面でワークスペースフォルダー・起動先・reifu と Git のパス・ツリーで隠す名前・エージェントとエディターの有効 / 無効を変えて保存でき、再起動なしで反映される。「設定ファイルを開く」「再読み込み」がある
 
 ### 2.3 プロジェクト一覧
 
-- [ ] 登録済みのプロジェクトが `last_opened_at` の新しい順に出て、ワークスペースフォルダー直下の未登録の reifu プロジェクトがその後ろに出る
-- [ ] 「フォルダーを追加」「一覧から外す」（ファイルは消さない）ができる。実在しないプロジェクトは「見つからない」と表示される
+- [x] 登録済みのプロジェクトが `last_opened_at` の新しい順に出て、ワークスペースフォルダー直下の未登録の reifu プロジェクトがその後ろに出る
+- [x] 「フォルダーを追加」「一覧から外す」（ファイルは消さない）ができる。実在しないプロジェクトは「見つからない」と表示される
 - [ ] 実行中のランがあるプロジェクトに印が出る
 
 ### 2.4 新規作成・導入
@@ -79,7 +79,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 
 ### 2.9 起動・終了
 
-- [ ] 2 つ目を起動すると、既存のインスタンスが前面に出て、2 つ目は終了コード 0 で終わる
+- [x] 2 つ目を起動すると、既存のインスタンスが前面に出て、2 つ目は終了コード 0 で終わる
 
 ### 2.10 セキュリティ
 
@@ -87,7 +87,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [ ] 子プロセスはシェルを通さず起動し、`wt.exe` に渡す `;` はエスケープされる（テストあり）
 - [ ] UI から任意の最初の指示を渡せない（IPC は種類だけを受け取る。テストあり）
 - [ ] Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` だけ（テストあり）
-- [ ] フロントエンドの capability は `core:default` と `dialog:allow-open` だけで、CSP が `default-src 'self'` になっている
+- [x] フロントエンドの capability は `core:default` と `dialog:allow-open` だけで、CSP が `default-src 'self'` になっている
 - [ ] shikiban 自身が書き込むのは `%APPDATA%\shikiban\` だけ
 
 ## 3. 手動 E2E 確認（実機）

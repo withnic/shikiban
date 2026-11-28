@@ -32,11 +32,12 @@
 
 ## Development commands
 
-初回は `prompts/phase0.md` を使って設計書と前提ファイル（`Cargo.toml`）を整えた上で、以下の標準コマンドを使用する。
-
-- Setup — `cargo fetch`
-- Run — `cargo run`
-- Format — `cargo fmt`
-- Lint — `cargo clippy --all-targets -- -D warnings`
-- Test — `cargo test`
-- Build — `cargo build --release`
+- Setup (Rust) — `cargo fetch`
+- Setup (UI) — `npm ci`
+- Dev — `npm run tauri dev`
+- Format — `cargo fmt --all`
+- Lint — `cargo clippy --workspace --all-targets -- -D warnings`
+- Typecheck — `npm run typecheck`
+- Test (Rust) — `cargo test --workspace`
+- Test (UI) — `npm test`
+- Build — `npm run tauri build -- --no-bundle`

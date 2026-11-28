@@ -1,0 +1,69 @@
+use std::sync::Mutex;
+
+use shikiban_core::config::Config;
+use shikiban_core::state::AppState;
+use shikiban_infra::fs::OsFsProbe;
+use shikiban_infra::store::{ConfigStore, StateStore};
+use tauri::Manager;
+
+use crate::commands;
+
+pub struct AppRuntime {
+    pub config: Config,
+    pub config_error: Option<String>,
+    pub state_warning: Option<String>,
+    pub state: AppState,
+    pub config_store: ConfigStore,
+    pub state_store: StateStore,
+}
+
+pub struct ManagedRuntime(pub Mutex<AppRuntime>);
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let base_dir = app
+                .path()
+                .config_dir()
+                .map_err(|err| format!("設定ディレクトリ（%APPDATA%）を解決できません: {err}"))?;
+            let app_dir = base_dir.join("shikiban");
+
+            let mut config_store = ConfigStore::new(&app_dir);
+            let (config, config_error) = match config_store.load(&OsFsProbe) {
+                Ok(cfg) => (cfg, None),
+                Err(err) => (Config::default(), Some(err.message)),
+            };
+
+            let state_store = StateStore::new(&app_dir);
+            let state_load = state_store.load();
+
+            app.manage(ManagedRuntime(Mutex::new(AppRuntime {
+                config,
+                config_error,
+                state_warning: state_load.warning,
+                state: state_load.state,
+                config_store,
+                state_store,
+            })));
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::list_projects,
+            commands::add_project,
+            commands::remove_project,
+            commands::select_project,
+        ])
+        .run(tauri::generate_context!())?;
+
+    Ok(())
+}

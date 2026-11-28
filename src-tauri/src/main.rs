@@ -1,0 +1,12 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod commands;
+mod error;
+
+fn main() {
+    if let Err(err) = app::run() {
+        eprintln!("shikiban の起動に失敗しました: {err}");
+        std::process::exit(1);
+    }
+}

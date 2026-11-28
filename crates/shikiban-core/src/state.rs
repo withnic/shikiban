@@ -1,0 +1,220 @@
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ErrorCode, UiError};
+use crate::path_policy::{normalize_path_key, path_display_name, FsProbe};
+
+pub const STATE_VERSION: u32 = 1;
+pub const MAX_PROJECTS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectEntry {
+    pub path: String,
+    pub added_at: String,
+    pub last_opened_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewDefaults {
+    #[serde(default)]
+    pub parent: String,
+    #[serde(default)]
+    pub preset: String,
+    #[serde(default)]
+    pub agent: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDefaults {
+    #[serde(default = "default_implementer")]
+    pub implementer: String,
+    #[serde(default = "default_reviewer")]
+    pub reviewer: String,
+    #[serde(default)]
+    pub no_review: bool,
+    #[serde(default = "default_true")]
+    pub notify: bool,
+}
+
+impl Default for RunDefaults {
+    fn default() -> Self {
+        Self {
+            implementer: default_implementer(),
+            reviewer: default_reviewer(),
+            no_review: false,
+            notify: true,
+        }
+    }
+}
+
+fn default_implementer() -> String {
+    "claude".to_string()
+}
+
+fn default_reviewer() -> String {
+    "codex".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_state_version() -> u32 {
+    STATE_VERSION
+}
+
+/// `%APPDATA%\shikiban\state.json` のデータモデル（02 §2.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppState {
+    #[serde(default = "default_state_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub projects: Vec<ProjectEntry>,
+    #[serde(default)]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub new_defaults: NewDefaults,
+    #[serde(default)]
+    pub run_defaults: RunDefaults,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            version: STATE_VERSION,
+            projects: Vec::new(),
+            selected: None,
+            new_defaults: NewDefaults::default(),
+            run_defaults: RunDefaults::default(),
+        }
+    }
+}
+
+impl AppState {
+    /// 登録済みプロジェクトを正規化キーで検索する。
+    pub fn find_project(&self, path: &str) -> Option<&ProjectEntry> {
+        let key = normalize_path_key(path);
+        self.projects
+            .iter()
+            .find(|p| normalize_path_key(&p.path) == key)
+    }
+
+    /// プロジェクトを追加または更新する（キーは正規化済み `path`、上限 500 件）。
+    /// 時刻 `now` は RFC 3339 UTC 文字列として引数で受け取る。
+    pub fn upsert_project(&mut self, canonical_path: &str, now: &str) -> Result<(), UiError> {
+        let key = normalize_path_key(canonical_path);
+        if let Some(existing) = self
+            .projects
+            .iter_mut()
+            .find(|p| normalize_path_key(&p.path) == key)
+        {
+            existing.path = canonical_path.to_string();
+            existing.last_opened_at = now.to_string();
+            return Ok(());
+        }
+        if self.projects.len() >= MAX_PROJECTS {
+            return Err(UiError::new(
+                ErrorCode::ProjectLimitReached,
+                format!("登録できるプロジェクトは最大 {MAX_PROJECTS} 件までです"),
+            ));
+        }
+        self.projects.push(ProjectEntry {
+            path: canonical_path.to_string(),
+            added_at: now.to_string(),
+            last_opened_at: now.to_string(),
+        });
+        Ok(())
+    }
+
+    /// プロジェクトを選択し、`last_opened_at` と `selected` を更新する。
+    /// 未登録のプロジェクト（ワークスペースで見つけたものなど）を選んだ場合は登録する。
+    pub fn select_project(&mut self, canonical_path: &str, now: &str) -> Result<(), UiError> {
+        self.upsert_project(canonical_path, now)?;
+        self.selected = Some(canonical_path.to_string());
+        Ok(())
+    }
+
+    /// プロジェクトを一覧から外す（ファイルは消さない）。
+    pub fn remove_project(&mut self, path: &str) -> bool {
+        let key = normalize_path_key(path);
+        let before = self.projects.len();
+        self.projects.retain(|p| normalize_path_key(&p.path) != key);
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|s| normalize_path_key(s) == key)
+        {
+            self.selected = None;
+        }
+        self.projects.len() != before
+    }
+}
+
+/// UI のプロジェクト一覧に表示する 1 行分のデータ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListItem {
+    pub path: String,
+    pub name: String,
+    pub registered: bool,
+    pub missing: bool,
+    pub last_opened_at: Option<String>,
+}
+
+/// 登録済みプロジェクト（`last_opened_at` 降順）→ ワークスペースで見つけた未登録のもの（名前昇順）に並べる。
+pub fn build_project_list(
+    state: &AppState,
+    workspace_paths: &[String],
+    probe: &dyn FsProbe,
+) -> Vec<ProjectListItem> {
+    let mut registered_keys = HashSet::new();
+    let mut registered_items: Vec<ProjectListItem> = state
+        .projects
+        .iter()
+        .map(|entry| {
+            registered_keys.insert(normalize_path_key(&entry.path));
+            let missing = !probe.is_dir(&entry.path);
+            ProjectListItem {
+                path: entry.path.clone(),
+                name: path_display_name(&entry.path),
+                registered: true,
+                missing,
+                last_opened_at: Some(entry.last_opened_at.clone()),
+            }
+        })
+        .collect();
+
+    registered_items.sort_by(|a, b| {
+        b.last_opened_at
+            .cmp(&a.last_opened_at)
+            .then_with(|| cmp_name_then_path(a, b))
+    });
+
+    let mut seen_workspace = registered_keys;
+    let mut workspace_items: Vec<ProjectListItem> = Vec::new();
+    for path in workspace_paths {
+        let key = normalize_path_key(path);
+        if seen_workspace.insert(key) {
+            workspace_items.push(ProjectListItem {
+                path: path.clone(),
+                name: path_display_name(path),
+                registered: false,
+                missing: false,
+                last_opened_at: None,
+            });
+        }
+    }
+
+    workspace_items.sort_by(cmp_name_then_path);
+
+    registered_items.extend(workspace_items);
+    registered_items
+}
+
+fn cmp_name_then_path(a: &ProjectListItem, b: &ProjectListItem) -> Ordering {
+    a.name
+        .to_lowercase()
+        .cmp(&b.name.to_lowercase())
+        .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
+}

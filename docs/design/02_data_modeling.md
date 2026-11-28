@@ -215,6 +215,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `path_outside_root` | 正規化後にプロジェクトの外 |
 | `name_invalid` | 新しいプロジェクトの名前が規則に合わない |
 | `project_exists` | 作成先がすでに存在する |
+| `project_limit_reached` | 登録済みプロジェクト数が上限（500 件）に達している |
 | `prompt_unsupported` | 最初の指示の渡し方（`prompt_args`）がないエージェントで対話を始めようとした |
 | `command_not_found` | エージェント・エディター・`wt.exe` の実行ファイルが見つからない（名前を出す） |
 | `unsafe_argument` | `.cmd` / `.bat` 経由で危険な文字を含む引数 |
@@ -224,5 +225,6 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `reifu_bad_output` | JSON として読めない・`schema_version` が非対応 |
 | `busy` | 同じプロジェクトで別の操作またはランが実行中 |
 | `timeout` | 単発の操作が上限時間を超えた |
+| `storage_failed` | 設定・状態ファイルの保存やアプリ状態のロック取得に失敗した |
 
 reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）は「エラー」ではなく結果として表示する。`link --check` の `3` も同様に扱う。

@@ -148,3 +148,6 @@ shikiban/
 * `2026-11-28`: UI はフレームワークなしの TypeScript。右クリックメニューも HTML で作る（ネイティブメニューより見た目と挙動を制御しやすい）。画面が増えて辛くなったら、その時点でフレームワークを入れるか判断する。
 * `2026-11-28`: 設定は TOML（手で編集しやすく、コメントを書ける）。reifu の `.reifu.jsonc` とは別物。
 * `2026-11-28`: ランの寿命は shikiban に紐づく（`--cancel-on-stdin-eof` を使うので、shikiban が終わるとランも中止される）。ランを shikiban から切り離したくなったら、外部ターミナルで `reifu run` を起動する方式を足す。
+* `2026-11-28`: Tauri 2 の `app.path().app_config_dir()` は識別子（`dev.shikiban.app`）配下になるため、`%APPDATA%\shikiban\` に一致させる目的で `app.path().config_dir()?.join("shikiban")` を使う。
+* `2026-11-28`: ワークスペース列挙では `symlink_metadata` に加え、Windows の `FILE_ATTRIBUTE_REPARSE_POINT`（`0x0000_0400`）を検査してシンボリックリンクと NTFS ジャンクションの両方を辿らないようにする。
+* `2026-11-28`: TypeScript 7（`tsc --noEmit`）では CSS の副作用インポート（`import "./styles.css"`）に型宣言が必要なため、`ui/src/vite-env.d.ts` で `/// <reference types="vite/client" />` を読み込む。

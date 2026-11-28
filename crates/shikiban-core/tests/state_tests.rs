@@ -1,0 +1,137 @@
+use std::collections::HashSet;
+
+use shikiban_core::error::ErrorCode;
+use shikiban_core::path_policy::FsProbe;
+use shikiban_core::state::{build_project_list, AppState, MAX_PROJECTS};
+
+#[derive(Default)]
+struct DirProbe {
+    dirs: HashSet<String>,
+}
+
+impl DirProbe {
+    fn add_dir(&mut self, path: &str) {
+        self.dirs.insert(path.to_lowercase());
+    }
+}
+
+impl FsProbe for DirProbe {
+    fn canonicalize(&self, path: &str) -> Result<String, String> {
+        if self.dirs.contains(&path.to_lowercase()) {
+            Ok(path.to_string())
+        } else {
+            Err("not found".to_string())
+        }
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.dirs.contains(&path.to_lowercase())
+    }
+
+    fn is_file(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn is_dir(&self, path: &str) -> bool {
+        self.dirs.contains(&path.to_lowercase())
+    }
+}
+
+#[test]
+fn upsert_adds_updates_case_insensitively_and_enforces_limit() {
+    let mut state = AppState::default();
+
+    state
+        .upsert_project(r"C:\Users\me\projects\Alpha", "2026-11-28T07:00:00Z")
+        .expect("add alpha");
+    assert_eq!(state.projects.len(), 1);
+    assert_eq!(state.projects[0].added_at, "2026-11-28T07:00:00Z");
+    assert_eq!(state.projects[0].last_opened_at, "2026-11-28T07:00:00Z");
+
+    // Re-adding same path with different case updates existing entry without duplicating
+    state
+        .upsert_project(r"c:\users\me\projects\alpha\", "2026-11-28T08:00:00Z")
+        .expect("update alpha");
+    assert_eq!(state.projects.len(), 1);
+    assert_eq!(state.projects[0].added_at, "2026-11-28T07:00:00Z");
+    assert_eq!(state.projects[0].last_opened_at, "2026-11-28T08:00:00Z");
+
+    // Fill up to MAX_PROJECTS
+    for i in 1..MAX_PROJECTS {
+        state
+            .upsert_project(&format!(r"C:\ws\p{i:03}"), "2026-11-28T07:00:00Z")
+            .expect("within limit");
+    }
+    assert_eq!(state.projects.len(), MAX_PROJECTS);
+
+    // Updating an existing entry still works at the limit
+    state
+        .upsert_project(r"C:\ws\p001", "2026-11-28T09:00:00Z")
+        .expect("update existing at limit");
+
+    // 501st distinct project is rejected
+    let err = state
+        .upsert_project(r"C:\ws\overflow", "2026-11-28T09:00:00Z")
+        .expect_err("exceeding 500 projects must fail");
+    assert_eq!(err.code, ErrorCode::ProjectLimitReached);
+}
+
+#[test]
+fn select_and_remove_update_state() {
+    let mut state = AppState::default();
+
+    state
+        .select_project(r"C:\ws\app1", "2026-11-28T07:00:00Z")
+        .expect("select registers project");
+    assert_eq!(state.selected.as_deref(), Some(r"C:\ws\app1"));
+    assert_eq!(state.projects.len(), 1);
+
+    assert!(state.remove_project(r"c:\ws\APP1"));
+    assert!(state.projects.is_empty());
+    assert_eq!(state.selected, None);
+    assert!(!state.remove_project(r"C:\ws\app1"));
+}
+
+#[test]
+fn build_project_list_orders_registered_by_last_opened_then_workspace_by_name() {
+    let mut state = AppState::default();
+    state
+        .upsert_project(r"C:\ws\older", "2026-11-28T06:00:00Z")
+        .unwrap();
+    state
+        .upsert_project(r"C:\ws\newest", "2026-11-28T09:00:00Z")
+        .unwrap();
+    state
+        .upsert_project(r"C:\ws\missing_app", "2026-11-28T07:30:00Z")
+        .unwrap();
+
+    let mut probe = DirProbe::default();
+    probe.add_dir(r"C:\ws\older");
+    probe.add_dir(r"C:\ws\newest");
+    probe.add_dir(r"C:\ws\zebra");
+    probe.add_dir(r"C:\ws\alpha");
+
+    let workspace = vec![
+        r"C:\ws\zebra".to_string(),
+        r"C:\ws\OLDER".to_string(), // duplicate of registered (different case)
+        r"C:\ws\alpha".to_string(),
+        r"C:\ws\alpha".to_string(), // duplicate within workspace list
+    ];
+
+    let list = build_project_list(&state, &workspace, &probe);
+    let summary: Vec<(&str, bool, bool)> = list
+        .iter()
+        .map(|p| (p.name.as_str(), p.registered, p.missing))
+        .collect();
+
+    assert_eq!(
+        summary,
+        vec![
+            ("newest", true, false),
+            ("missing_app", true, true),
+            ("older", true, false),
+            ("alpha", false, false),
+            ("zebra", false, false),
+        ]
+    );
+}

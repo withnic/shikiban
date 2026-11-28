@@ -14,6 +14,9 @@ BLOCKED_REPORT.md
 .env
 .env.*
 
-# Preset-specific ignores (rust-cli)
-target/
+# Preset-specific ignores (rust-cli + Tauri/Vite)
+/target
+/node_modules
+/dist
+/src-tauri/gen/schemas
 *.pdb

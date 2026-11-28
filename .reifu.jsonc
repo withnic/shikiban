@@ -7,7 +7,21 @@
   "links": {"mode":"auto","targets":["CLAUDE.md","GEMINI.md"]},
   "permissions": {
     // Add project commands here or import additions with reifu sync --import.
-    "allow_commands": ["*"],
+    "allow_commands": [
+      "*",
+      "cargo build *",
+      "cargo test *",
+      "cargo fmt *",
+      "cargo clippy *",
+      "cargo tree *",
+      "npm run *",
+      "npm test*",
+      "npm install*",
+      "npm ci*",
+      "git status*",
+      "git diff*",
+      "git log*"
+    ],
     "deny_commands": [
       "git push *","git push*","git reset --hard*","git clean*","git checkout -- *","git branch -D*",
       "rm -rf *","Remove-Item*-Recurse*","rd /s*","rmdir /s*","del /s*"
@@ -17,5 +31,29 @@
   "sandbox": {"mode":"workspace-write","approval_policy":"never","network_access":true},
   "hooks": {"verify_command":"reifu hook verify","verify_command_windows":"","verify_command_unix":""},
   // Preset workflow: require_files / commands / verify_steps / gitignore.
-  "workflow": {"stack":"Rust (Cargo / CLI)","linter":"cargo fmt --check / cargo clippy --all-targets","setup_note":"Step 1 または Phase 1 で `cargo init` を実行して `Cargo.toml` を作成します。","require_files":["Cargo.toml"],"commands":[{"step":"Setup","run":"cargo fetch"},{"step":"Run","run":"cargo run"},{"step":"Format","run":"cargo fmt"},{"step":"Lint","run":"cargo clippy --all-targets -- -D warnings"},{"step":"Test","run":"cargo test"},{"step":"Build","run":"cargo build --release"}],"verify_steps":[["cargo","fmt","--check"],["cargo","clippy","--all-targets"],["cargo","test"]],"gitignore":["target/","*.pdb"]}
+  "workflow": {
+    "stack": "Rust (Cargo / Tauri 2) + TypeScript (Vite)",
+    "linter": "cargo fmt --all --check / cargo clippy --workspace --all-targets -- -D warnings / npm run typecheck",
+    "setup_note": "Cargo workspace（Cargo.toml）と UI（package.json）の依存を cargo fetch / npm ci で取得します。",
+    "require_files": ["Cargo.toml", "package.json"],
+    "commands": [
+      {"step": "Setup (Rust)", "run": "cargo fetch"},
+      {"step": "Setup (UI)", "run": "npm ci"},
+      {"step": "Dev", "run": "npm run tauri dev"},
+      {"step": "Format", "run": "cargo fmt --all"},
+      {"step": "Lint", "run": "cargo clippy --workspace --all-targets -- -D warnings"},
+      {"step": "Typecheck", "run": "npm run typecheck"},
+      {"step": "Test (Rust)", "run": "cargo test --workspace"},
+      {"step": "Test (UI)", "run": "npm test"},
+      {"step": "Build", "run": "npm run tauri build -- --no-bundle"}
+    ],
+    "verify_steps": [
+      ["cargo", "fmt", "--all", "--check"],
+      ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+      ["cargo", "test", "--workspace"],
+      ["npm", "run", "typecheck"],
+      ["npm", "test"]
+    ],
+    "gitignore": ["/target", "/node_modules", "/dist"]
+  }
 }

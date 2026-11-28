@@ -1,0 +1,28 @@
+[workspace]
+members = [
+    "crates/shikiban-core",
+    "crates/shikiban-infra",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+shikiban-core = { path = "crates/shikiban-core" }
+shikiban-infra = { path = "crates/shikiban-infra" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+thiserror = "2.0.21"
+dunce = "1.0.5"
+tempfile = "3.27.0"
+junction = "2.1.0"
+tauri = { version = "2.12.7", features = [] }
+tauri-build = { version = "2.7.6", features = [] }
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-dialog = "2.8.4"
