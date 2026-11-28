@@ -152,6 +152,29 @@ impl AppState {
         }
         self.projects.len() != before
     }
+
+    /// 新規作成・導入の完了時に `new_defaults`（親フォルダー・プリセット）を更新する。
+    /// `parent` が `None`（`reifu init`）の場合は既存の `new_defaults.parent` を保持する。
+    /// `new_defaults.agent` は常に保持する。
+    pub fn update_new_defaults_for_setup(&mut self, parent: Option<&str>, preset: &str) {
+        if let Some(p) = parent {
+            if !p.is_empty() && validate_local_absolute_path(p).is_ok() {
+                self.new_defaults.parent = p.to_string();
+            }
+        }
+        if !preset.is_empty() {
+            self.new_defaults.preset = preset.to_string();
+        }
+    }
+
+    /// 既定エージェントを更新する。値が変化したときのみ `true` を返す。
+    pub fn set_default_agent(&mut self, agent_id: &str) -> bool {
+        if agent_id.is_empty() || self.new_defaults.agent == agent_id {
+            return false;
+        }
+        self.new_defaults.agent = agent_id.to_string();
+        true
+    }
 }
 
 /// UI のプロジェクト一覧に表示する 1 行分のデータ。
@@ -189,6 +212,10 @@ pub fn validate_state(state: &AppState) -> Result<(), String> {
     if let Some(selected) = state.selected.as_deref() {
         validate_local_absolute_path(selected)
             .map_err(|e| format!("selected が不正です: {}", e.message))?;
+    }
+    if !state.new_defaults.parent.is_empty() {
+        validate_local_absolute_path(&state.new_defaults.parent)
+            .map_err(|e| format!("new_defaults.parent が不正です: {}", e.message))?;
     }
     Ok(())
 }

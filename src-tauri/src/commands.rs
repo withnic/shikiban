@@ -3,13 +3,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use shikiban_core::config::{AgentDef, Config, EditorDef, LauncherKind, Prompts};
 use shikiban_core::error::{ErrorCode, UiError};
+use shikiban_core::git::GitStatusEntry;
 use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, PromptKind};
 use shikiban_core::path_policy::{
-    resolve_project_dir, resolve_within_root, validate_local_absolute_path, FsProbe,
+    join_child_path, normalize_path_key, resolve_project_dir, resolve_within_root,
+    validate_local_absolute_path, FsProbe,
 };
-use shikiban_core::reifu::{LinkAction, LinkCommandReport, StatusReport, SyncReport};
+use shikiban_core::reifu::{
+    validate_preset_in_list, validate_setup_target, LinkAction, LinkCommandReport, Preset,
+    SetupKind, SetupReport, SetupRequest, StatusReport, SyncReport, ValidatedSetup,
+};
 use shikiban_core::stage::{determine_stage, StageInfo, StageInput};
-use shikiban_core::state::{build_project_list, ProjectListItem};
+use shikiban_core::state::{build_project_list, NewDefaults, ProjectListItem};
 use shikiban_infra::exec::resolve_executable;
 use shikiban_infra::fs::{
     discover_workspace_projects, list_dir as infra_list_dir, DirListing, OsFsProbe,
@@ -29,6 +34,8 @@ pub struct ConfigResponse {
     pub state_warning: Option<String>,
     pub config_path: String,
     pub default_agent: String,
+    pub new_defaults: NewDefaults,
+    pub reifu_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +75,10 @@ pub fn get_config(runtime: State<'_, ManagedRuntime>) -> CommandResult<ConfigRes
             .to_string_lossy()
             .into_owned(),
         default_agent: guard.state.new_defaults.agent.clone(),
+        new_defaults: guard.state.new_defaults.clone(),
+        reifu_available: guard
+            .reifu_client
+            .is_available(&guard.config.general.reifu_path),
     })
 }
 
@@ -524,6 +535,244 @@ fn execute_reifu_link(
     reifu_client.link(reifu_path, &project_root, mode)
 }
 
+#[derive(Serialize)]
+pub struct SetupResult {
+    projects: ProjectListResponse,
+    report: SetupReport,
+    git_error: Option<UiError>,
+    new_defaults: NewDefaults,
+}
+
+#[tauri::command]
+pub fn set_default_agent(
+    agent_id: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<()> {
+    let mut guard = runtime.0.lock().map_err(|_| lock_error())?;
+    if !guard
+        .config
+        .agents
+        .iter()
+        .any(|agent| agent.enabled && agent.id == agent_id)
+    {
+        return Err(UiError::new(
+            ErrorCode::ConfigInvalid,
+            "有効なエージェントを選択してください",
+        ));
+    }
+    let mut next = guard.state.clone();
+    if next.set_default_agent(&agent_id) {
+        guard.state_store.save(&next)?;
+        guard.state = next;
+    }
+    Ok(())
+}
+
+async fn run_blocking<T: Send + 'static>(
+    action: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(action)
+        .await
+        .map_err(|err| {
+            UiError::new(
+                ErrorCode::LaunchFailed,
+                format!("操作を実行できませんでした: {err}"),
+            )
+        })?
+}
+
+#[tauri::command]
+pub async fn list_presets(runtime: State<'_, ManagedRuntime>) -> CommandResult<Vec<Preset>> {
+    let (client, path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        (
+            guard.reifu_client.clone(),
+            guard.config.general.reifu_path.clone(),
+        )
+    };
+    run_blocking(move || client.preset_list(&path)).await
+}
+
+fn execute_setup(
+    client: &ReifuClient,
+    path: &str,
+    request: &SetupRequest,
+    dry_run: bool,
+) -> CommandResult<(ValidatedSetup, SetupReport)> {
+    let setup = validate_setup_target(request, &OsFsProbe)?;
+    validate_preset_in_list(&setup.preset, &client.preset_list(path)?)?;
+    // Check again after querying the external preset list.
+    let current = validate_setup_target(request, &OsFsProbe)?;
+    if current != setup {
+        return Err(UiError::new(
+            ErrorCode::PathInvalid,
+            "対象フォルダーが変更されました",
+        ));
+    }
+    let report = match setup.kind {
+        SetupKind::New => client.new_project(path, &setup.target_dir, &setup.preset, dry_run),
+        SetupKind::Init => client.init_project(path, &setup.target_dir, &setup.preset, dry_run),
+    }?;
+    Ok((setup, report))
+}
+
+#[tauri::command]
+pub async fn check_setup_target(request: SetupRequest) -> CommandResult<()> {
+    run_blocking(move || validate_setup_target(&request, &OsFsProbe).map(|_| ())).await
+}
+
+#[tauri::command]
+pub async fn preview_setup(
+    request: SetupRequest,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<SetupReport> {
+    let (client, path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        (
+            guard.reifu_client.clone(),
+            guard.config.general.reifu_path.clone(),
+        )
+    };
+    run_blocking(move || execute_setup(&client, &path, &request, true).map(|(_, report)| report))
+        .await
+}
+
+fn apply_setup_on_disk(
+    request: &SetupRequest,
+    reifu: &ReifuClient,
+    reifu_path: &str,
+    git: &GitClient,
+    git_path: &str,
+) -> CommandResult<(ValidatedSetup, SetupReport, Option<UiError>)> {
+    let (setup, report) = execute_setup(reifu, reifu_path, request, false)?;
+    let canonical = resolve_project_dir(&setup.target_dir, &OsFsProbe)?;
+    if normalize_path_key(&canonical) != normalize_path_key(&setup.target_dir) {
+        return Err(UiError::new(
+            ErrorCode::PathOutsideRoot,
+            "対象フォルダーの実体が変更されました",
+        ));
+    }
+    let git_error = init_git_if_needed(git, git_path, &canonical).err();
+    Ok((setup, report, git_error))
+}
+
+fn init_git_if_needed(client: &GitClient, path: &str, project: &str) -> CommandResult<()> {
+    if OsFsProbe.exists(&join_child_path(project, ".git")) {
+        client.status_porcelain(path, project)?;
+        Ok(())
+    } else {
+        client.init(path, project)
+    }
+}
+
+fn register_setup(
+    runtime: &mut AppRuntime,
+    setup: &ValidatedSetup,
+) -> CommandResult<ProjectListResponse> {
+    let mut next = runtime.state.clone();
+    next.select_project(&setup.target_dir, &now_utc_rfc3339())?;
+    next.update_new_defaults_for_setup(setup.parent.as_deref(), &setup.preset);
+    runtime.state_store.save(&next)?;
+    runtime.state = next;
+    Ok(build_list_response(runtime))
+}
+
+#[tauri::command]
+pub async fn apply_setup(
+    request: SetupRequest,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<SetupResult> {
+    let (reifu, reifu_path, git, git_path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let target = validate_setup_target(&request, &OsFsProbe)?;
+        guard
+            .state
+            .clone()
+            .select_project(&target.target_dir, &now_utc_rfc3339())?;
+        (
+            guard.reifu_client.clone(),
+            guard.config.general.reifu_path.clone(),
+            guard.git_client.clone(),
+            guard.config.general.git_path.clone(),
+        )
+    };
+    let (setup, report, git_error) =
+        run_blocking(move || apply_setup_on_disk(&request, &reifu, &reifu_path, &git, &git_path))
+            .await?;
+    let mut guard = runtime.0.lock().map_err(|_| lock_error())?;
+    Ok(SetupResult {
+        projects: register_setup(&mut guard, &setup)?,
+        report,
+        git_error,
+        new_defaults: guard.state.new_defaults.clone(),
+    })
+}
+
+fn project_git_context(
+    runtime: &ManagedRuntime,
+    project: &str,
+) -> CommandResult<(GitClient, String, String)> {
+    let guard = runtime.0.lock().map_err(|_| lock_error())?;
+    let selected = require_selected_project(&guard)?;
+    let root = resolve_project_dir(&selected, &OsFsProbe)?;
+    let target = resolve_project_dir(project, &OsFsProbe)?;
+    if normalize_path_key(&root) != normalize_path_key(&target) {
+        return Err(UiError::new(
+            ErrorCode::PathOutsideRoot,
+            "選択中のプロジェクトを指定してください",
+        ));
+    }
+    Ok((
+        guard.git_client.clone(),
+        guard.config.general.git_path.clone(),
+        root,
+    ))
+}
+
+#[tauri::command]
+pub async fn git_init(project: String, runtime: State<'_, ManagedRuntime>) -> CommandResult<()> {
+    let (git, path, root) = project_git_context(&runtime, &project)?;
+    run_blocking(move || init_git_if_needed(&git, &path, &root)).await
+}
+
+fn require_git_root(root: &str) -> CommandResult<()> {
+    let marker = join_child_path(root, ".git");
+    if !OsFsProbe.exists(&marker) {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "このフォルダーで Git を初期化してください",
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn commit_preview(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<Vec<GitStatusEntry>> {
+    let (git, path, root) = project_git_context(&runtime, &project)?;
+    run_blocking(move || {
+        require_git_root(&root)?;
+        git.status_porcelain(&path, &root)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn commit_apply(
+    project: String,
+    message: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<()> {
+    let (git, path, root) = project_git_context(&runtime, &project)?;
+    run_blocking(move || {
+        require_git_root(&root)?;
+        git.commit_all(&path, &root, &message)
+    })
+    .await
+}
+
 fn add_project_in_runtime(
     runtime: &mut AppRuntime,
     canonical_path: &str,
@@ -665,6 +914,207 @@ mod tests {
             reifu_client: ReifuClient::new(),
             git_client: GitClient::new(),
         }
+    }
+
+    fn fake_setup_client(args_file: &std::path::Path) -> (ReifuClient, &'static str) {
+        static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let exe = EXE.get_or_init(|| {
+            let output = std::process::Command::new(env!("CARGO"))
+                .args(["build", "-p", "fake-reifu", "--message-format=json"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find_map(|value| {
+                    if value["target"]["name"] == "fake-reifu" {
+                        value["executable"].as_str().map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .expect("fake-reifu executable")
+        });
+        let client = ReifuClient::new().with_extra_env(vec![
+            ("FAKE_REIFU_SCENARIO".into(), "setup_files".into()),
+            (
+                "FAKE_REIFU_ARGS_FILE".into(),
+                args_file.to_str().unwrap().into(),
+            ),
+        ]);
+        (client, exe)
+    }
+
+    fn setup_request(parent: &str, name: &str) -> SetupRequest {
+        SetupRequest {
+            kind: SetupKind::New,
+            parent: Some(parent.into()),
+            name: Some(name.into()),
+            dir: None,
+            preset: "rust-cli".into(),
+        }
+    }
+
+    fn isolated_git() -> GitClient {
+        GitClient::new().with_extra_env(
+            [
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", "NUL"),
+                ("GIT_AUTHOR_NAME", "Test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+                ("GIT_COMMITTER_NAME", "Test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect(),
+        )
+    }
+
+    #[test]
+    fn new_setup_previews_applies_initializes_git_and_persists_defaults() {
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let args_file = tmp.path().join("args.json");
+        let (reifu, exe) = fake_setup_client(&args_file);
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        let request = setup_request(&parent, "example");
+        let assert_args = |setup: &ValidatedSetup, dry_run| {
+            let recorded: Vec<String> =
+                serde_json::from_str(&fs::read_to_string(&args_file).unwrap()).unwrap();
+            assert_eq!(
+                recorded,
+                shikiban_core::reifu::args_for_setup(setup, dry_run).unwrap()
+            );
+        };
+
+        let (setup, preview) = execute_setup(&reifu, exe, &request, true).unwrap();
+        assert!(preview.dry_run);
+        assert!(!OsFsProbe.exists(&setup.target_dir));
+        assert_args(&setup, true);
+
+        let (setup, report, git_error) =
+            apply_setup_on_disk(&request, &reifu, exe, &git, &git_exe).unwrap();
+        assert!(!report.dry_run);
+        assert_args(&setup, false);
+        assert_eq!(git_error, None);
+        assert!(std::path::Path::new(&setup.target_dir)
+            .join(".git")
+            .is_dir());
+
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        runtime.state.set_default_agent("codex");
+        let result = register_setup(&mut runtime, &setup).unwrap();
+        assert_eq!(result.selected.as_deref(), Some(setup.target_dir.as_str()));
+        let persisted = runtime.state_store.load().state;
+        assert!(persisted.find_project(&setup.target_dir).is_some());
+        assert_eq!(persisted.selected, result.selected);
+        assert_eq!(persisted.new_defaults.parent, parent);
+        assert_eq!(persisted.new_defaults.preset, "rust-cli");
+        assert_eq!(persisted.new_defaults.agent, "codex");
+
+        require_git_root(&setup.target_dir).unwrap();
+        let files = git.status_porcelain(&git_exe, &setup.target_dir).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, ".reifu.jsonc");
+        git.commit_all(&git_exe, &setup.target_dir, "docs: add design and phases")
+            .unwrap();
+        assert!(git.has_head_commit(&git_exe, &setup.target_dir).unwrap());
+        assert!(git
+            .status_porcelain(&git_exe, &setup.target_dir)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn setup_init_preserves_existing_git_and_new_still_registers_on_git_failure() {
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let (reifu, exe) = fake_setup_client(&tmp.path().join("args.json"));
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        let dir = join_child_path(&parent, "existing");
+        fs::create_dir(&dir).unwrap();
+        git.init(&git_exe, &dir).unwrap();
+        let marker = std::path::Path::new(&dir).join(".git").join("description");
+        fs::write(&marker, "preserved").unwrap();
+        // A second init would copy the extra template file into .git.
+        let template = tmp.path().join("template");
+        fs::create_dir(&template).unwrap();
+        fs::write(template.join("unexpected"), "").unwrap();
+        let reinit_detector = GitClient::new().with_extra_env(vec![
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "NUL".into()),
+            ("GIT_TEMPLATE_DIR".into(), template.to_str().unwrap().into()),
+        ]);
+        let mut request = setup_request(&parent, "existing");
+        request.kind = SetupKind::Init;
+        request.dir = Some(dir.clone());
+        let (setup, _, git_error) =
+            apply_setup_on_disk(&request, &reifu, exe, &reinit_detector, &git_exe).unwrap();
+        assert_eq!(git_error, None);
+        assert_eq!(fs::read_to_string(marker).unwrap(), "preserved");
+        assert!(!std::path::Path::new(&dir).join(".git/unexpected").exists());
+        assert!(setup.parent.is_none());
+
+        let missing_git = join_child_path(&parent, "missing-git.exe");
+        let request = setup_request(&parent, "no-git");
+        let (setup, _, git_error) =
+            apply_setup_on_disk(&request, &reifu, exe, &git, &missing_git).unwrap();
+        assert_eq!(git_error.unwrap().code, ErrorCode::GitNotFound);
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        let result = register_setup(&mut runtime, &setup).unwrap();
+        assert_eq!(result.selected.as_deref(), Some(setup.target_dir.as_str()));
+        assert!(runtime
+            .state_store
+            .load()
+            .state
+            .find_project(&setup.target_dir)
+            .is_some());
+    }
+
+    #[test]
+    fn invalid_setup_paths_never_start_reifu() {
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        fs::create_dir(tmp.path().join("existing")).unwrap();
+        let args_file = tmp.path().join("args.json");
+        let (reifu, exe) = fake_setup_client(&args_file);
+        for (request, code) in [
+            (setup_request(&parent, "existing"), ErrorCode::ProjectExists),
+            (setup_request(&parent, "NUL.txt"), ErrorCode::NameInvalid),
+            (
+                setup_request(r"\\server\share", "example"),
+                ErrorCode::PathInvalid,
+            ),
+        ] {
+            for dry_run in [true, false] {
+                assert_eq!(
+                    execute_setup(&reifu, exe, &request, dry_run)
+                        .unwrap_err()
+                        .code,
+                    code
+                );
+                assert!(!args_file.exists());
+            }
+        }
+        let mut unknown = setup_request(&parent, "example");
+        unknown.preset = "unknown-preset".into();
+        assert_eq!(
+            execute_setup(&reifu, exe, &unknown, false)
+                .unwrap_err()
+                .code,
+            ErrorCode::NameInvalid
+        );
+        let recorded: Vec<String> =
+            serde_json::from_str(&fs::read_to_string(args_file).unwrap()).unwrap();
+        assert_eq!(recorded, shikiban_core::reifu::args_preset_list());
     }
 
     #[test]

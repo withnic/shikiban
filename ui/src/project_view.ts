@@ -34,6 +34,7 @@ export interface ProjectViewCallbacks {
   onSelectAgent: (agentId: string) => void;
   onLaunchAgent: (agentId: string, dir?: string) => void;
   onOpenEditor: (editorId: string) => void;
+  onAddFeature: () => void;
   onToggleDir: (dirPath: string) => void;
   onRefreshTree: () => void;
   onFolderContextMenu: (dirPath: string, clientX: number, clientY: number) => void;
@@ -83,7 +84,6 @@ export function renderProjectView(
   const stageSlot = document.createElement("div");
   stageSlot.id = "project-stage-slot";
   stageSlot.className = "project-stage-slot";
-  container.appendChild(stageSlot);
 
   // エージェント起動・エディターで開くツールバー
   if (config !== null) {
@@ -142,6 +142,24 @@ export function renderProjectView(
 
     toolbar.appendChild(agentGroup);
 
+    const menu = document.createElement("details");
+    menu.id = "project-menu";
+    menu.className = "action-group";
+    menu.hidden = true;
+    const summary = document.createElement("summary");
+    summary.textContent = "プロジェクト操作";
+    const feature = document.createElement("button");
+    feature.id = "project-add-feature";
+    feature.className = "btn";
+    feature.type = "button";
+    feature.textContent = "機能追加を始める";
+    feature.addEventListener("click", callbacks.onAddFeature);
+    const reason = document.createElement("span");
+    reason.id = "project-add-feature-reason";
+    reason.className = "action-hint";
+    menu.append(summary, feature, reason);
+    toolbar.appendChild(menu);
+
     // エディター起動グループ
     const enabledEditors = getEnabledEditors(config.editors);
     if (enabledEditors.length > 0) {
@@ -169,6 +187,7 @@ export function renderProjectView(
 
     container.appendChild(toolbar);
   }
+  container.appendChild(stageSlot);
 
   // Phase 3 の reifu パネル差し込み口
   const reifuSlot = document.createElement("div");

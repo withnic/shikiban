@@ -5,6 +5,9 @@ use shikiban_core::path_policy::{
     is_local_absolute_path, is_unc_path, is_within_root, resolve_project_dir, resolve_within_root,
     validate_local_absolute_path, validate_project_name, FsProbe,
 };
+use shikiban_core::reifu::{
+    args_for_setup, validate_setup_request, Preset, SetupKind, SetupRequest,
+};
 
 #[derive(Default)]
 struct MockProbe {
@@ -36,6 +39,106 @@ impl FsProbe for MockProbe {
     fn is_dir(&self, path: &str) -> bool {
         self.dirs.contains(&path.to_lowercase())
     }
+}
+
+#[test]
+fn setup_validation_checks_targets_and_preset_before_building_args() {
+    let parent = r"C:\work";
+    let existing = r"C:\work\existing";
+    let mut probe = MockProbe::default();
+    probe
+        .dirs
+        .extend([parent.to_lowercase(), existing.to_lowercase()]);
+    let presets = [Preset {
+        name: "rust-cli".into(),
+        source: "builtin".into(),
+    }];
+    let request = SetupRequest {
+        kind: SetupKind::New,
+        parent: Some(parent.into()),
+        name: Some("Demo-1".into()),
+        dir: None,
+        preset: "rust-cli".into(),
+    };
+    let validated = validate_setup_request(&request, &presets, &probe).unwrap();
+    let target = r"C:\work\Demo-1";
+    assert_eq!(validated.target_dir, target);
+    assert_eq!(
+        args_for_setup(&validated, true).unwrap(),
+        ["new", target, "--preset", "rust-cli", "--dry-run", "--json"]
+    );
+    assert_eq!(
+        args_for_setup(&validated, false).unwrap(),
+        ["new", target, "--preset", "rust-cli", "--json"]
+    );
+
+    let error = |request| {
+        validate_setup_request(&request, &presets, &probe)
+            .unwrap_err()
+            .code
+    };
+    for name in ["bad/name", "NUL.txt", "name.", ""] {
+        assert_eq!(
+            error(SetupRequest {
+                name: Some(name.into()),
+                ..request.clone()
+            }),
+            ErrorCode::NameInvalid
+        );
+    }
+    assert_eq!(
+        error(SetupRequest {
+            name: Some("existing".into()),
+            ..request.clone()
+        }),
+        ErrorCode::ProjectExists
+    );
+    assert_eq!(
+        error(SetupRequest {
+            parent: Some(r"C:\missing".into()),
+            ..request.clone()
+        }),
+        ErrorCode::PathInvalid
+    );
+    assert_eq!(
+        error(SetupRequest {
+            preset: "other".into(),
+            ..request
+        }),
+        ErrorCode::NameInvalid
+    );
+
+    let init = SetupRequest {
+        kind: SetupKind::Init,
+        parent: None,
+        name: None,
+        dir: Some(existing.into()),
+        preset: "rust-cli".into(),
+    };
+    let validated = validate_setup_request(&init, &presets, &probe).unwrap();
+    assert_eq!(validated.parent, None);
+    assert_eq!(
+        args_for_setup(&validated, true).unwrap(),
+        [
+            "init",
+            existing,
+            "--preset",
+            "rust-cli",
+            "--dry-run",
+            "--json"
+        ]
+    );
+    assert_eq!(
+        args_for_setup(&validated, false).unwrap(),
+        ["init", existing, "--preset", "rust-cli", "--json"]
+    );
+    assert_eq!(
+        error(SetupRequest {
+            dir: Some(r"C:\missing".into()),
+            ..init
+        }),
+        ErrorCode::PathInvalid
+    );
 }
 
 #[test]

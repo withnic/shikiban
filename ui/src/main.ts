@@ -2,12 +2,14 @@ import "./styles.css";
 import {
   type AgentDef,
   type Config,
+  type NewDefaults,
   type ProjectListItem,
   type ProjectListResponse,
   type PromptKind,
   addProject,
   getConfig,
   getProjectStatus,
+  gitInit,
   launchAgent,
   listDir,
   listProjects,
@@ -17,7 +19,10 @@ import {
   reifuSync,
   removeProject,
   selectProject,
+  setDefaultAgent,
 } from "./api";
+import { showCommitDialog } from "./commit_dialog";
+import { showSetupDialog } from "./new_project";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { renderProjectView, resolveDefaultAgentId } from "./project_view";
 import {
@@ -58,11 +63,13 @@ function getRequiredElement<T extends HTMLElement>(id: string): T {
 const configErrorBanner = getRequiredElement<HTMLDivElement>("config-error-banner");
 const stateWarningBanner = getRequiredElement<HTMLDivElement>("state-warning-banner");
 const addProjectBtn = getRequiredElement<HTMLButtonElement>("add-project-btn");
+const newProjectBtn = getRequiredElement<HTMLButtonElement>("new-project-btn");
 const projectListEl = getRequiredElement<HTMLUListElement>("project-list");
 const projectDetailEl = getRequiredElement<HTMLElement>("project-detail");
 const toastContainer = getRequiredElement<HTMLDivElement>("toast-container");
 
 let currentConfig: Config | null = null;
+let newDefaults: NewDefaults = { parent: "", preset: "", agent: "" };
 let selectedAgentId: string | null = null;
 let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
@@ -103,9 +110,23 @@ function rerenderStageSlotOnly(): void {
     return;
   }
   const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+  const agent = getEffectiveSelectedAgent();
+  const menu = document.getElementById("project-menu");
+  const feature = document.querySelector<HTMLButtonElement>("#project-add-feature");
+  const reason = document.getElementById("project-add-feature-reason");
+  if (menu !== null && feature !== null && reason !== null) {
+    menu.hidden = reifuState.statusRes?.has_reifu_config !== true;
+    const message = agent === null
+      ? "設定でエージェントを有効にしてください"
+      : agent.prompt_args.length === 0
+        ? `${agent.name} は最初の指示（prompt_args）に対応していません`
+        : "";
+    feature.disabled = message.length > 0;
+    reason.textContent = message;
+  }
   const vm = buildStageViewModel(
     reifuState.statusRes,
-    getEffectiveSelectedAgent(),
+    agent,
     reifuState.loadingStatus,
   );
   renderStageSlot(stageSlot, vm, {
@@ -118,7 +139,49 @@ function rerenderStageSlotOnly(): void {
     onRefreshStatus: () => {
       void refreshProjectStatus(project.path, false);
     },
+    onSetupAction: (kind) => {
+      switch (kind) {
+        case "init_reifu":
+          openSetup(project.path);
+          break;
+        case "git_init":
+          void handleGitInit(project.path);
+          break;
+        case "commit_design":
+          showCommitDialog(project.path, () => {
+            showToast(toastContainer, "設計をコミットしました", "info");
+            refreshAfterWrite(project.path);
+          });
+          break;
+      }
+    },
   });
+}
+
+function refreshAfterWrite(project: string): void {
+  if (isCurrentProject(project)) {
+    handleRefreshTree(project);
+    void refreshProjectStatus(project, false, true);
+  }
+}
+
+function openSetup(dir: string | null): void {
+  showSetupDialog(newDefaults, dir, (result) => {
+    newDefaults = result.new_defaults;
+    latestListRequestId++;
+    applyProjectList(result.projects);
+    if (result.projects.selected !== null) refreshAfterWrite(result.projects.selected);
+  }, refreshAfterWrite);
+}
+
+async function handleGitInit(project: string): Promise<void> {
+  try {
+    await gitInit(project);
+    showToast(toastContainer, "Git を初期化しました", "info");
+    refreshAfterWrite(project);
+  } catch (err) {
+    showToast(toastContainer, formatError(err).text, "error");
+  }
 }
 
 function rerenderReifuPanelOnly(): void {
@@ -205,6 +268,15 @@ function renderDetail(project: ProjectListItem | null): void {
       onSelectAgent: (agentId) => {
         selectedAgentId = agentId;
         rerenderStageSlotOnly();
+        void setDefaultAgent(agentId).catch((err: unknown) => {
+          showToast(toastContainer, formatError(err).text, "error");
+        });
+      },
+      onAddFeature: () => {
+        const agent = getEffectiveSelectedAgent();
+        if (agent !== null && agent.prompt_args.length > 0) {
+          void handleLaunchAgent(agent.id, undefined, "add_feature");
+        }
       },
       onLaunchAgent: (agentId, dir) => {
         void handleLaunchAgent(agentId, dir);
@@ -647,6 +719,7 @@ async function handleRemoveProject(path: string): Promise<void> {
 }
 
 async function init(): Promise<void> {
+  newProjectBtn.addEventListener("click", () => openSetup(null));
   addProjectBtn.addEventListener("click", () => {
     void handleAddProject();
   });
@@ -654,13 +727,18 @@ async function init(): Promise<void> {
   window.addEventListener("focus", () => {
     const project = getSelectedProject();
     if (project !== null && !project.missing) {
-      void refreshProjectStatus(project.path, true);
+      void refreshProjectStatus(project.path, true, true);
     }
   });
 
   try {
     const cfgRes = await getConfig();
     currentConfig = cfgRes.config;
+    newDefaults = cfgRes.new_defaults;
+    newProjectBtn.disabled = !cfgRes.reifu_available;
+    if (!cfgRes.reifu_available) {
+      newProjectBtn.title = "reifu.exe が見つかりません";
+    }
     selectedAgentId = resolveDefaultAgentId(cfgRes.config.agents, cfgRes.default_agent);
 
     if (cfgRes.config_error !== null) {

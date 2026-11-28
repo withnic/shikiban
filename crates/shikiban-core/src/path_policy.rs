@@ -218,3 +218,13 @@ pub fn path_display_name(path: &str) -> String {
         .unwrap_or(path)
         .to_string()
 }
+
+/// 正規化済みの親ディレクトリパスに子フォルダー名を結合する。
+pub fn join_child_path(parent: &str, name: &str) -> String {
+    let normalized = parent.replace('/', r"\");
+    if normalized.ends_with('\\') {
+        format!("{normalized}{name}")
+    } else {
+        format!(r"{normalized}\{name}")
+    }
+}

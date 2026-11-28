@@ -121,6 +121,18 @@ fn handle_setup(command: &str, args: &[String], scenario: &str) -> ExitCode {
     let root = target_dir(args);
     let preset = find_flag_value(args, "--preset").unwrap_or("rust-cli");
     let dry_run = has_flag(args, "--dry-run");
+    if scenario == "setup_files" && !dry_run {
+        let dir = std::path::Path::new(&root);
+        let result = if command == "new" {
+            fs::create_dir(dir)
+        } else {
+            Ok(())
+        };
+        if let Err(err) = result.and_then(|()| fs::write(dir.join(".reifu.jsonc"), "{}\n")) {
+            eprintln!("fake setup failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
     let warnings = if scenario == "warnings" {
         vec![
             "既存の .claude/settings.json のフック設定が更新されます",

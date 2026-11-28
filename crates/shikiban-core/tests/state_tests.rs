@@ -40,6 +40,25 @@ impl FsProbe for DirProbe {
 }
 
 #[test]
+fn setup_defaults_distinguish_new_from_init_and_keep_agent_selection() {
+    let mut state = AppState::default();
+    assert!(state.set_default_agent("codex"));
+    assert!(!state.set_default_agent("codex"));
+    assert!(!state.set_default_agent(""));
+    state.update_new_defaults_for_setup(Some(r"C:\work"), "rust-cli");
+    assert_eq!(state.new_defaults.parent, r"C:\work");
+    assert_eq!(state.new_defaults.preset, "rust-cli");
+    state.update_new_defaults_for_setup(None, "go-cli");
+    assert_eq!(state.new_defaults.parent, r"C:\work");
+    assert_eq!(state.new_defaults.preset, "go-cli");
+    assert_eq!(state.new_defaults.agent, "codex");
+    state.new_defaults.parent = r"\\server\share".into();
+    assert!(validate_state(&state)
+        .unwrap_err()
+        .contains("new_defaults.parent"));
+}
+
+#[test]
 fn upsert_adds_updates_case_insensitively_and_enforces_limit() {
     let mut state = AppState::default();
 

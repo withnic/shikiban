@@ -51,7 +51,54 @@ export interface ConfigResponse {
   state_warning: string | null;
   config_path: string;
   default_agent: string;
+  new_defaults: NewDefaults;
+  reifu_available: boolean;
 }
+
+export interface NewDefaults {
+  parent: string;
+  preset: string;
+  agent: string;
+}
+
+export interface Preset {
+  name: string;
+  source: string;
+}
+
+export type SetupRequest =
+  | { kind: "new"; parent: string; name: string; preset: string }
+  | { kind: "init"; dir: string; preset: string };
+
+export interface SetupReport {
+  root: string;
+  preset: string;
+  files: string[];
+  changed_paths: string[];
+  warnings: string[];
+}
+
+export interface SetupResult {
+  projects: ProjectListResponse;
+  report: SetupReport;
+  git_error: UiError | null;
+  new_defaults: NewDefaults;
+}
+
+export interface GitStatusEntry {
+  status: string;
+  path: string;
+  orig_path: string | null;
+}
+
+export const listPresets = () => invoke<Preset[]>("list_presets");
+export const checkSetupTarget = (request: SetupRequest) => invoke<void>("check_setup_target", { request });
+export const previewSetup = (request: SetupRequest) => invoke<SetupReport>("preview_setup", { request });
+export const applySetup = (request: SetupRequest) => invoke<SetupResult>("apply_setup", { request });
+export const gitInit = (project: string) => invoke<void>("git_init", { project });
+export const commitPreview = (project: string) => invoke<GitStatusEntry[]>("commit_preview", { project });
+export const commitApply = (project: string, message: string) => invoke<void>("commit_apply", { project, message });
+export const setDefaultAgent = (agentId: string) => invoke<void>("set_default_agent", { agentId });
 
 export interface ProjectListItem {
   path: string;

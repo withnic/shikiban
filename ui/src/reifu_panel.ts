@@ -97,6 +97,7 @@ function stageTone(stage: Stage): StatusTone {
 function buildActionButton(
   stage: StageInfo,
   selectedAgent: AgentDef | null,
+  status: ProjectStatusResponse,
 ): StageActionButton {
   switch (stage.action) {
     case "start_phase0":
@@ -131,14 +132,18 @@ function buildActionButton(
     }
     case "init_reifu":
     case "git_init":
-    case "commit_design":
+    case "commit_design": {
+      const enabled = stage.action === "init_reifu" ? status.reifu_available : status.git_available;
       return {
         kind: stage.action,
         label: stage.action_label,
-        enabled: false,
+        enabled,
         promptKind: null,
-        disabledReason: "この操作は次のフェーズ（Phase 4）で有効になります",
+        disabledReason: enabled ? null : stage.action === "init_reifu"
+          ? "reifu.exe が見つかりません"
+          : "Git が見つかりません",
       };
+    }
     case "start_run":
     case "resume_run":
     case "cancel_run":
@@ -177,7 +182,7 @@ export function buildStageViewModel(
   const stage = statusRes.stage;
   const badgeTone = stage !== null ? stageTone(stage.stage) : "neutral";
   const actionButton =
-    stage !== null ? buildActionButton(stage, selectedAgent) : null;
+    stage !== null ? buildActionButton(stage, selectedAgent, statusRes) : null;
   const errorMessage = statusRes.status_error?.message ?? null;
 
   return {
@@ -407,6 +412,7 @@ export function buildReifuPanelSummary(
 export interface StageSlotCallbacks {
   onNextPromptAction: (promptKind: PromptKind) => void;
   onRefreshStatus: () => void;
+  onSetupAction: (kind: NextActionKind) => void;
 }
 
 export function renderStageSlot(
@@ -482,6 +488,9 @@ export function renderStageSlot(
     const promptKind = vm.actionButton.promptKind;
     if (vm.actionButton.enabled && promptKind !== null) {
       btn.addEventListener("click", () => callbacks.onNextPromptAction(promptKind));
+    } else if (vm.actionButton.enabled) {
+      const kind = vm.actionButton.kind;
+      btn.addEventListener("click", () => callbacks.onSetupAction(kind));
     }
     controls.appendChild(btn);
   }

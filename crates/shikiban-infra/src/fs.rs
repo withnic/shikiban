@@ -46,7 +46,10 @@ impl FsProbe for OsFsProbe {
     }
 
     fn exists(&self, path: &str) -> bool {
-        Path::new(path).exists()
+        match fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 
     fn is_file(&self, path: &str) -> bool {

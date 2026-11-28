@@ -76,11 +76,72 @@ body {
 
 .sidebar-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
+}
+
+.workflow-dialog {
+  width: min(36rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+
+.workflow-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.workflow-dialog h2 {
+  margin-top: 0;
+}
+
+.workflow-dialog label {
+  display: grid;
+  gap: 4px;
+  margin-block: 12px;
+}
+
+.workflow-dialog input,
+.workflow-dialog textarea {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  font: inherit;
+}
+
+.workflow-dialog pre {
+  white-space: pre-wrap;
+  color: var(--danger-text);
+}
+
+.workflow-dialog pre:empty {
+  display: none;
+}
+
+.workflow-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+#project-menu[hidden] {
+  display: none;
+}
+
+#project-menu summary {
+  cursor: pointer;
 }
 
 .app-title {

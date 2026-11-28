@@ -186,6 +186,26 @@ impl GitClient {
         ensure_git_ok(&out)
     }
 
+    /// Hold one lease across staging and committing.
+    pub fn commit_all(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        message: &str,
+    ) -> Result<(), UiError> {
+        shikiban_core::git::validate_commit_message(message)?;
+        let _lease = self
+            .busy_tracker
+            .try_acquire(repo_dir, ActiveOp::SingleOp("git commit"))?;
+        let out = self.run_git(configured_path, repo_dir, &GitOp::AddAll, None, &[])?;
+        ensure_git_ok(&out)?;
+        let op = GitOp::Commit {
+            message: message.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        ensure_git_ok(&out)
+    }
+
     fn run_git(
         &self,
         configured_path: &str,

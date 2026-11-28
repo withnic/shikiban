@@ -148,8 +148,8 @@ describe("buildStageViewModel", () => {
     expect(vmNoAgent.actionButton?.disabledReason).toContain("エージェント");
   });
 
-  it("keeps Phase 4 and Phase 5 actions display-only (disabled) in Phase 3", () => {
-    const deferredActions: StageInfo[] = [
+  it("enables setup and commit with their tools and defers run actions", () => {
+    const stages: StageInfo[] = [
       {
         stage: "not_reifu",
         label: "reifu 未導入",
@@ -200,14 +200,22 @@ describe("buildStageViewModel", () => {
       },
     ];
 
-    for (const stage of deferredActions) {
+    for (const stage of stages) {
+      const implemented = ["init_reifu", "git_init", "commit_design"].includes(stage.action);
       const vm = buildStageViewModel(
         makeResponse({ stage }),
         agentWithPrompt,
         false,
       );
-      expect(vm.actionButton?.enabled).toBe(false);
-      expect(vm.actionButton?.disabledReason).not.toBeNull();
+      expect(vm.actionButton?.enabled).toBe(implemented);
+      expect(vm.actionButton?.disabledReason === null).toBe(implemented);
+      const missing = buildStageViewModel(
+        makeResponse({ stage, reifu_available: false, git_available: false }),
+        agentWithPrompt,
+        false,
+      );
+      expect(missing.actionButton?.enabled).toBe(false);
+      expect(missing.actionButton?.disabledReason).not.toBeNull();
     }
   });
 

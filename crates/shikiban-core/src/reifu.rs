@@ -3,13 +3,46 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{ErrorCode, UiError};
-use crate::path_policy::{has_control_chars, validate_local_absolute_path};
+use crate::path_policy::{
+    has_control_chars, join_child_path, resolve_project_dir, validate_local_absolute_path,
+    validate_project_name, FsProbe,
+};
 
 /// 対応する `RunEvent` の `schema_version`（02 §2.3）。
 pub const RUN_EVENT_SCHEMA_VERSION: u32 = 1;
 
 /// エージェント名の最大長（`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`）。
 pub const MAX_AGENT_NAME_LEN: usize = 64;
+
+/// `reifu new` / `reifu init` の操作種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupKind {
+    New,
+    Init,
+}
+
+/// `preview_setup` / `apply_setup` の入力パラメータ（02 §4.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupRequest {
+    pub kind: SetupKind,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub dir: Option<String>,
+    pub preset: String,
+}
+
+/// 02 §3 の検査を通過した新規作成・導入の実行対象。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedSetup {
+    pub kind: SetupKind,
+    pub target_dir: String,
+    pub parent: Option<String>,
+    pub preset: String,
+}
 
 /// `reifu link` の操作種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +143,93 @@ pub fn args_preset_list() -> Vec<String> {
         "list".to_string(),
         "--json".to_string(),
     ]
+}
+
+/// `reifu new` / `reifu init` のパス・名前・プリセット形式を 02 §3 に従って検証する。
+///
+/// reifu 実行前に呼び出すことで、既存フォルダー・UNC・予約名などの不正入力では
+/// 子プロセスを起動せずに拒否する。
+pub fn validate_setup_target(
+    req: &SetupRequest,
+    probe: &dyn FsProbe,
+) -> Result<ValidatedSetup, UiError> {
+    match req.kind {
+        SetupKind::New => {
+            let parent_raw = req.parent.as_deref().unwrap_or("");
+            if parent_raw.is_empty() {
+                return Err(UiError::new(
+                    ErrorCode::PathInvalid,
+                    "親フォルダーを指定してください",
+                ));
+            }
+            let canon_parent = resolve_project_dir(parent_raw, probe)?;
+            let name = req.name.as_deref().unwrap_or("");
+            validate_project_name(name)?;
+            let target_dir = join_child_path(&canon_parent, name);
+            if probe.exists(&target_dir) {
+                return Err(UiError::new(
+                    ErrorCode::ProjectExists,
+                    format!("作成先がすでに存在します: {target_dir}"),
+                ));
+            }
+            validate_preset_name(&req.preset)?;
+            Ok(ValidatedSetup {
+                kind: SetupKind::New,
+                target_dir,
+                parent: Some(canon_parent),
+                preset: req.preset.clone(),
+            })
+        }
+        SetupKind::Init => {
+            let dir_raw = req.dir.as_deref().unwrap_or("");
+            if dir_raw.is_empty() {
+                return Err(UiError::new(
+                    ErrorCode::PathInvalid,
+                    "導入先のフォルダーを指定してください",
+                ));
+            }
+            let canon_dir = resolve_project_dir(dir_raw, probe)?;
+            validate_preset_name(&req.preset)?;
+            Ok(ValidatedSetup {
+                kind: SetupKind::Init,
+                target_dir: canon_dir,
+                parent: None,
+                preset: req.preset.clone(),
+            })
+        }
+    }
+}
+
+/// プリセット名が `preset list` の返却一覧に含まれていることを検証する（02 §3）。
+pub fn validate_preset_in_list(preset: &str, available_presets: &[Preset]) -> Result<(), UiError> {
+    validate_preset_name(preset)?;
+    if !available_presets.iter().any(|p| p.name == preset) {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("プリセット '{preset}' は利用可能な一覧にありません"),
+        ));
+    }
+    Ok(())
+}
+
+/// パス・名前・作成先・プリセット一覧をまとめて検証する。
+pub fn validate_setup_request(
+    req: &SetupRequest,
+    available_presets: &[Preset],
+    probe: &dyn FsProbe,
+) -> Result<ValidatedSetup, UiError> {
+    let validated = validate_setup_target(req, probe)?;
+    validate_preset_in_list(&validated.preset, available_presets)?;
+    Ok(validated)
+}
+
+/// 検査済み `ValidatedSetup` から `preview` (`dry_run = true`) または `apply` (`dry_run = false`) 用の
+/// reifu 引数配列を組み立てる。
+pub fn args_for_setup(setup: &ValidatedSetup, dry_run: bool) -> Result<Vec<String>, UiError> {
+    match setup.kind {
+        SetupKind::New => args_new(&setup.target_dir, &setup.preset, dry_run),
+        SetupKind::Init => args_init(&setup.target_dir, &setup.preset, dry_run),
+    }
 }
 
 /// `reifu new <dir> --preset <p> [--dry-run] --json` の引数を組み立てる。

@@ -79,6 +79,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_project_status,
             commands::reifu_sync,
             commands::reifu_link,
+            commands::list_presets,
+            commands::check_setup_target,
+            commands::preview_setup,
+            commands::apply_setup,
+            commands::git_init,
+            commands::commit_preview,
+            commands::commit_apply,
+            commands::set_default_agent,
         ])
         .run(tauri::generate_context!())?;
 
