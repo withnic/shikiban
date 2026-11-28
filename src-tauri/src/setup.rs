@@ -416,12 +416,25 @@ fn run_single_install(
         report: installing_report,
     });
 
-    let outcome = service.install_item(item, config, &mut |line| {
+    let outcome = match service.install_item(item, config, &mut |line| {
         on_log(&SetupLogEvent {
             item,
             line: line.to_string(),
         });
-    })?;
+    }) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            // 「導入中」の印を残さないよう、導入前の確認結果に戻して UI へ通知する。
+            manager.finish_install(Some(base_report.clone()));
+            reset_guard.disarm();
+            on_state(&SetupStateEvent {
+                installing_item: None,
+                batch_running: false,
+                report: base_report,
+            });
+            return Err(err);
+        }
+    };
 
     manager.finish_install(Some(outcome.report.clone()));
     reset_guard.disarm();
@@ -460,12 +473,25 @@ fn run_batch_required_install(
             report: installing_report,
         });
 
-        let outcome = service.install_item(item, config, &mut |line| {
+        let outcome = match service.install_item(item, config, &mut |line| {
             on_log(&SetupLogEvent {
                 item,
                 line: line.to_string(),
             });
-        })?;
+        }) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                // 「導入中」の印を残さないよう、直前の確認結果に戻して UI へ通知する。
+                manager.finish_install(Some(current_report.clone()));
+                reset_guard.disarm();
+                on_state(&SetupStateEvent {
+                    installing_item: None,
+                    batch_running: false,
+                    report: current_report,
+                });
+                return Err(err);
+            }
+        };
         on_item_finished();
 
         if outcome.item.status == SetupItemStatus::Failed {
@@ -944,6 +970,79 @@ mod tests {
             logs.iter().map(|l| l.line.as_str()).collect::<Vec<_>>(),
             vec!["Downloading Git...", "Installed Git"]
         );
+    }
+
+    /// 回帰テスト: 導入がエラーで終わっても、行や状態に「導入中」が残らず、終わった状態が UI に届く。
+    #[test]
+    fn single_install_error_clears_installing_state_and_notifies_ui() {
+        use std::sync::mpsc;
+
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("winget.exe"), []).unwrap();
+        env.set("PATH", bin_dir.display().to_string());
+
+        // 別スレッドの導入を runner の中で止めておき、サービスの導入枠を埋める。
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(move |_req, _cancel, _on_line| {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                StreamingOutcome::Exited(Some(1))
+            }),
+        });
+        let service = Arc::new(SetupService::with_deps(
+            env,
+            Arc::new(StubRegistry::new()),
+            Arc::new(FailingHttp),
+            runner,
+        ));
+        let manager = SetupManager::with_service(Arc::clone(&service));
+
+        let blocker = {
+            let service = Arc::clone(&service);
+            std::thread::spawn(move || {
+                service
+                    .install_item(SetupItemId::Go, &Config::default(), &mut |_| {})
+                    .unwrap();
+            })
+        };
+        started_rx.recv().unwrap();
+
+        let mut states = Vec::new();
+        let err = run_single_install(
+            &manager,
+            SetupItemId::Git,
+            &Config::default(),
+            |ev| states.push(ev.clone()),
+            |_| {},
+        )
+        .unwrap_err();
+        release_tx.send(()).unwrap();
+        blocker.join().unwrap();
+
+        assert_eq!(err.code, ErrorCode::Busy);
+        let last = states.last().expect("final state event is emitted");
+        assert_eq!(last.installing_item, None);
+        assert!(!last.batch_running);
+        assert!(last
+            .report
+            .items
+            .iter()
+            .all(|i| i.status != SetupItemStatus::Installing));
+
+        let cached = manager.snapshot_state().unwrap().expect("cached report");
+        assert_eq!(cached.installing_item, None);
+        assert!(cached
+            .report
+            .items
+            .iter()
+            .all(|i| i.status != SetupItemStatus::Installing));
     }
 
     #[test]
