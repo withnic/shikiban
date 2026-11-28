@@ -1,6 +1,6 @@
 # reifu CLI 仕様の抜粋（shikiban 用の参照コピー）
 
-> 出典: 兄弟リポジトリ `reifu`（コミット `b2877fd`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
+> 出典: 兄弟リポジトリ `reifu`（コミット `ff91a30`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
 >
 > エージェントはプロジェクト外（`../reifu`）を読めない（Antigravity のヘッドレス実行では自動拒否されてランが止まる）ため、必要な部分をここに写している。reifu が更新されたら人が取り直す。エージェントはこのファイルを編集しない。
 
@@ -20,7 +20,7 @@
 3. `reifu link <dir> --check --json` は Exit 3 でも結果を取得できる。リンクを作成・修復するには `reifu link <dir> --json` を使う（`--force` で強制再構築）。
 4. `reifu run <dir> --implementer codex --reviewer claude --stream-json --cancel-on-stdin-eof` を stdin パイプ付きで起動する。イベントは stdout から 1 行ずつ JSON として読み、stderr も並行して読む。中断するには親側の stdin 書き込みパイプを閉じ、終端イベントと終了コードを受け取る。`--dry-run --stream-json` では `run_plan` が 1 行返る。
 
-5. 機能追加でフェーズを足した後は、`status --json` の `runner.pending_phases` を見る。`.reifu.run.json` と `.reifu/runs/<run_id>/run.json` の全ラン履歴（同一 `run_id` はチェックポイント優先、`started_at` 降順・同値は `run_id` 降順）を新しい順にたどり、各フェーズを含む最も新しいランで `completed` になっていない名前（どのランにも含まれない名前を含む）が昇順で並ぶ。読めない・壊れた `run.json` は警告を出さずに飛ばし、全完了なら `[]`、読める記録が 1 つもなければ `runner.phases` と同じになる。残りを実行するには手順 4 のコマンドに `--skip-completed` を付ける。引き継いだフェーズは開始・終端イベントの `state.phases` に含まれる。フェーズ単位のイベントは実際に実行する分だけ届く。
+5. 機能追加でフェーズを足した後は、`status --json` の `runner.pending_phases` を見る。Git 管理の台帳 `prompts/phases/completed.json`（時刻 `at`）と、`.reifu.run.json`・`.reifu/runs/<run_id>/run.json` の全ラン履歴（同一 `run_id` はチェックポイント優先、`started_at` 降順・同値は `run_id` 降順で各フェーズを含む最も新しいラン）のうち新しい方で判定し（同時刻は台帳優先）、未完了の名前が昇順で並ぶ。読めない・壊れた `run.json` や破損した台帳は警告を出さずに飛ばし、全完了なら `[]`、台帳も読めるラン記録もなければ `runner.phases` と同じになる。残りを実行するには手順 4 のコマンドに `--skip-completed` を付ける。引き継いだフェーズは開始・終端イベントの `state.phases` に含まれる（台帳のみで完了済みになったフェーズはコミット・ログパスが空）。フェーズ単位のイベントは実際に実行する分だけ届く。各フェーズの決め手（`ledger` / `run` / `none`）や `orphans` の一覧には `reifu phase list <dir> --json`、手動での完了・未完了切替には `reifu phase mark / unmark <name>... --dir <dir> --json` を使う。
 
 ランの最終結果だけ必要なら `run --json`、保存済みのサマリ一覧には `logs --list --json` を使う。
 
@@ -40,12 +40,19 @@
 
 新しいランを作り、`.reifu.run.json` と `.reifu/runs/<run_id>/run.json` の全ラン履歴から、各フェーズを含む最も新しいランの記録を名前（大文字小文字を区別しない）で探し、それが完了済みならその `status`、`implement_commit`、`review_commit`、`implement_log`、`review_report`、`commands_log`、`duration_ms` を引き継ぐ。新規・未完了・失敗・停止のフェーズは先頭ステップから実行する。
 
+* 完了済みかどうかは、Git に入る台帳 `prompts/phases/completed.json`（時刻 `at`）と全ラン履歴のうち新しい方で決める（同時刻は台帳）。台帳だけで完了済みのフェーズは `completed` として写り、コミットとログのパスは空になる。
+* フェーズが完了すると、ランは台帳に書き、そのフェーズの最後のコミットに含める。台帳がなければ、初めて書くときにランの記録から取り込む。
 * 履歴は同一 `run_id` ならチェックポイントを優先し、`started_at` の新しい順（同値は `run_id` 降順）にたどる。フェーズを含まないラン（`--from` / `--phase` で一部だけ実行したもの）は飛ばし、どのランにも含まれないフェーズは未完了とする。
 * 読めない・壊れた `run.json` は stderr に 1 行ずつ警告を出して飛ばす。読める記録が 1 つもなければ警告を出し、全フェーズを対象とする。
 * 未完了のフェーズがなければ、エージェントを起動せずに新しい完了状態を保存して Exit 0 を返す。
 * dry-run では計画に完了済みフェーズを含め、保存を行わない。全フェーズ完了時の `--dry-run --json` では `implementer` が名前の空なオブジェクトになることがある。
 * 引き継いだ記録のログ・レビューのパスは元のランのディレクトリを指したまま。
 * フェーズ本文の編集を反映して再実行するには `--phase <name>` を使う。
+
+### 2.2 `reifu phase`
+
+* `reifu phase list [dir] [--json]`: 各フェーズの `status`（`completed` / `pending`）・`decided_by`（`ledger` / `run` / `none`）・`at`・`run_id`。台帳にあって今のファイルがない名前は `orphans`。
+* `reifu phase mark|unmark <name>... [--dir <dir>] [--no-commit] [--dry-run] [--json]`: 台帳に `completed` / `pending` を手で書き、既定では台帳のファイルだけを `chore(phase): mark completed|pending <name>, ...` でコミットする。知らない名前やランの実行中は Exit 1。
 
 エージェント名（`--implementer` / `--reviewer`）の規則: `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`。内蔵は `claude` / `codex` / `gemini` / `agy`（別名 `antigravity`）。
 
