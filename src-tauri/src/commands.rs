@@ -1138,6 +1138,28 @@ mod tests {
     }
 
     #[test]
+    fn nested_setup_detects_broken_parent_git_file() {
+        // 仕様 3.4: 親の `.git` が壊れていても存在すれば検出する。
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        fs::write(tmp.path().join(".git"), "not a gitdir pointer\n").unwrap();
+        let args_file = tmp.path().join("args.json");
+        let (reifu, exe) = fake_setup_client(&args_file);
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        let request = setup_request(&parent, "child");
+
+        let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+        assert_eq!(preview.parent_repo.as_deref(), Some(parent.as_str()));
+
+        let _ = fs::remove_file(&args_file);
+        let err = apply_setup_on_disk(&request, &reifu, exe, &git, &git_exe).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NestedRepoUnconfirmed);
+        assert!(!args_file.exists());
+        assert!(!tmp.path().join("child").exists());
+    }
+
+    #[test]
     fn setup_without_parent_repo_accepts_either_confirmation_value() {
         let tmp = tempdir().unwrap();
         let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();

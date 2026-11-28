@@ -170,5 +170,4 @@ shikiban/
 * `2026-11-28`: `src-tauri` の `get_project_status` / `reifu_sync` / `reifu_link` は `async fn` として実装し、`AppRuntime` の Mutex から設定・クライアントをスナップショットした直後にロックを解放し、`tauri::async_runtime::spawn_blocking` 上で子プロセスを実行する。これにより UI 応答性を保ちつつ同一プロジェクトの並行リクエストで `busy` が機能する。
 * `2026-11-28`: `crates/fake-reifu` はワークスペース内のテスト専用バイナリクレートとし、`shikiban-infra` の結合テストでは `cargo build -p fake-reifu --message-format=json` の出力からバイナリパスを動的に取得して使用する（Tauri の配布バンドルには含めない）。
 * `2026-11-28`: `GitClient::has_head_commit`（`git rev-parse --verify HEAD`）は、非英語ロケール環境でも未コミット初期リポジトリと非 Git リポジトリ・権限エラー（`dubious ownership`）を誤判定しないよう `LC_ALL=C` を付与して実行し、Exit 128 のうち stderr に `needed a single revision` を含む場合のみ `Ok(false)` とする。
-
 * `2026-11-29`: Phase 6 では `.git` の存在を `FsProbe` で確認し、親リポジトリを検出する。Git コマンド、Git の環境変数や `.gitignore` に依存せず、親の `.git` の内容が壊れていても警告する。プレビュー後に親が初期化された場合は適用を拒否し、UI がプレビューを取り直す。
