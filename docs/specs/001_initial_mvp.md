@@ -14,7 +14,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] `shikiban-core` がファイル IO・プロセス起動・`tauri` に依存していない（`cargo tree` で確かめられる）
 - [x] `.reifu.jsonc` の `workflow.verify_steps` に fmt / clippy / test / typecheck / UI テストが入り、`reifu hook verify` が通る
 - [x] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test` が通る
-- [ ] `npm run tauri build` で NSIS インストーラーを生成できる。アプリ本体のビルドは通った。NSIS 3.13 を取得する接続が Windows のソケット権限エラー（10013）で拒否された。
+- [x] `npm run tauri build` で NSIS インストーラーを生成できる（Phase 5 のレビューで `shikiban_0.1.0_x64-setup.exe` の生成を確認）
 - [x] `Cargo.lock` と `package-lock.json` がコミットされ、依存は正確なバージョンで指定されている
 
 ### 2.2 設定・状態
@@ -106,6 +106,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 
 ### 引き継ぎ
 
+- ランの強制終了（中止の 10 秒後・終了時）は reifu のプロセスだけを終了する。reifu が起動したエージェントのプロセスが残る場合があるため、実機の中止で残るかを確かめ、残るならジョブオブジェクトでまとめる機能追加を検討する。
 - 通常の Windows セッションで上記 7 項目を確認する。Phase 4 の検証環境では Windows Terminal の実行エイリアスへのアクセスが拒否された。Phase 5 の自動テストでは本物の reifu のランや AI エージェントを起動していない。
 - 2 つの試験プロジェクトで実行中の印、切り替え後の進捗、中止と再開、終了確認の両方の選択肢を確認する。設定画面で隠す名前やワークスペースの変更が保存直後に反映され、TOML を既定アプリで開いて再読み込みできることも確認する。
 - NSIS を取得できる環境で `npm run tauri build` を実行し、`target/release/bundle/nsis/` にセットアップ EXE が生成されることを確認する。

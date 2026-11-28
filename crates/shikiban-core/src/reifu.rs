@@ -826,6 +826,7 @@ impl RunProgress {
             self.last_heartbeat = Some(event.timestamp.clone());
         }
         if let Some(text) = event.text.as_ref().filter(|_| event.event_type == Log) {
+            let text = text.strip_suffix('\n').unwrap_or(text);
             for line in text.split('\n') {
                 if self.logs.len() == 500 {
                     self.logs.pop_front();

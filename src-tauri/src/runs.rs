@@ -30,6 +30,19 @@ struct RunUpdate<'a> {
     progress: &'a RunProgress,
 }
 
+/// Registry keys to look up when canceling, or `None` if `project` is not the selected project.
+/// The registry is keyed by the canonical path while the UI may show a junction path.
+fn cancel_keys(project: &str, selected: &str, canonical: Option<String>) -> Option<Vec<String>> {
+    let key = normalize_path_key(project);
+    let selected = normalize_path_key(selected);
+    if key != selected && canonical.as_ref() != Some(&key) {
+        return None;
+    }
+    let mut keys = vec![key];
+    keys.extend(canonical);
+    Some(keys)
+}
+
 fn needs_confirmation(active_runs: usize, closing: bool) -> bool {
     active_runs > 0 || closing
 }
@@ -60,6 +73,8 @@ pub async fn reifu_run_start(
         let runtime = app.state::<ManagedRuntime>();
         let mut runtime = runtime.0.lock().map_err(|_| lock_error())?;
         let root = selected_project_target(&runtime, &project)?;
+        // Events carry the path the UI uses so that a junction-registered project still matches.
+        let shown = project;
         if !std::path::Path::new(&root).join(".reifu.jsonc").is_file() {
             return Err(UiError::new(
                 ErrorCode::PathInvalid,
@@ -105,7 +120,7 @@ pub async fn reifu_run_start(
             let _ = app.emit(
                 "reifu-run-event",
                 RunUpdate {
-                    project: &root,
+                    project: &shown,
                     running,
                     progress,
                 },
@@ -124,7 +139,7 @@ pub async fn reifu_run_start(
                     let _ = app.emit(
                         "reifu-run-event",
                         RunUpdate {
-                            project: &root,
+                            project: &shown,
                             running: true,
                             progress: &progress,
                         },
@@ -153,7 +168,7 @@ pub async fn reifu_run_start(
             let _ = app.emit(
                 "reifu-run-event",
                 RunUpdate {
-                    project: &root,
+                    project: &shown,
                     running: false,
                     progress: &progress,
                 },
@@ -173,19 +188,21 @@ pub fn reifu_run_cancel(
 ) -> CommandResult<()> {
     let runtime = runtime.0.lock().map_err(|_| lock_error())?;
     let selected = require_selected_project(&runtime)?;
-    let key = normalize_path_key(&project);
-    // A deleted project can still have a live child process.
-    if normalize_path_key(&selected) != key {
-        let canonical = resolve_project_dir(&selected, &OsFsProbe)?;
-        if normalize_path_key(&canonical) != key {
-            return Err(UiError::new(
-                ErrorCode::PathOutsideRoot,
-                "選択中のプロジェクトを指定してください",
-            ));
-        }
-    }
+    drop(runtime);
+    // A deleted project can still have a live child process, so canonicalization is optional.
+    let canonical = resolve_project_dir(&selected, &OsFsProbe)
+        .ok()
+        .map(|path| normalize_path_key(&path));
+    let keys = cancel_keys(&project, &selected, canonical);
+    let Some(keys) = keys else {
+        return Err(UiError::new(
+            ErrorCode::PathOutsideRoot,
+            "選択中のプロジェクトを指定してください",
+        ));
+    };
     let (lock, _) = &*runs.0;
-    if let Some(cancel) = lock.lock().map_err(|_| lock_error())?.active.get(&key) {
+    let registry = lock.lock().map_err(|_| lock_error())?;
+    if let Some(cancel) = keys.iter().find_map(|key| registry.active.get(key)) {
         cancel.cancel();
     }
     Ok(())
@@ -223,7 +240,25 @@ pub async fn reifu_cancel_and_exit(app: AppHandle) -> CommandResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_confirmation;
+    use super::{cancel_keys, needs_confirmation};
+
+    #[test]
+    fn cancel_targets_the_selected_project_through_a_junction_path() {
+        let canonical = Some(r"d:\real\app".to_owned());
+        assert_eq!(
+            cancel_keys(r"C:\Work\App\", r"c:\work\app", canonical.clone()),
+            Some(vec![r"c:\work\app".to_owned(), r"d:\real\app".to_owned()])
+        );
+        assert_eq!(
+            cancel_keys(r"D:\Real\App", r"C:\work\app", canonical.clone()),
+            Some(vec![r"d:\real\app".to_owned(), r"d:\real\app".to_owned()])
+        );
+        assert_eq!(cancel_keys(r"C:\other", r"C:\work\app", canonical), None);
+        assert_eq!(
+            cancel_keys(r"C:\work\app", r"C:\work\app", None),
+            Some(vec![r"c:\work\app".to_owned()])
+        );
+    }
 
     #[test]
     fn active_runs_or_shutdown_prevent_immediate_close() {

@@ -56,6 +56,14 @@ fn apply_settings(
             format!("設定を修正して再読み込みしてください。{error}"),
         ));
     }
+    // Saving merges the form onto the loaded configuration, so edits made in the file
+    // after the last reload would be silently lost.
+    if runtime.config_store.clone().load(&OsFsProbe)? != runtime.config {
+        return Err(UiError::new(
+            ErrorCode::ConfigInvalid,
+            "設定ファイルが外部で変更されています。再読み込みしてから保存してください",
+        ));
+    }
     let config = settings.into_config(&runtime.config)?;
     runtime.config_store.save(&config, &OsFsProbe)?;
     runtime.config = config;
@@ -216,5 +224,39 @@ mod tests {
         ))
         .is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "broken = [");
+    }
+
+    #[test]
+    fn refuses_to_overwrite_edits_made_in_the_file_since_the_last_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(tmp.path());
+        apply_settings(&mut runtime, input(), |_| {}).unwrap();
+        let path = runtime.config_store.config_path();
+        let edited = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("launcher = \"console\"", "launcher = \"windows_terminal\"");
+        assert!(edited.contains("windows_terminal"));
+        std::fs::write(&path, &edited).unwrap();
+
+        let mut changed = input();
+        changed.tree.hidden = vec!["target".into()];
+        let error = apply_settings(&mut runtime, changed, |_| {
+            panic!("stale settings published")
+        })
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfigInvalid);
+        assert!(error.message.contains("再読み込み"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+
+        let reloaded = reload(&mut runtime);
+        assert_eq!(
+            reloaded.config.general.launcher,
+            LauncherKind::WindowsTerminal
+        );
+        let mut changed = input();
+        changed.general.launcher = LauncherKind::WindowsTerminal;
+        changed.tree.hidden = vec!["target".into()];
+        let saved = apply_settings(&mut runtime, changed, |_| {}).unwrap();
+        assert_eq!(saved.config.tree.hidden, ["target"]);
     }
 }

@@ -554,4 +554,9 @@ fn keeps_only_last_500_log_lines_and_ignores_future_events() {
     assert_eq!(progress.logs.front().map(String::as_str), Some("1a"));
     assert_eq!(progress.logs.back().map(String::as_str), Some("250b"));
     assert_eq!(progress.phase, None);
+
+    progress.apply(&progress_event("log", json!({"text":"tail\r\n"})));
+    assert_eq!(progress.logs.len(), 500);
+    assert_eq!(progress.logs.back().map(String::as_str), Some("tail"));
+    assert_eq!(progress.logs.front().map(String::as_str), Some("1b"));
 }
