@@ -1,0 +1,18 @@
+{
+  "context": {
+    "fileName": "AGENTS.md"
+  },
+  "tools": {
+    "allowed": [
+      "run_shell_command(reifu version)",
+      "run_shell_command(reifu status*)",
+      "run_shell_command(reifu link --check)",
+      "run_shell_command(reifu hook verify)"
+    ],
+    "exclude": [
+      "run_shell_command(git push *)",
+      "run_shell_command(git reset --hard*)",
+      "run_shell_command(rm -rf *)"
+    ]
+  }
+}

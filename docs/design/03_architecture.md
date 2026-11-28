@@ -1,0 +1,150 @@
+# 03_architecture — shikiban
+
+> 記入ガイド: 常に最新のシステム構成・依存ルール・セキュリティ境界・設計判断（ADR メモ）を保つ正本。
+
+## 1. 技術スタック・前提
+
+* **プリセット**: `minimal`（reifu 側の管理。スタックは以下のとおり）
+* **言語 / ランタイム**: Rust（stable、edition 2021）＋ Tauri 2。UI は TypeScript ＋ Vite（UI フレームワークなし）。Node.js 20 以降。
+* **OS**: Windows 10 22H2 以降 / Windows 11（x64）。WebView2 ランタイム。実行時に使う外部コマンド: `reifu.exe`、`git.exe`、`wt.exe`（なければコンソール）、各エージェントとエディター。
+* **主なクレート**: `tauri`、`tauri-plugin-single-instance`、`tauri-plugin-dialog`、`serde` / `serde_json` / `toml`、`dunce`、`thiserror`、`windows-sys`（`CREATE_NO_WINDOW` などのフラグ用、必要な場合のみ）。テスト用に `tempfile`、`junction`。
+* **リンター / フォーマッター**: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run typecheck`（`tsc --noEmit`）。
+* **データストア / 外部連携**: ローカルファイルのみ（`%APPDATA%\shikiban\config.toml` / `state.json`）。プロジェクトへの書き込みは reifu と Git を通してだけ行う。
+* **テストフレームワーク**: `cargo test`（Rust）、`vitest`（UI の純粋なロジック）。
+* **依存のバージョン**: 追加するクレート・npm パッケージは、その時点の最新の安定版を正確なバージョンで指定し、`Cargo.lock` と `package-lock.json` をコミットする。初回の取得にはネットワークが必要（`.reifu.jsonc` の `sandbox.network_access` は `true`）。
+
+## 2. コンポーネント分割と依存方向
+
+```text
+ui/ (TypeScript)          ── Tauri IPC（invoke / event）のみ ──┐
+                                                               ▼
+src-tauri/ (app)          Tauri の起動・ウィンドウ・IPC コマンド・イベント送信・アプリの状態
+   │        │
+   │        ▼
+   │   crates/shikiban-infra   ファイル IO・子プロセス（reifu / git / 起動）・Windows 固有の処理
+   │        │
+   ▼        ▼
+crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動なし・Tauri なし）
+```
+
+* 依存は上から下への一方向のみ。`shikiban-core` はファイル IO・プロセス起動・`tauri` に依存しない。`shikiban-infra` は `tauri` に依存しない。
+* IO を伴う処理のうちテストで差し替えたいものは `shikiban-core` の trait にする。
+  * `FsProbe`: パスの正規化・実在確認・ディレクトリ判定。
+  * `Launcher`: 起動計画（`LaunchPlan`）の実行。
+* UI は `ui/src/api.ts` だけが `invoke` / `listen` を呼ぶ。他の UI モジュールは `api.ts` の型付き関数を使う。
+
+### 2.1 各コンポーネントの責務
+
+| コンポーネント | 主なモジュール | 責務 |
+| :---- | :---- | :---- |
+| `shikiban-core` | `config` | TOML 設定の型・既定値・内蔵定義とのマージ・バリデーション（02 §2.1・§3） |
+|  | `state` | `state.json` の型、`projects` の追加・更新・上限、一覧の並び |
+|  | `path_policy` | UNC の拒否、プロジェクト内判定（正規化済みのパス同士で比較）、新しいプロジェクト名の検査 |
+|  | `launch` | エージェント・エディターの定義と作業ディレクトリ・最初の指示から `LaunchPlan`（program / args / cwd / 方式）を作る。`{prompt}` の置き換え、`.cmd` の包み方、`wt` の `;` エスケープ、危険文字の拒否 |
+|  | `reifu` | reifu の引数の組み立てと、JSON / NDJSON の型と解析、終了コードの意味づけ、ランの表示状態のリデューサー |
+|  | `git` | Git の引数の組み立てと、`status --porcelain -z` の解析 |
+|  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
+| `shikiban-infra` | `store` | 設定・状態ファイルの読み書き（アトミックな置き換え）。保存先のディレクトリは引数で受ける |
+|  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトの列挙 |
+|  | `exec` | 実行ファイルの解決（`PATH` / `PATHEXT`）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
+|  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
+|  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
+| `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認 |
+|  | `commands` | UI 向け IPC コマンド（§2.2） |
+|  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）と、イベント `reifu-run-event` の送信 |
+| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面 |
+
+### 2.2 IPC コマンド
+
+`get_config` / `save_config` / `reload_config`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(options)` / `reifu_run_cancel(project)`。
+
+* パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
+
+## 3. ディレクトリ構成
+
+```text
+shikiban/
+├── AGENTS.md / CLAUDE.md / GEMINI.md
+├── .reifu.jsonc
+├── README.md
+├── Cargo.toml                 # workspace（crates/*, src-tauri）
+├── Cargo.lock
+├── package.json               # Vite・TypeScript・vitest・@tauri-apps/cli
+├── package-lock.json
+├── vite.config.ts             # root = ui/、出力 = dist/
+├── tsconfig.json
+├── crates/
+│   ├── shikiban-core/
+│   │   ├── src/{lib,config,state,path_policy,launch,reifu,git,stage,error}.rs
+│   │   └── tests/
+│   ├── shikiban-infra/
+│   │   ├── src/{lib,store,fs,exec,launch,reifu_client,git_client}.rs
+│   │   └── tests/{fixtures/, *.rs}
+│   └── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
+├── src-tauri/
+│   ├── Cargo.toml
+│   ├── tauri.conf.json
+│   ├── capabilities/default.json
+│   ├── icons/
+│   └── src/{main,app,commands,runs,error}.rs
+├── ui/
+│   ├── index.html
+│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,commit_dialog,run_view,settings,toast}.ts
+│       └── *.test.ts
+├── docs/
+│   ├── design/
+│   └── specs/
+└── prompts/
+    ├── README.md / phase0.md / add_feature.md / review.md
+    └── phases/
+```
+
+## 4. セキュリティ境界・環境差異
+
+* **ファイル操作境界**:
+  * shikiban 自身が書き込むのは設定ディレクトリ（`%APPDATA%\shikiban\`）だけ。プロジェクトへの変更は reifu（`new` / `init` / `sync` / `link` / `run`）と Git（`init` / `add` / `commit`）に任せ、どれもユーザーの確認後にだけ実行する。
+  * ツリーの列挙とエージェントの作業ディレクトリは、正規化後にプロジェクトの内側であることを確かめる。シンボリックリンク・ジャンクションでプロジェクトの外に出るものは開かない。
+  * テストは実際の `%APPDATA%` に書かない。保存先は引数で渡し、テストでは `tempfile` のディレクトリを使う。
+* **子プロセス**:
+  * `std::process::Command` に配列で渡し、シェルを使わない（02 §3）。`.cmd` / `.bat` だけ `cmd.exe /d /c` で包み、危険文字を拒否する。Rust 標準ライブラリの BatBadBut 対策（1.77.2 以降）にも頼るが、それだけに任せない。
+  * reifu と Git は `CREATE_NO_WINDOW` で起動し、stdout と stderr を別スレッドで最後まで読み続ける（reifu の背圧の仕様に合わせる）。
+  * Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` に限る。`push` / `reset` / `checkout` / `clean` などを組み立てる関数を作らない。
+* **Tauri の権限**:
+  * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ。プロセス起動とファイル読み取りはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
+  * CSP は `default-src 'self'`。外部の URL は読み込まない。
+* **OS / WSL 差異**:
+  * パスは Windows 形式で扱い、`\\?\` は `dunce` で外す。UNC（`\\wsl$` を含む）は MVP では拒否する。
+  * 生成・編集するファイルは UTF-8（BOM なし）・LF。
+  * 子プロセスの出力は UTF-8 として読み、壊れたバイト列は置換文字にする（Git の出力は `-c core.quotepath=false` を使わず、`-z` で受ける）。
+
+## 5. テスト戦略
+
+1. **単体テスト（`shikiban-core`、OS 非依存）**: 設定のマージとバリデーション（全項目の正常系・異常系）、`projects` の更新規則、`path_policy`（UNC・`..`・プロジェクト内判定・予約名）、`LaunchPlan`（`wt` / `console`、`{prompt}` の置き換え、`.cmd` の包み方、`;` のエスケープ、危険文字）、reifu の引数・JSON / NDJSON の解析・終了コード・ランのリデューサー、Git の引数と `porcelain -z` の解析、段階の判定（02 §4.2 の全行）。
+2. **結合テスト（`shikiban-infra`、Windows）**:
+   * `store`: 一時ディレクトリでの読み書き、壊れたファイル、アトミック保存。
+   * `fs`: 隠す名前・2,000 件上限・プロジェクト外へのジャンクション（`junction` クレートで作る）・ワークスペースフォルダーの列挙。
+   * `reifu_client`: `fake-reifu` を使い、`preset list` / `new` / `init`（dry-run を含む）/ `status` / `sync`（警告あり）/ `link --check`（Exit 3）/ `run --stream-json`（イベント列・stdin を閉じての中止・壊れた出力・非ゼロ終了・タイムアウト）を確かめる。
+   * `git_client`: 一時ディレクトリで本物の `git` を使い、`init` → ファイル作成 → `status` → `add -A` → `commit` を確かめる（テスト内で `user.name` / `user.email` を環境変数で渡し、グローバル設定を変えない）。`git` がない環境ではテストを失敗させ、理由を出す。
+   * `launch`: 起動計画の検証に加え、`console` 方式でテスト用のヘルパーを起動し、作業ディレクトリと引数が正しく渡ることを確かめる。
+3. **セキュリティテスト**: `..`・UNC・ジャンクションでの脱出、`.cmd` 経由の危険文字、`wt` の `;`、制御文字入りの設定、壊れた設定ファイルを上書きしないこと、UI から任意の最初の指示を渡せないこと、Git の危険なサブコマンドを組み立てられないこと。
+4. **UI テスト（vitest）**: 段階から「次にやること」の表示を作る処理、ランのイベントから表示状態を作る処理、ツリーの展開状態、新規作成の入力検査、設定フォームの検証など、DOM に依存しない純粋な関数。
+5. **手動の E2E**: 実際に「New → Phase 0 開始 → 設計をコミット → run 開始」を小さな試験用プロジェクトで通し、`docs/specs/001_initial_mvp.md` の §3 で確かめる。
+6. **完了検証コマンド**: `.reifu.jsonc` の `workflow.verify_steps` に以下を設定し、`reifu hook verify` で自動検証する。
+   * `cargo fmt --all --check`
+   * `cargo clippy --workspace --all-targets -- -D warnings`
+   * `cargo test --workspace`
+   * `npm run typecheck`
+   * `npm test`
+   * ビルドの確認はフェーズ完了時に `npm run tauri build -- --no-bundle` で行う（時間がかかるので verify_steps には入れない）。
+
+## 6. 設計判断・ハマりどころメモ（ADR）
+
+* `2026-11-28`: GUI は Tauri 2。フォルダー選択・多重起動の防止がプラグインでそろい、将来 xterm.js で内蔵ターミナルを足しやすい。egui / Slint は不採用。
+* `2026-11-28`: MVP は Windows のみ。OS に依存するのは子プロセスの起動方法（`wt` / `CREATE_NEW_CONSOLE` / `.cmd`）とパスの扱いだけなので、他 OS は `shikiban-infra::launch` と `path_policy` を足せば対応できる。
+* `2026-11-28`: 最初は IDE ウィンドウへの吸着・追従と、IDE が開いているフォルダーの自動検出を MVP に入れていたが、外した。エージェントは外部ターミナルで動かすので、連動で得られるのは「パスを選ばなくて済む」「IDE の横に出る」だけで、そのために Win32 のウィンドウ追従・タイトル解析・IDE の状態ファイルの読み取りという壊れやすい部分を抱えることになる。ユーザーの本当の手間は「reifu new のあとターミナルを開いて Phase 0 をコピペすること」で、それはプロジェクト中心のアプリで解消できる。向きを逆にして、アプリからエディターを開く（「エディターで開く」）。
+* `2026-11-28`: 対話（Phase 0 / 機能追加）は外部ターミナル（Windows Terminal の新規タブ）で行う。エージェントに最初の指示を引数で渡して対話モードで起動する（例: `claude "<指示>"`、`codex "<指示>"`、`gemini -i "<指示>"`）。指示はプロンプトファイルの全文ではなく「ファイルを読んで従って」という短い固定の文字列にして、コマンドラインの長さ・エスケープ・文字コードの問題を避ける。
+* `2026-11-28`: 対話が終わったことは自動で検出しない（外部ターミナルのプロセスを追わない）。段階は `status` の取り直しで判定し、ウィンドウが前面に戻ったときにも取り直す。
+* `2026-11-28`: Antigravity の対話モードの起動コマンドと最初の指示の渡し方は `agy "<指示>"` を既定にした（reifu は非対話の `agy --print` を使う）。実機で違えば内蔵定義を直す。
+* `2026-11-28`: UI はフレームワークなしの TypeScript。右クリックメニューも HTML で作る（ネイティブメニューより見た目と挙動を制御しやすい）。画面が増えて辛くなったら、その時点でフレームワークを入れるか判断する。
+* `2026-11-28`: 設定は TOML（手で編集しやすく、コメントを書ける）。reifu の `.reifu.jsonc` とは別物。
+* `2026-11-28`: ランの寿命は shikiban に紐づく（`--cancel-on-stdin-eof` を使うので、shikiban が終わるとランも中止される）。ランを shikiban から切り離したくなったら、外部ターミナルで `reifu run` を起動する方式を足す。

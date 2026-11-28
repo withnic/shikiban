@@ -1,0 +1,228 @@
+# 02_data_modeling — shikiban
+
+> 記入ガイド: 常に最新のデータ設計・ドメイン用語・永続化仕様を保つ正本。開発中に判明したドメインルールや制約もここへ追記して育てる。
+
+## 1. ドメイン用語・ビジネスルール
+
+| 用語 | 意味・制約 |
+| :---- | :---- |
+| プロジェクト | shikiban が扱う 1 つのフォルダー。正規化済みのローカル絶対パス（`\\?\` を付けない形）で識別する。エージェントの作業ディレクトリとツリーはこの内側に限る |
+| 登録済みプロジェクト | `state.json` の `projects` にあるもの。「New」「reifu を導入」「フォルダーを追加」で登録され、「一覧から外す」で登録だけ消える |
+| ワークスペースフォルダー | 設定の `workspace_dirs`。直下（1 階層だけ）で `.reifu.jsonc` を持つフォルダーを一覧に自動で出す |
+| エージェント定義（`AgentDef`） | 対話を始められる AI エージェント 1 種類。`id`・表示名・コマンド配列・最初の指示の渡し方（`prompt_args`）。内蔵は `claude` / `codex` / `gemini` / `antigravity` |
+| 最初の指示（`prompt`） | 対話の開始時にエージェントへ渡す固定の文字列。設定の `[prompts]` にある `phase0` / `add_feature` のどちらか。プロンプトファイルの中身ではなく「このファイルを読んで従って」という短い指示 |
+| エディター定義（`EditorDef`） | 「エディターで開く」の対象 1 種類。`id`・表示名・コマンド配列（最後にプロジェクトのパスを足して起動）。内蔵は `zed` / `vscode` / `goland` |
+| 起動先（`Launcher`） | エージェントを動かす場所。`windows_terminal`（新規タブ）と、その代わりの `console`（新しいコンソールウィンドウ） |
+| 段階（`Stage`） | プロジェクトの進み具合。§4.2 の規則で `status` と Git の状態から決める |
+| reifu 操作 | shikiban が子プロセスとして呼ぶ reifu のサブコマンド。`preset list` / `new` / `init` / `status` / `sync` / `link` / `run` |
+| ラン | `reifu run --stream-json` の 1 回分。1 つのプロジェクトにつき同時に 1 つまで |
+
+ビジネスルール:
+
+* 選んでいるプロジェクトを切り替えても、実行中のランは止めない。ランの表示はラン自身のプロジェクトに紐づけて残し、一覧にも「実行中」の印を出す。
+* `.reifu.jsonc` のないプロジェクトでは、「reifu を導入」「エディターで開く」「エージェントを起動」「ツリー」だけを有効にする。
+* reifu の実行ファイルが見つからなければ、reifu を使う操作をすべて無効にして案内を出す。Git が見つからなければ、Git を使う操作（`git init`・設計のコミット）を無効にする。
+
+## 2. エンティティ・永続化設計（ファイル / データベース）
+
+### 2.1 設定ファイル `%APPDATA%\shikiban\config.toml`
+
+ユーザーが手で編集できる TOML。ファイルがなければ内蔵の既定値で動き、設定画面で保存したときに初めて作る。保存は一時ファイルに書いてからの置き換え（アトミック）で行う。読み込みに失敗した場合は既定値で起動してエラーを表示する（壊れたファイルは上書きしない。設定画面の保存はエラーを解消するまで無効）。
+
+```toml
+version = 1
+
+[general]
+reifu_path = ""                  # 空なら PATH から reifu.exe を探す
+git_path = ""                    # 空なら PATH から git.exe を探す
+launcher = "windows_terminal"    # windows_terminal | console
+workspace_dirs = []              # 例: ['C:\Users\me\projects']。直下だけを見る
+
+[tree]
+hidden = [".git", "node_modules", "target", ".reifu"]   # 名前の完全一致で隠す
+
+[prompts]
+phase0 = "Read prompts/phase0.md and follow the instructions in it."
+add_feature = "Read prompts/add_feature.md and follow the instructions in it."
+
+[[agents]]
+id = "claude"
+name = "Claude"
+command = ["claude"]
+prompt_args = ["{prompt}"]       # 空配列なら最初の指示を渡せない（Phase 0 などのボタンは無効）
+enabled = true
+
+[[agents]]
+id = "codex"
+name = "Codex"
+command = ["codex"]
+prompt_args = ["{prompt}"]
+enabled = true
+
+[[agents]]
+id = "gemini"
+name = "Gemini"
+command = ["gemini"]
+prompt_args = ["-i", "{prompt}"]
+enabled = true
+
+[[agents]]
+id = "antigravity"
+name = "Antigravity"
+command = ["agy"]
+prompt_args = ["{prompt}"]       # 実機で確かめる（03 の ADR）
+enabled = true
+
+[[editors]]
+id = "zed"
+name = "Zed"
+command = ["zed"]
+enabled = true
+
+[[editors]]
+id = "vscode"
+name = "VS Code"
+command = ["code"]
+enabled = true
+
+[[editors]]
+id = "goland"
+name = "GoLand"
+command = ["goland"]             # PATH にない場合は goland64.exe の絶対パスを書く
+enabled = true
+```
+
+* ユーザーの `[[agents]]` / `[[editors]]` は、同じ `id` の内蔵定義を丸ごと置き換える。内蔵にない `id` は追加になる。内蔵を消すには `enabled = false` にする。並び順は内蔵 → 追加の順。
+* 既定の最初の指示が ASCII だけなのは、`.cmd` 経由で起動するエージェント（npm でインストールした CLI など）でも文字化けや危険文字の問題が起きないようにするため。対話の言語は各プロジェクトの `AGENTS.md` とエージェント側の設定に従う。
+* エージェントの起動時の引数は `command` → `prompt_args`（`{prompt}` を最初の指示に置き換えたもの）の順。最初の指示なしで起動するときは `command` だけ。
+
+### 2.2 状態ファイル `%APPDATA%\shikiban\state.json`
+
+アプリが自動で書く。壊れていたら無視して空の状態で始め、次に保存するときに作り直す（警告を表示する）。
+
+```json
+{
+  "version": 1,
+  "projects": [
+    { "path": "C:\\Users\\me\\projects\\my-app", "added_at": "2026-11-28T07:00:00Z", "last_opened_at": "2026-11-28T08:00:00Z" }
+  ],
+  "selected": "C:\\Users\\me\\projects\\my-app",
+  "new_defaults": { "parent": "C:\\Users\\me\\projects", "preset": "rust-cli", "agent": "claude" },
+  "run_defaults": { "implementer": "claude", "reviewer": "codex", "no_review": false, "notify": true }
+}
+```
+
+* `projects` は `path` を一意キーとし、最大 500 件まで。読み込み時に実在しないパスは一覧で「見つからない」と表示する（自動では消さない）。
+* 一覧の並びは `last_opened_at` の新しい順。ワークスペースフォルダーから見つけた未登録のものはその後ろに名前順で出し、選ぶと登録する。
+
+### 2.3 reifu の出力（読み取る型）
+
+reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオン API のレスポンス」「`RunEvent` の NDJSON スキーマ」）と `HOWTO.md`（「コンパニオンから CLI を呼び出す」）を正本とする。shikiban は以下だけを型として持ち、未知のフィールドは無視し、未知の `type` のイベントは「その他」として表示する。
+
+* `preset list --json`: `{ name, source }` の配列
+* `new <dir> [--dry-run] --json` / `init <dir> [--dry-run] --json`: `SetupReport`（`command`, `root`, `preset`, `dry_run`, `files[]`, `links[]`, `changed_paths[]`, `warnings[]`）
+* `status <dir> --json`: `root`, `state_missing`, `has_issues`, `links[]`, `targets{}`, `runner{ blocked, git_repo, git_dirty, phases[], agents[{ name, available, is_custom, executable? }], latest_run?{ run_id, started_at, updated_at, status, completed, total } }`
+* `sync <dir> [--dry-run] --json`: `SyncReport`（`dry_run`, `changed_paths[]`, `warnings[]`, `targets{}`）
+* `link <dir> [--check | --force] --json`: `LinkCommandReport`（`has_issues`, `links[]`）。`--check` の Exit 3 は「問題あり」として正常に読む
+* `run <dir> ... --stream-json`: `schema_version: 1` の `RunEvent`。`schema_version` が 1 以外なら読むのをやめ、ランを「非対応の形式」として中止する
+
+### 2.4 Git の出力（読み取る型）
+
+* `git status --porcelain=v1 -z --untracked-files=all`: コミット対象の一覧（状態の 2 文字とパス）。設計のコミットの確認画面で使う。
+* `git rev-parse --verify HEAD`: コミットが 1 つでもあるか（段階の判定で使う）。
+
+## 3. バリデーション・セキュリティ制約
+
+* **許可される入力形式**:
+  * `id`（エージェント / エディター）: `^[a-z0-9][a-z0-9_-]{0,31}$`。同じ種類の中で重複は不可。
+  * `name`: 1〜40 文字、制御文字なし。
+  * `command[]`: 1 個以上。各要素は 1〜512 文字で制御文字（`\0`, `\r`, `\n` など）を含まない。先頭は実行ファイル名か絶対パス。
+  * `prompt_args[]`: 0 個以上。各要素は `command[]` と同じ制約で、`{prompt}` を 1 回まで含めてよい（それ以外の `{...}` は不可）。
+  * `[prompts]` の各値: 1〜1000 文字、制御文字なし。
+  * `reifu_path` / `git_path`: 空、または実在する `.exe` の絶対パス。`workspace_dirs[]`: 実在するローカルディレクトリの絶対パス（最大 20 個）。
+  * 新しいプロジェクトの名前: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、末尾が `.` でない、Windows の予約名（`CON` / `PRN` / `AUX` / `NUL` / `COM1`〜`COM9` / `LPT1`〜`LPT9`、拡張子付きを含む）でない。親フォルダーは実在し、`親\名前` はまだ存在しない。
+  * プリセット: `preset list` が返した名前のどれか。
+  * コミットメッセージ: 1〜2000 文字、`\0` を含まない（改行は可）。
+* **拒否する入力**:
+  * **パス**: 相対パス、UNC（`\\` で始まる、`\\?\UNC\` を含む）、実在しない、ディレクトリでない、正規化後にプロジェクトの外になるもの（`..`・シンボリックリンク・ジャンクションでの脱出）。ツリーもこの検査を通ったものだけ展開する（脱出するリンクは表示するが開けない）。
+  * **コマンドインジェクション**: シェルは使わない。`command[0]` を `PATH` と `PATHEXT` で解決し、`.exe` は直接起動する。`.cmd` / `.bat` に解決された場合だけ `cmd.exe /d /c` で包み、そのときは残りの引数（最初の指示・パスを含む）に `& | < > ^ % ! " ( )` と改行が含まれていれば拒否する（BatBadBut 対策）。
+  * **Windows Terminal の引数**: `wt.exe` はコマンドライン中の `;` を区切りとして解釈するので、`wt.exe` に渡す要素に含まれる `;` は `\;` にエスケープする。
+  * **自由入力**: 画面で入力された文字列のうちコマンドラインに入るのは、プロジェクト名（上の規則で検査済み）とコミットメッセージ（`git.exe` に配列で直接渡す。シェルも `cmd.exe` も通さない）だけ。
+  * **境界外値**: 上限を超える設定値は読み込みエラーにする（黙って丸めない）。
+* **デフォルト値・NULL / 空値の扱い**: 設定ファイルにないキーは既定値。`[[agents]]` / `[[editors]]` が空配列なら内蔵定義だけを使う。有効なエージェントが 0 個なら「設定でエージェントを有効にしてください」と出す。
+
+## 4. 状態遷移・処理フロー
+
+### 4.1 新規作成・導入
+
+| 状態 | 条件 | 期待される挙動 |
+| :---- | :---- | :---- |
+| `input` | 「New」または「reifu を導入」を押した | 親フォルダー・名前（New のみ）・プリセットを入力する。入力の検査に通るまで「確認」は無効 |
+| `preview` | 「確認」を押した | `reifu new|init <dir> --preset <p> --dry-run --json` の `files` / `changed_paths` / `warnings` を表示する |
+| `applying` | 「作成」を押した | `reifu new|init ... --json` → Git リポジトリでなければ `git init`。途中のボタンは無効 |
+| `done` | すべて成功した | プロジェクトを登録して選び、段階 `design_pending` を表示する |
+| `error` | どこかで失敗した | 失敗した手順とエラーを表示する。reifu が成功して `git init` が失敗した場合もプロジェクトは登録し、`git init` をやり直すボタンを出す |
+
+### 4.2 段階の判定（`Stage`）
+
+上から順に最初に当てはまるものにする。入力は `status --json`・Git の状態・アプリで実行中のランの有無。
+
+| 段階 | 条件 | 次にやること（表示とボタン） |
+| :---- | :---- | :---- |
+| `not_reifu` | `.reifu.jsonc` がない | 「reifu を導入」 |
+| `no_git` | `runner.git_repo = false` | 「Git を初期化」 |
+| `running` | このアプリでランを実行中 | 進み具合を表示、「中止」 |
+| `blocked` | `runner.blocked = true`、または `latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
+| `design_pending` | `runner.phases` が空 | 「Phase 0 開始」 |
+| `uncommitted` | `runner.git_dirty = true` | 「設計をコミット」（フェーズ以外の変更があっても同じボタン。一覧で確認できる） |
+| `ready` | `latest_run` がない、または `latest_run.completed < latest_run.total` | 「run 開始」（中断したランがあれば `--resume` を既定で選ぶ） |
+| `done` | `latest_run.status = completed` かつ `completed = total` | 「機能追加を始める」 |
+
+* `RunSummary.status` が取りうる値は reifu の実装を正とし、reifu クライアントを実装するフェーズで確かめて本表を直す。
+* 段階は、プロジェクトを選んだとき・更新ボタン・各操作の後・アプリのウィンドウが前面に戻ったときに取り直す。
+
+### 4.3 reifu 操作・Git 操作
+
+| 状態 | 条件 | 期待される挙動 |
+| :---- | :---- | :---- |
+| `idle` | 操作していない | ボタン有効 |
+| `busy(op)` | 単発の操作（reifu の `status` 以外 / Git）を実行中 | 同じプロジェクトへの他の操作ボタンを無効にする。タイムアウトは 60 秒（`new` / `init`）、30 秒（その他） |
+| `confirm(op)` | `sync --dry-run` / `link --check` / コミット対象の一覧の結果を表示中 | ユーザーの「適用」「修復」「コミット」を待つ。キャンセルで `idle` |
+| `running` | ランを実行中 | 進み具合を表示し、「中止」を出す。`status` は実行できる。`sync` / `link` / コミット / 新しいランは無効 |
+| `finished(status)` | ランの終端イベント（`run_completed` / `run_failed` / `run_plan`）を受けた、またはプロセスが終了した | 結果を表示し、`status` を取り直す |
+
+* `status` は他の操作と並行して実行してよい（読み取りのみ）。
+* ランの中止は reifu の stdin パイプを閉じて行う（`--cancel-on-stdin-eof`）。10 秒たっても終わらなければプロセスを強制終了する。
+* 実行中のランがある状態でウィンドウを閉じようとしたら確認ダイアログを出す。閉じると stdin が閉じ、ランは中止される。
+
+## 5. エラー方針・終了コード
+
+### 5.1 プロセスの終了コード
+
+| コード | 種別 | 発生条件 |
+| :---- | :---- | :---- |
+| `0` | 正常終了 | ウィンドウを閉じた。多重起動で既存のインスタンスを前面に出して終わった場合 |
+| `1` | 起動失敗 | WebView2 がないなど、続行できない初期化の失敗 |
+
+### 5.2 UI に返すエラー（Tauri コマンドの `Err`）
+
+`{ "code": "<コード>", "message": "<日本語の説明>" }` の形で返し、トースト表示やダイアログに使う。
+
+| コード | 発生条件 |
+| :---- | :---- |
+| `config_invalid` | 設定ファイルの構文・バリデーションエラー（行番号やキー名を含める） |
+| `path_invalid` | 相対パス・UNC・不存在・ディレクトリでない |
+| `path_outside_root` | 正規化後にプロジェクトの外 |
+| `name_invalid` | 新しいプロジェクトの名前が規則に合わない |
+| `project_exists` | 作成先がすでに存在する |
+| `prompt_unsupported` | 最初の指示の渡し方（`prompt_args`）がないエージェントで対話を始めようとした |
+| `command_not_found` | エージェント・エディター・`wt.exe` の実行ファイルが見つからない（名前を出す） |
+| `unsafe_argument` | `.cmd` / `.bat` 経由で危険な文字を含む引数 |
+| `launch_failed` | プロセスの起動に失敗した |
+| `reifu_not_found` / `git_not_found` | reifu / Git の実行ファイルが見つからない |
+| `reifu_failed` / `git_failed` | 想定外の終了コードで終わった（stderr の末尾 20 行を含める） |
+| `reifu_bad_output` | JSON として読めない・`schema_version` が非対応 |
+| `busy` | 同じプロジェクトで別の操作またはランが実行中 |
+| `timeout` | 単発の操作が上限時間を超えた |
+
+reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）は「エラー」ではなく結果として表示する。`link --check` の `3` も同様に扱う。
