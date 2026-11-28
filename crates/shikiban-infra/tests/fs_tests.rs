@@ -201,3 +201,33 @@ fn list_dir_caps_at_2000_entries_and_reports_truncated_count() {
     assert_eq!(listing.entries[1].name, "file_0000.txt");
     assert_eq!(listing.entries[1_999].name, "file_1998.txt");
 }
+
+#[test]
+fn list_dir_rejects_file_path_and_marks_broken_junction_outside_root() {
+    let project = tempdir().expect("project");
+    let target = tempdir().expect("target");
+    let file_path = project.path().join("note.txt");
+    fs::write(&file_path, "hello").unwrap();
+
+    // 壊れたジャンクション（リンク先を削除）
+    let broken_link = project.path().join("broken_link");
+    junction::create(target.path(), &broken_link).expect("create junction");
+    drop(target);
+
+    let proj_str = project.path().to_str().unwrap();
+
+    // ファイルに対する list_dir は PathInvalid で拒否される
+    let file_err = list_dir(proj_str, file_path.to_str().unwrap(), &[])
+        .expect_err("list_dir on file must fail");
+    assert_eq!(file_err.code, ErrorCode::PathInvalid);
+
+    // 壊れたジャンクションは is_link = true かつ outside_root = true（開けない扱い）
+    let listing = list_dir(proj_str, proj_str, &[]).expect("list_dir with broken junction");
+    let broken_entry = listing
+        .entries
+        .iter()
+        .find(|e| e.name == "broken_link")
+        .expect("broken_link entry present");
+    assert!(broken_entry.is_link);
+    assert!(broken_entry.outside_root);
+}

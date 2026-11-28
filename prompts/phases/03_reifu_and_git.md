@@ -13,6 +13,14 @@
 
 * Phase 2 の出力と `docs/design/` の更新内容を確認してから始める。
 * `infra::exec`（実行ファイルの解決と単発の実行の土台）は Phase 2 で実装済み。
+* **Phase 2 で用意済みの主な型・API と差し込み口**:
+  * `shikiban-core::launch`: `PromptKind`（`Phase0` / `AddFeature`）、`LaunchMode`、`LaunchPlan`、`LaunchError`、`Launcher` trait、`plan_agent`、`plan_editor`、`contains_cmd_unsafe_chars`、`is_batch_script`、`escape_wt_arg`。
+  * `shikiban-infra::exec`: `ExecRequest`、`ExecOutput`、`ExecError`、`STDERR_TAIL_LINES`（20）、`resolve_executable`、`resolve_executable_with_env`、`run_command`（`CREATE_NO_WINDOW`・タイムアウト・stdout/stderr 並行読み取り・孫プロセスによるパイプ残存対策の猶予付き回収）、`stderr_tail`。
+  * `shikiban-infra::launch`: `OsLauncher`（`wt.exe` 経由の `.cmd` は `call` 挿入、`Console` / `DetachedGui` の `.cmd` は `%SystemRoot%\System32\cmd.exe` + 二重引用 + `; , =` クォート）。
+  * `shikiban-infra::fs`: `DirEntry`、`DirListing`、`MAX_TREE_ENTRIES`（2,000）、`list_dir`。
+  * `src-tauri::commands`: `launch_agent`、`open_in_editor`、`list_dir`（すべて `path_policy` 検証済み）。
+  * `ui`: `project_view.ts` 内に `#project-stage-slot`（段階・次にやることの差し込み口）と `#project-reifu-slot`（reifu パネルの差し込み口）を用意済み。`api.ts` の `launchAgent(agentId, dir?, prompt?)` は `PromptKind` 渡しに対応済み。
+  * 実機の手動確認（実際の Claude / Codex / Gemini / Antigravity の Windows Terminal 起動・`prompt` 付き対話モード起動）は自動化テストから除外しているため、最終 E2E（`docs/specs/001_initial_mvp.md` §3）で確認すること。
 
 ## 3. 今回の実装タスク
 

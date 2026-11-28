@@ -2,6 +2,7 @@ use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,10 @@ use shikiban_core::path_policy::{has_control_chars, is_local_absolute_path, is_u
 
 /// 単発コマンド実行エラー時の stderr 末尾行数（02 §5.2）。
 pub const STDERR_TAIL_LINES: usize = 20;
+
+/// タイムアウト強制終了後にパイプ読み取りスレッドの終了を待つ猶予時間。
+/// 孫プロセスがパイプハンドルを継承していても無期限にハングしないようにする。
+const TIMEOUT_PIPE_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -102,13 +107,17 @@ pub fn resolve_executable_with_env(
         return Err(command_not_found(program));
     };
 
-    let has_ext = Path::new(program).extension().is_some();
+    let has_exec_ext = has_executable_extension(Path::new(program), &exts);
 
     for dir in env::split_paths(path_str) {
-        if dir.as_os_str().is_empty() {
+        let Some(dir_str) = dir.to_str() else {
+            continue;
+        };
+        // UNC や相対パス（`.` 等）にはファイルシステムアクセス自体を行わない。
+        if !is_local_absolute_path(dir_str) || is_unc_path(dir_str) {
             continue;
         }
-        if has_ext {
+        if has_exec_ext {
             let candidate = dir.join(program);
             if let Some(canon) = canonical_local_file(&candidate) {
                 return Ok(canon);
@@ -125,8 +134,20 @@ pub fn resolve_executable_with_env(
     Err(command_not_found(program))
 }
 
+fn has_executable_extension(path: &Path, exts: &[String]) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let dotted = format!(".{ext}");
+    exts.iter().any(|e| e.eq_ignore_ascii_case(&dotted))
+        || matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "exe" | "cmd" | "bat" | "com"
+        )
+}
+
 fn resolve_in_direct_path(path: &Path, exts: &[String]) -> Option<String> {
-    if path.extension().is_some() {
+    if has_executable_extension(path, exts) {
         if let Some(canon) = canonical_local_file(path) {
             return Some(canon);
         }
@@ -225,8 +246,15 @@ pub fn run_command(req: &ExecRequest) -> Result<ExecOutput, ExecError> {
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = thread::spawn(move || read_all_lossy(stdout_pipe));
-    let stderr_handle = thread::spawn(move || read_all_lossy(stderr_pipe));
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+
+    let stdout_handle = thread::spawn(move || {
+        let _ = stdout_tx.send(read_all_lossy(stdout_pipe));
+    });
+    let stderr_handle = thread::spawn(move || {
+        let _ = stderr_tx.send(read_all_lossy(stderr_pipe));
+    });
 
     let start = Instant::now();
     let poll_interval = Duration::from_millis(15);
@@ -246,26 +274,35 @@ pub fn run_command(req: &ExecRequest) -> Result<ExecOutput, ExecError> {
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
+                let _ = stdout_rx.recv_timeout(TIMEOUT_PIPE_GRACE);
+                let _ = stderr_rx.recv_timeout(TIMEOUT_PIPE_GRACE);
                 return Err(ExecError::WaitFailed(err.to_string()));
             }
         }
     };
 
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
-
     match exit_status {
-        Ok(status) => Ok(ExecOutput {
-            exit_code: status.code(),
-            stdout,
-            stderr,
-        }),
-        Err(()) => Err(ExecError::Timeout {
-            timeout_secs: req.timeout.as_secs().max(1),
-            stderr_tail: stderr_tail(&stderr, STDERR_TAIL_LINES),
-        }),
+        Ok(status) => {
+            let stdout = stdout_rx.recv().unwrap_or_default();
+            let stderr = stderr_rx.recv().unwrap_or_default();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            Ok(ExecOutput {
+                exit_code: status.code(),
+                stdout,
+                stderr,
+            })
+        }
+        Err(()) => {
+            let stderr = stderr_rx
+                .recv_timeout(TIMEOUT_PIPE_GRACE)
+                .unwrap_or_default();
+            let _ = stdout_rx.recv_timeout(Duration::from_millis(50));
+            Err(ExecError::Timeout {
+                timeout_secs: req.timeout.as_secs().max(1),
+                stderr_tail: stderr_tail(&stderr, STDERR_TAIL_LINES),
+            })
+        }
     }
 }
 

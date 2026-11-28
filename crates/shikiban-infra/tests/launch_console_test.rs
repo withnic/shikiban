@@ -178,7 +178,11 @@ fn test_console_launch_cmd_with_spaces_and_default_prompt() {
     let agent = AgentDef {
         id: "cmd-agent".to_string(),
         name: "Cmd Agent".to_string(),
-        command: vec!["agent".to_string()],
+        command: vec![
+            "agent".to_string(),
+            "--model=sonnet".to_string(),
+            "a,b".to_string(),
+        ],
         prompt_args: vec!["-i".to_string(), "{prompt}".to_string()],
         enabled: true,
     };
@@ -203,7 +207,10 @@ fn test_console_launch_cmd_with_spaces_and_default_prompt() {
 
     let actual_cwd = canonical_str(Path::new(val["cwd"].as_str().unwrap()));
     assert_eq!(actual_cwd.to_lowercase(), work_str.to_lowercase());
-    assert_eq!(val["args"], serde_json::json!(["-i", prompts.add_feature]));
+    assert_eq!(
+        val["args"],
+        serde_json::json!(["--model=sonnet", "a,b", "-i", prompts.add_feature])
+    );
 }
 
 fn test_detached_gui_editor_launch_passes_project_path() {

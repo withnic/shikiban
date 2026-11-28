@@ -140,12 +140,14 @@ export function renderProjectView(
       agentGroup.append(label, select, launchBtn);
     }
 
-    // エディター起動グループ
-    const editorGroup = document.createElement("div");
-    editorGroup.className = "action-group";
+    toolbar.appendChild(agentGroup);
 
+    // エディター起動グループ
     const enabledEditors = getEnabledEditors(config.editors);
     if (enabledEditors.length > 0) {
+      const editorGroup = document.createElement("div");
+      editorGroup.className = "action-group";
+
       const editorLabel = document.createElement("span");
       editorLabel.className = "action-label";
       editorLabel.textContent = "エディターで開く:";
@@ -161,9 +163,10 @@ export function renderProjectView(
         });
         editorGroup.appendChild(btn);
       }
+
+      toolbar.appendChild(editorGroup);
     }
 
-    toolbar.append(agentGroup, editorGroup);
     container.appendChild(toolbar);
   }
 

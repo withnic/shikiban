@@ -352,7 +352,7 @@ fn cmd_rejects_all_unsafe_chars_while_exe_allows_them() {
     let exe_path = r"C:\bin\agent.exe";
 
     let unsafe_chars = [
-        "&", "|", "<", ">", "^", "%", "!", "\"", "(", ")", "\n", "\r", "\0",
+        "&", "|", "<", ">", "^", "%", "!", "\"", "(", ")", "\n", "\r", "\0", "\t", "\x1b",
     ];
 
     for ch in unsafe_chars {

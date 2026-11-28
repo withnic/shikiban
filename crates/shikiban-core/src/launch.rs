@@ -78,10 +78,7 @@ pub trait Launcher {
 /// `.cmd` / `.bat` 経由で危険な文字（02 §3: `& | < > ^ % ! " ( )` と改行・制御文字）。
 pub fn contains_cmd_unsafe_chars(s: &str) -> bool {
     s.chars().any(|c| {
-        matches!(
-            c,
-            '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '(' | ')' | '\r' | '\n' | '\0'
-        )
+        c.is_control() || matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '(' | ')')
     })
 }
 

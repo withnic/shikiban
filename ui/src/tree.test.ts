@@ -3,8 +3,10 @@ import type { DirListing } from "./api";
 import {
   type TreeStateStore,
   applyDirListing,
+  clearDirLoading,
   clearProjectTreeListings,
   getOrCreateProjectTreeState,
+  isCyclicExpansion,
   isDirExpanded,
   markDirError,
   markDirLoading,
@@ -89,5 +91,39 @@ describe("tree state", () => {
     clearProjectTreeListings(state);
     expect(state.listings.size).toBe(0);
     expect(isDirExpanded(state, dir)).toBe(true);
+    expect(state.generation).toBe(1);
+  });
+
+  it("keys in-project link listings by requestedDir so loading completes properly", () => {
+    const store: TreeStateStore = new Map();
+    const state = getOrCreateProjectTreeState(store, "C:\\Projects\\App");
+    const linkDir = "C:\\Projects\\App\\link_to_alpha";
+    const canonicalTarget = "C:\\Projects\\App\\alpha";
+
+    markDirLoading(state, linkDir);
+    applyDirListing(state, sampleListing(canonicalTarget), linkDir);
+
+    expect(state.loading.size).toBe(0);
+    expect(state.listings.has("c:\\projects\\app\\link_to_alpha")).toBe(true);
+    expect(state.listings.get("c:\\projects\\app\\link_to_alpha")?.dir).toBe(canonicalTarget);
+
+    markDirLoading(state, canonicalTarget);
+    clearDirLoading(state, canonicalTarget);
+    expect(state.loading.size).toBe(0);
+  });
+
+  it("detects cyclic directory expansion via entry path or canonical listing dir", () => {
+    const ancestors = new Set<string>(["c:\\projects\\app", "c:\\projects\\app\\a"]);
+
+    // プロジェクトルート自身を指す循環リンク
+    expect(isCyclicExpansion(ancestors, "C:\\Projects\\App\\loop", "C:\\Projects\\App")).toBe(true);
+    // すでに祖先にあるディレクトリへ戻る循環リンク
+    expect(isCyclicExpansion(ancestors, "C:\\Projects\\App\\a\\back", "C:\\Projects\\App\\A")).toBe(
+      true,
+    );
+    // 非循環のサブディレクトリ
+    expect(
+      isCyclicExpansion(ancestors, "C:\\Projects\\App\\a\\sub", "C:\\Projects\\App\\a\\sub"),
+    ).toBe(false);
   });
 });

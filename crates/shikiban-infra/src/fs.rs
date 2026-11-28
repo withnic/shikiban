@@ -112,7 +112,7 @@ pub fn list_dir(project: &str, dir: &str, hidden: &[String]) -> Result<DirListin
                     let target_inside = target.to_str().is_some_and(|s| {
                         validate_local_absolute_path(s).is_ok() && is_within_root(&canon_project, s)
                     });
-                    let target_is_dir = fs::metadata(&entry_path)
+                    let target_is_dir = fs::metadata(&target)
                         .map(|m| m.is_dir())
                         .unwrap_or_else(|_| sym_meta.is_dir());
                     (target_is_dir, !target_inside)

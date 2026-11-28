@@ -123,12 +123,14 @@ export class ContextMenuController {
 
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("scroll", onDismiss, true);
     window.addEventListener("resize", onDismiss);
     window.addEventListener("blur", onDismiss);
 
     this.cleanupFns = [
       () => document.removeEventListener("keydown", onKeyDown),
       () => document.removeEventListener("mousedown", onMouseDown),
+      () => document.removeEventListener("scroll", onDismiss, true),
       () => window.removeEventListener("resize", onDismiss),
       () => window.removeEventListener("blur", onDismiss),
     ];

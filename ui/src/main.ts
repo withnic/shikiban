@@ -25,6 +25,7 @@ import { formatError, showToast } from "./toast";
 import {
   type TreeStateStore,
   applyDirListing,
+  clearDirLoading,
   clearProjectTreeListings,
   getOrCreateProjectTreeState,
   markDirError,
@@ -128,6 +129,7 @@ function renderDetail(project: ProjectListItem | null): void {
 
 async function loadDirForProject(projectPath: string, dirPath: string): Promise<void> {
   const treeState = getOrCreateProjectTreeState(treeStore, projectPath);
+  const requestGen = treeState.generation;
   markDirLoading(treeState, dirPath);
   if (isCurrentProject(projectPath)) {
     rerenderTreeOnly();
@@ -135,8 +137,22 @@ async function loadDirForProject(projectPath: string, dirPath: string): Promise<
 
   try {
     const listing = await listDir(dirPath);
-    applyDirListing(treeState, listing);
+    if (treeState.generation !== requestGen) {
+      return;
+    }
+    if (!isCurrentProject(projectPath)) {
+      clearDirLoading(treeState, dirPath);
+      return;
+    }
+    applyDirListing(treeState, listing, dirPath);
   } catch (err) {
+    if (treeState.generation !== requestGen) {
+      return;
+    }
+    if (!isCurrentProject(projectPath)) {
+      clearDirLoading(treeState, dirPath);
+      return;
+    }
     const formatted = formatError(err);
     markDirError(treeState, dirPath, formatted.text);
     showToast(toastContainer, formatted.text, "error");
@@ -196,6 +212,10 @@ async function handleLaunchAgent(agentId: string, dir?: string): Promise<void> {
   try {
     const res = await launchAgent(agentId, dir);
     selectedAgentId = agentId;
+    const selectEl = document.getElementById("agent-select") as HTMLSelectElement | null;
+    if (selectEl !== null && selectEl.value !== agentId) {
+      selectEl.value = agentId;
+    }
     showToast(toastContainer, `${res.name} を起動しました`, "info");
   } catch (err) {
     const formatted = formatError(err);
@@ -268,6 +288,7 @@ async function handleRemoveProject(path: string): Promise<void> {
   const reqId = ++latestListRequestId;
   try {
     const updated = await removeProject(path);
+    treeStore.delete(normalizePathKey(path));
     if (reqId === latestListRequestId) {
       applyProjectList(updated);
     }

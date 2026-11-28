@@ -565,6 +565,100 @@ mod tests {
         )
         .expect_err("outside dir must be rejected");
         assert_eq!(out_err.code, ErrorCode::PathOutsideRoot);
+
+        // プロジェクト内のファイルに対する起動は PathInvalid で拒否される
+        let file_in_proj = project_dir.path().join("README.md");
+        fs::write(&file_in_proj, "hello").unwrap();
+        let file_err = execute_agent_launch(
+            &snapshot,
+            Some(file_in_proj.to_str().unwrap()),
+            None,
+            &OsFsProbe,
+            &fake_resolver,
+            &launcher,
+        )
+        .expect_err("file path must be rejected");
+        assert_eq!(file_err.code, ErrorCode::PathInvalid);
+
+        // リンク経由でプロジェクト外へ脱出するパスは PathOutsideRoot で拒否される
+        struct EscapeLinkProbe {
+            root: String,
+            link: String,
+            outside: String,
+        }
+        impl FsProbe for EscapeLinkProbe {
+            fn canonicalize(&self, path: &str) -> Result<String, String> {
+                if path.eq_ignore_ascii_case(&self.link) {
+                    Ok(self.outside.clone())
+                } else if path.eq_ignore_ascii_case(&self.root) {
+                    Ok(self.root.clone())
+                } else {
+                    Err("not found".to_string())
+                }
+            }
+            fn exists(&self, path: &str) -> bool {
+                path.eq_ignore_ascii_case(&self.root) || path.eq_ignore_ascii_case(&self.outside)
+            }
+            fn is_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn is_dir(&self, path: &str) -> bool {
+                self.exists(path)
+            }
+        }
+        let escape_probe = EscapeLinkProbe {
+            root: proj_path.clone(),
+            link: format!(r"{proj_path}\escape_link"),
+            outside: r"C:\outside\secret".to_string(),
+        };
+        let escape_err = execute_agent_launch(
+            &snapshot,
+            Some(&escape_probe.link),
+            None,
+            &escape_probe,
+            &fake_resolver,
+            &launcher,
+        )
+        .expect_err("symlink/junction escaping root must be rejected");
+        assert_eq!(escape_err.code, ErrorCode::PathOutsideRoot);
+    }
+
+    #[test]
+    fn disabled_agent_or_editor_and_missing_prompt_args_are_rejected() {
+        let store_dir = tempdir().expect("store dir");
+        let project_dir = tempdir().expect("project dir");
+        let proj_path =
+            resolve_project_dir(project_dir.path().to_str().unwrap(), &OsFsProbe).unwrap();
+
+        let mut runtime = test_runtime(store_dir.path());
+        runtime.config.agents[0].enabled = false; // claude を無効化
+        runtime.config.agents[1].prompt_args.clear(); // codex の prompt_args を空に
+        runtime.config.editors[0].enabled = false; // zed を無効化
+        add_project_in_runtime(&mut runtime, &proj_path, "2026-11-28T07:00:00Z").unwrap();
+
+        let disabled_agent_err = prepare_agent_launch_snapshot(&runtime, "claude")
+            .err()
+            .expect("disabled agent must be rejected");
+        assert_eq!(disabled_agent_err.code, ErrorCode::CommandNotFound);
+
+        let disabled_editor_err = prepare_editor_launch_snapshot(&runtime, "zed")
+            .err()
+            .expect("disabled editor must be rejected");
+        assert_eq!(disabled_editor_err.code, ErrorCode::CommandNotFound);
+
+        let codex_snapshot = prepare_agent_launch_snapshot(&runtime, "codex").unwrap();
+        let launcher = RecordingLauncher::new(true);
+        let fake_resolver = |_: &str| Ok(r"C:\Tools\codex.exe".to_string());
+        let prompt_err = execute_agent_launch(
+            &codex_snapshot,
+            None,
+            Some(PromptKind::Phase0),
+            &OsFsProbe,
+            &fake_resolver,
+            &launcher,
+        )
+        .expect_err("agent without prompt_args must reject prompt");
+        assert_eq!(prompt_err.code, ErrorCode::PromptUnsupported);
     }
 
     #[test]

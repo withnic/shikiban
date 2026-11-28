@@ -1,7 +1,9 @@
+use std::env;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::launch::{LaunchMode, LaunchPlan, Launcher};
+use shikiban_core::launch::{contains_cmd_unsafe_chars, LaunchMode, LaunchPlan, Launcher};
 
 use crate::exec::{resolve_executable, resolve_executable_with_env};
 
@@ -43,8 +45,9 @@ fn build_os_command(plan: &LaunchPlan) -> Result<Command, UiError> {
     match plan.mode {
         LaunchMode::WindowsTerminal => {
             let wt_path = resolve_executable(&plan.program)?;
+            let wt_args = prepare_wt_args(&plan.args)?;
             let mut cmd = Command::new(wt_path);
-            cmd.args(&plan.args)
+            cmd.args(&wt_args)
                 .current_dir(&plan.cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -52,7 +55,7 @@ fn build_os_command(plan: &LaunchPlan) -> Result<Command, UiError> {
             Ok(cmd)
         }
         LaunchMode::Console => {
-            let mut cmd = build_direct_or_cmd_command(&plan.program, &plan.args);
+            let mut cmd = build_direct_or_cmd_command(&plan.program, &plan.args)?;
             cmd.current_dir(&plan.cwd);
             // CREATE_NEW_CONSOLE では標準ハンドルを Stdio::null() にしないことで
             // 新規コンソールウィンドウに標準入出力が割り当てられる。
@@ -64,7 +67,7 @@ fn build_os_command(plan: &LaunchPlan) -> Result<Command, UiError> {
             Ok(cmd)
         }
         LaunchMode::DetachedGui => {
-            let mut cmd = build_direct_or_cmd_command(&plan.program, &plan.args);
+            let mut cmd = build_direct_or_cmd_command(&plan.program, &plan.args)?;
             cmd.current_dir(&plan.cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -79,9 +82,29 @@ fn build_os_command(plan: &LaunchPlan) -> Result<Command, UiError> {
     }
 }
 
+/// `wt.exe` 経由で `cmd.exe /d /c <batch> <args...>` を起動する際、
+/// パスと引数の両方に空白があると `cmd.exe /c` が両端の `"` を剥がして壊れる問題を
+/// `call` の挿入で回避する。多層防御として危険文字の再検証も行う。
+fn prepare_wt_args(args: &[String]) -> Result<Vec<String>, UiError> {
+    // `plan_agent` の形式: ["-w", "0", "new-tab", "--title", <title>, "-d", <cwd>, <prog>, ...]
+    if args.len() >= 11
+        && args[7].eq_ignore_ascii_case("cmd.exe")
+        && args[8].eq_ignore_ascii_case("/d")
+        && args[9].eq_ignore_ascii_case("/c")
+    {
+        verify_cmd_tokens_safe(&args[10..])?;
+        let mut out = Vec::with_capacity(args.len() + 1);
+        out.extend_from_slice(&args[..10]);
+        out.push("call".to_string());
+        out.extend_from_slice(&args[10..]);
+        return Ok(out);
+    }
+    Ok(args.to_vec())
+}
+
 /// `cmd.exe /d /c <program> <args...>` 形式の場合、空白を含むパスと引数の組み合わせで
 /// `cmd.exe /c` が両端の `"` を剥がして壊れる Windows 固有の仕様を回避する。
-fn build_direct_or_cmd_command(program: &str, args: &[String]) -> Command {
+fn build_direct_or_cmd_command(program: &str, args: &[String]) -> Result<Command, UiError> {
     #[cfg(windows)]
     {
         if program.eq_ignore_ascii_case("cmd.exe")
@@ -90,28 +113,61 @@ fn build_direct_or_cmd_command(program: &str, args: &[String]) -> Command {
             && args[1].eq_ignore_ascii_case("/c")
         {
             use std::os::windows::process::CommandExt;
-            let mut cmd = Command::new(program);
+            let inner = build_cmd_inner_command_line(&args[2..])?;
+            let mut cmd = Command::new(resolve_cmd_exe());
             cmd.arg("/d").arg("/c");
-            let inner = args[2..]
-                .iter()
-                .map(|a| quote_cmd_token(a))
-                .collect::<Vec<_>>()
-                .join(" ");
             // cmd.exe /c は先頭と末尾が `"` かつクォートが 2 つ以上のとき外側の 1 組を外す。
-            // 要素側は事前に危険文字（`"` を含む）を拒否済みのため安全に二重引用できる。
+            // 要素側は危険文字（`"` を含む）を拒否済みのため安全に二重引用できる。
             cmd.raw_arg(format!("\"{inner}\""));
-            return cmd;
+            return Ok(cmd);
         }
     }
 
     let mut cmd = Command::new(program);
     cmd.args(args);
-    cmd
+    Ok(cmd)
+}
+
+fn verify_cmd_tokens_safe(tokens: &[String]) -> Result<(), UiError> {
+    for token in tokens {
+        if contains_cmd_unsafe_chars(token) {
+            return Err(UiError::new(
+                ErrorCode::UnsafeArgument,
+                format!("安全でない文字を含む引数は .cmd / .bat 経由で実行できません: {token}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn resolve_cmd_exe() -> PathBuf {
+    if let Ok(system_root) = env::var("SystemRoot") {
+        let candidate = PathBuf::from(system_root).join("System32").join("cmd.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("cmd.exe")
+}
+
+#[cfg(windows)]
+fn build_cmd_inner_command_line(tokens: &[String]) -> Result<String, UiError> {
+    verify_cmd_tokens_safe(tokens)?;
+    Ok(tokens
+        .iter()
+        .map(|a| quote_cmd_token(a))
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 #[cfg(windows)]
 fn quote_cmd_token(token: &str) -> String {
-    if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c == ';') {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | ',' | '='))
+    {
         // 末尾が `\` の場合、閉じ `"` の直前でエスケープされないように `\` を二重化する。
         let trailing_bs = token.chars().rev().take_while(|&c| c == '\\').count();
         let mut out = String::with_capacity(token.len() + trailing_bs + 2);
@@ -124,5 +180,88 @@ fn quote_cmd_token(token: &str) -> String {
         out
     } else {
         token.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_wt_args_inserts_call_for_cmd_wrapper_and_rejects_unsafe_tokens() {
+        let args: Vec<String> = vec![
+            "-w",
+            "0",
+            "new-tab",
+            "--title",
+            "Gemini",
+            "-d",
+            r"C:\My Projects\app",
+            "cmd.exe",
+            "/d",
+            "/c",
+            r"C:\Users\My Name\AppData\Roaming\npm\gemini.cmd",
+            "-i",
+            "Read prompts/phase0.md and follow the instructions in it.",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let prepared = prepare_wt_args(&args).expect("safe wt cmd args");
+        assert_eq!(prepared[9], "/c");
+        assert_eq!(prepared[10], "call");
+        assert_eq!(
+            prepared[11],
+            r"C:\Users\My Name\AppData\Roaming\npm\gemini.cmd"
+        );
+        assert_eq!(prepared[12], "-i");
+
+        // .exe 直接起動時は変更しない
+        let exe_args: Vec<String> = vec![
+            "-w",
+            "0",
+            "new-tab",
+            "--title",
+            "Claude",
+            "-d",
+            r"C:\Projects\app",
+            r"C:\Tools\claude.exe",
+            "--model",
+            "sonnet",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(prepare_wt_args(&exe_args).unwrap(), exe_args);
+
+        // 多層防御: LaunchPlan を直接構築して危険文字を渡しても拒否する
+        let mut unsafe_args = args;
+        unsafe_args[12] = "hello & calc.exe".to_string();
+        let err = prepare_wt_args(&unsafe_args).expect_err("unsafe cmd token in wt must fail");
+        assert_eq!(err.code, ErrorCode::UnsafeArgument);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_cmd_inner_quotes_delimiters_and_rejects_unsafe_chars() {
+        let tokens = vec![
+            r"C:\Program Files\VS Code\bin\code.cmd".to_string(),
+            "--model=sonnet".to_string(),
+            "a,b".to_string(),
+            "x;y".to_string(),
+            r"C:\My Dir\".to_string(),
+            r"C:\".to_string(),
+        ];
+        let inner = build_cmd_inner_command_line(&tokens).expect("safe tokens");
+        assert_eq!(
+            inner,
+            r#""C:\Program Files\VS Code\bin\code.cmd" "--model=sonnet" "a,b" "x;y" "C:\My Dir\\" C:\"#
+        );
+
+        let unsafe_tokens = vec![r"C:\npm\a.cmd".to_string(), "bad\"quote".to_string()];
+        let err = build_cmd_inner_command_line(&unsafe_tokens)
+            .expect_err("unsafe token must be rejected");
+        assert_eq!(err.code, ErrorCode::UnsafeArgument);
     }
 }

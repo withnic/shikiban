@@ -113,3 +113,29 @@ fn stderr_tail_returns_last_20_lines_with_lf() {
     // 20 行未満なら全行をそのまま返す
     assert_eq!(stderr_tail("a\nb\nc\n", 20), "a\nb\nc");
 }
+
+#[test]
+fn resolve_executable_skips_unc_and_relative_path_entries_and_handles_dotted_names() {
+    let dir = tempdir().expect("dir");
+    // ドット入りコマンド名の bash シムと .cmd が同居している場合、.cmd を選択する
+    fs::write(dir.path().join("my.tool"), "#!/bin/sh\n").unwrap();
+    let dotted_cmd = dir.path().join("my.tool.cmd");
+    fs::write(&dotted_cmd, "@echo off\r\n").unwrap();
+
+    // PATH に UNC や相対 `.` が混ざっていても無視し、後続のローカル絶対パスから解決する
+    let path_env = format!(r"\\nonexistent.invalid\share;.;{}", dir.path().display());
+    let resolved = resolve_executable_with_env("my.tool", Some(&path_env), Some(".EXE;.CMD"))
+        .expect("should skip UNC/relative PATH entries and resolve .cmd");
+    assert_eq!(
+        resolved.to_lowercase(),
+        dunce::canonicalize(&dotted_cmd)
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase()
+    );
+
+    // UNC と相対パスだけの PATH では必ず CommandNotFound
+    let err = resolve_executable_with_env("my.tool", Some(r"\\nonexistent.invalid\share;."), None)
+        .expect_err("UNC and relative PATH only must fail");
+    assert_eq!(err.code, ErrorCode::CommandNotFound);
+}

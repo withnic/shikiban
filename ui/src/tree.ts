@@ -6,6 +6,7 @@ export interface ProjectTreeState {
   listings: Map<string, DirListing>;
   loading: Set<string>;
   errors: Map<string, string>;
+  generation: number;
 }
 
 export type TreeStateStore = Map<string, ProjectTreeState>;
@@ -16,6 +17,7 @@ export function createTreeState(): ProjectTreeState {
     listings: new Map<string, DirListing>(),
     loading: new Set<string>(),
     errors: new Map<string, string>(),
+    generation: 0,
   };
 }
 
@@ -64,11 +66,19 @@ export function markDirLoading(state: ProjectTreeState, dirPath: string): void {
   state.errors.delete(key);
 }
 
-export function applyDirListing(state: ProjectTreeState, listing: DirListing): void {
-  const key = normalizePathKey(listing.dir);
+export function applyDirListing(
+  state: ProjectTreeState,
+  listing: DirListing,
+  requestedDir?: string,
+): void {
+  const key = normalizePathKey(requestedDir ?? listing.dir);
   state.loading.delete(key);
   state.errors.delete(key);
   state.listings.set(key, listing);
+}
+
+export function clearDirLoading(state: ProjectTreeState, dirPath: string): void {
+  state.loading.delete(normalizePathKey(dirPath));
 }
 
 export function markDirError(
@@ -82,9 +92,28 @@ export function markDirError(
 }
 
 export function clearProjectTreeListings(state: ProjectTreeState): void {
+  state.generation += 1;
   state.listings.clear();
   state.loading.clear();
   state.errors.clear();
+}
+
+/**
+ * 展開しようとしているディレクトリが祖先（シンボリックリンク・ジャンクションによる循環）と
+ * 一致するかを判定する。
+ */
+export function isCyclicExpansion(
+  ancestors: ReadonlySet<string>,
+  entryPath: string,
+  childListingDir?: string,
+): boolean {
+  if (ancestors.has(normalizePathKey(entryPath))) {
+    return true;
+  }
+  if (childListingDir !== undefined && ancestors.has(normalizePathKey(childListingDir))) {
+    return true;
+  }
+  return false;
 }
 
 export interface TreeCallbacks {
@@ -124,7 +153,8 @@ export function renderFileTree(
   const ul = document.createElement("ul");
   ul.className = "tree-list";
   ul.setAttribute("role", "tree");
-  renderEntries(ul, rootListing, state, 0, callbacks);
+  const rootAncestors = new Set<string>([rootKey, normalizePathKey(rootListing.dir)]);
+  renderEntries(ul, rootListing, state, 0, rootAncestors, callbacks);
   container.appendChild(ul);
 }
 
@@ -133,6 +163,7 @@ function renderEntries(
   listing: DirListing,
   state: ProjectTreeState,
   depth: number,
+  ancestors: ReadonlySet<string>,
   callbacks: TreeCallbacks,
 ): void {
   if (listing.entries.length === 0 && listing.truncated === 0) {
@@ -145,7 +176,7 @@ function renderEntries(
   }
 
   for (const entry of listing.entries) {
-    listEl.appendChild(renderEntryItem(entry, state, depth, callbacks));
+    listEl.appendChild(renderEntryItem(entry, state, depth, ancestors, callbacks));
   }
 
   if (listing.truncated > 0) {
@@ -161,6 +192,7 @@ function renderEntryItem(
   entry: DirEntry,
   state: ProjectTreeState,
   depth: number,
+  ancestors: ReadonlySet<string>,
   callbacks: TreeCallbacks,
 ): HTMLLIElement {
   const li = document.createElement("li");
@@ -215,6 +247,10 @@ function renderEntryItem(
         ev.preventDefault();
         callbacks.onFolderContextMenu(entry.path, ev.clientX, ev.clientY);
       });
+    } else {
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+      });
     }
 
     row.appendChild(btn);
@@ -240,8 +276,17 @@ function renderEntryItem(
         loadingLi.style.paddingLeft = `${12 + (depth + 1) * 16}px`;
         loadingLi.textContent = "読み込み中...";
         childUl.appendChild(loadingLi);
+      } else if (isCyclicExpansion(ancestors, entry.path, childListing.dir)) {
+        const cycleLi = document.createElement("li");
+        cycleLi.className = "tree-status";
+        cycleLi.style.paddingLeft = `${12 + (depth + 1) * 16}px`;
+        cycleLi.textContent = "（循環リンクのため展開できません）";
+        childUl.appendChild(cycleLi);
       } else {
-        renderEntries(childUl, childListing, state, depth + 1, callbacks);
+        const nextAncestors = new Set(ancestors);
+        nextAncestors.add(key);
+        nextAncestors.add(normalizePathKey(childListing.dir));
+        renderEntries(childUl, childListing, state, depth + 1, nextAncestors, callbacks);
       }
 
       li.appendChild(childUl);
