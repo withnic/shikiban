@@ -138,7 +138,7 @@ pub fn resolve_executable_with_env(
     path_env: Option<&str>,
     pathext_env: Option<&str>,
 ) -> Result<String, UiError> {
-    let result = resolve_executable_with(
+    resolve_executable_with(
         program,
         |key| match key {
             "PATH" => path_env.map(str::to_owned),
@@ -147,18 +147,8 @@ pub fn resolve_executable_with_env(
         },
         canonical_local_file,
         read_directory_names,
-    );
-    if result.is_err()
-        && is_local_absolute_path(program)
-        && Path::new(program).extension().is_none()
-    {
-        for ext in parse_pathext(pathext_env) {
-            if let Some(path) = canonical_local_file(Path::new(&format!("{program}{ext}"))) {
-                return Ok(path);
-            }
-        }
-    }
-    result.map(|found| found.path)
+    )
+    .map(|found| found.path)
 }
 
 /// 環境とファイルシステムを差し替えて解決する。ファイルの確認は通常ファイルの
@@ -178,18 +168,30 @@ pub fn resolve_executable_with(
         if is_local_absolute_path(program) {
             searched.push(program.to_owned());
             let path = Path::new(program);
-            if has_executable_extension(path, &[])
-                || (path.extension().is_some()
-                    && has_executable_extension(
-                        path,
-                        &parse_pathext(get_env("PATHEXT").as_deref()),
-                    ))
-            {
+            let config = |path| ResolvedExecutable {
+                path,
+                source: ExecutableSource::Config,
+            };
+            if has_executable_extension(path, &[]) {
                 if let Some(path) = canonical_file(path) {
-                    return Ok(ResolvedExecutable {
-                        path,
-                        source: ExecutableSource::Config,
-                    });
+                    return Ok(config(path));
+                }
+                return Err(command_not_found(program, &searched));
+            }
+            // 拡張子のない絶対パス（または PATHEXT にだけある拡張子）は、そのパス自身と
+            // PATHEXT を足した名前だけを確かめる（以前の解決と同じ。別の場所は探さない）。
+            let exts = parse_pathext(get_env("PATHEXT").as_deref());
+            if has_executable_extension(path, &exts) {
+                if let Some(path) = canonical_file(path) {
+                    return Ok(config(path));
+                }
+            }
+            if path.extension().is_none() {
+                for ext in &exts {
+                    let candidate = format!("{program}{ext}");
+                    if let Some(path) = canonical_file(Path::new(&candidate)) {
+                        return Ok(config(path));
+                    }
                 }
             }
         }
@@ -603,6 +605,23 @@ mod detection_tests {
         let error = search().unwrap_err();
         assert_eq!(error.code, ErrorCode::CommandNotFound);
         assert!(error.message.contains(program));
+    }
+
+    #[test]
+    fn extensionless_absolute_path_appends_pathext_in_production_resolver() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program_files = tmp.path().join("ProgramFiles");
+        fake_file(&program_files, "Git/cmd/git.exe");
+        let base = tmp.path().join("tools").join("goland64");
+        let program = base.to_str().unwrap();
+        let vars = [("ProgramFiles", program_files.as_path())];
+        let error = resolve(program, &vars).unwrap_err();
+        assert_eq!(error.code, ErrorCode::CommandNotFound);
+
+        let exe = fake_file(tmp.path(), "tools/goland64.exe");
+        let found = resolve(program, &vars).unwrap();
+        assert_eq!(found.source, ExecutableSource::Config);
+        assert_eq!(found.path, canonical_local_file(&exe).unwrap());
     }
 
     #[test]
