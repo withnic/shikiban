@@ -6,47 +6,27 @@ shikiban は、reifu のプロジェクト作成、設計の対話、コミッ�
 
 ### Quick Start
 
-PowerShell を開いて、次の 1 行を実行します。
+1. [shikiban の Releases](https://github.com/withnic/shikiban/releases) から最新のインストーラー（`shikiban_<版>_x64-setup.exe`）を取って実行します
+   * インストーラーには署名がないため、Windows SmartScreen の警告が出ることがあります。「詳細情報」→「実行」で進めます
+2. スタートメニューから shikiban を起動します
+3. 必要なツールが足りなければ、セットアップ画面が自動で開きます。画面のボタンから次のものを入れます（すでに入っているものはスキップできます）
+   * **必須**: Git for Windows（winget）、Git の名前とメールアドレス（`user.name` / `user.email`。GitHub の noreply アドレスでもかまいません）、reifu（[reifu の Releases](https://github.com/withnic/reifu/releases) から `checksums.txt` の SHA-256 を検証して `%LOCALAPPDATA%\Programs\reifu` に配置し、ユーザーの PATH に追加）、使う AI エージェント 1 つ以上（Claude Code / Codex / Antigravity / Gemini）
+   * **任意（使うプリセットに応じて）**: 作るアプリの検証（テスト・lint）に使うツール
 
-```powershell
-irm https://raw.githubusercontent.com/withnic/shikiban/main/scripts/install.ps1 | iex
-```
+     | ツール | 入るもの | 対応するプリセット |
+     | --- | --- | --- |
+     | Rust | rustup（stable・rustfmt・clippy）、Visual Studio Build Tools の C++ と Windows SDK（数 GB） | `rust-cli` |
+     | Go | Go | `go-cli` |
+     | Node.js | Node.js LTS | `ts-web`、`ts-electron` |
+     | Windows Terminal | Windows Terminal（推奨） | 対話用 |
 
-[`scripts/install.ps1`](scripts/install.ps1) は、最初に次の 2 つを番号で聞きます（例: `1,2`）。
-
-- 使う AI エージェント: Claude Code、Codex CLI、Gemini CLI、Antigravity CLI。最低 1 つ必要です
-- 作るアプリの種類: reifu のプリセットが検証（テスト・lint）に使うツールを入れます
-
-  | 選択 | 入るもの | 対応するプリセット |
-  | --- | --- | --- |
-  | Rust | rustup（stable・rustfmt・clippy）、Visual Studio Build Tools の C++ と Windows SDK（数 GB） | `rust-cli` |
-  | Go | Go | `go-cli` |
-  | Node.js | Node.js LTS | `ts-web`、`ts-electron` |
-
-  `minimal` プリセットだけを使うなら選ばなくてかまいません。
-
-そのあと次の順に進めます。すでに入っているもの・設定済みのものは飛ばします。
-
-1. Git for Windows を winget で入れる。Git の名前とメールアドレス（`user.name` / `user.email`）が未設定なら聞いて設定する。コミットに使います（GitHub の noreply アドレスでかまいません）
-2. reifu を [reifu の Releases](https://github.com/withnic/reifu/releases) から取り、`%LOCALAPPDATA%\Programs\reifu` に置いてユーザーの PATH に足す
-3. 選んだ種類のツールを入れる
-4. 選んだエージェントを入れる（Claude Code・Codex・Antigravity は winget、Gemini CLI は npm。Gemini を選ぶと Node.js も入ります）
-5. [shikiban の Releases](https://github.com/withnic/shikiban/releases) から最新のインストーラーを取り、実行する
-
-ダウンロードしたファイルは、Releases の `checksums.txt` と照らし合わせてから使います。shikiban 自体をビルドするためのツールは要りません。
-
-質問なしで実行するときは、選択を引数で渡します（`-Agents` は `claude` / `codex` / `gemini` / `antigravity`、`-Toolchains` は `rust` / `go` / `node`）。
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/withnic/shikiban/main/scripts/install.ps1))) -Agents claude,codex -Toolchains rust -NoPrompt
-```
+     `minimal` プリセットだけを使うなら追加のツールは要りません。shikiban 自体をビルドするためのツールも要りません。
 
 ### 使い始める前に
 
-1. 新しいターミナルを開く（更新された PATH を読み込むため）
-2. 入れたエージェントを一度ターミナルで起動し（`claude`、`codex`、`gemini`、`agy`）、ログインする。shikiban はログイン済みの状態で呼び出します
-3. 「エディターで開く」を使うなら、エディター（Zed、VS Code、GoLand など）を入れる。PATH にないエディターも、よくあるインストール先なら shikiban が見つけます
-4. スタートメニューから shikiban を起動する
+1. 入れた AI エージェントを一度起動してログインする（セットアップ画面の「ターミナルで起動」ボタンからそのまま起動できます。ログインしたかどうかは shikiban からは分かりません）
+2. 「エディターで開く」を使うなら、エディター（Zed、VS Code、GoLand など）を入れる。PATH にないエディターも、よくあるインストール先なら shikiban が見つけます
+3. あとからエージェントやプリセット用のツールを足したくなったときは、設定画面の「セットアップ」からいつでもセットアップ画面を開けます
 
 ### 手動で入れる場合
 

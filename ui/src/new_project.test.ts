@@ -82,14 +82,14 @@ class TestElement extends EventTarget {
 
 const defaults = { parent: "C:\\work", preset: "rust-cli", agent: "codex" };
 
-async function openConfirmation(dir: string | null) {
+async function openConfirmation(dir: string | null, onOpenFirstRunSetup?: () => void) {
   vi.useFakeTimers();
   const body = new TestElement("body");
   vi.stubGlobal("document", { body, createElement: (tag: string) => new TestElement(tag) });
   vi.stubGlobal("window", globalThis);
   vi.mocked(listPresets).mockResolvedValue([{ name: report.preset, source: "builtin" }]);
   vi.mocked(checkSetupTarget).mockResolvedValue(undefined);
-  showSetupDialog(defaults, dir, vi.fn(), vi.fn());
+  showSetupDialog(defaults, dir, vi.fn(), vi.fn(), onOpenFirstRunSetup);
   await vi.advanceTimersByTimeAsync(0);
 
   const find = (tag: string, label?: string) =>
@@ -157,4 +157,36 @@ it("refreshes the confirmation when an ancestor becomes a Git repository", async
   expect(body.find((element) => element.attributes.get("role") === "alert")?.textContent).toContain(parentRepo);
   expect(body.find((element) => element.type === "checkbox")?.checked).toBe(false);
   expect(find("button", "導入")?.disabled).toBe(true);
+});
+
+it.each([null, report.root])(
+  "warns when preset tools are missing and opens setup without blocking creation (%s)",
+  async (dir) => {
+    const onOpenSetup = vi.fn();
+    vi.mocked(previewSetup).mockResolvedValue({
+      report,
+      parent_repo: null,
+      missing_tools: [{ id: "rust", label: "Rust" }],
+    });
+    const { body, find } = await openConfirmation(dir, onOpenSetup);
+    const warning = body.find((element) => element.textContent.includes("このプリセットのランには Rust が要ります"));
+    expect(warning).toBeDefined();
+    const openSetupBtn = find("button", "セットアップを開く")!;
+    expect(openSetupBtn).toBeDefined();
+    openSetupBtn.click();
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    // 作成・導入ボタンは止めない（有効のまま）。
+    const submit = find("button", dir === null ? "作成" : "導入")!;
+    expect(submit.disabled).toBe(false);
+  },
+);
+
+it("does not show preset tool warning when missing_tools is empty", async () => {
+  vi.mocked(previewSetup).mockResolvedValue({
+    report,
+    parent_repo: null,
+    missing_tools: [],
+  });
+  const { find } = await openConfirmation(null, vi.fn());
+  expect(find("button", "セットアップを開く")).toBeUndefined();
 });

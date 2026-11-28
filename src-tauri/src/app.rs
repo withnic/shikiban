@@ -36,6 +36,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .manage(crate::runs::Runs::default())
         .manage(crate::executables::DetectionGeneration::default())
+        .manage(crate::setup::SetupManager::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<crate::runs::Runs>().intercept_close(window) {
@@ -74,7 +75,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 git_client,
             })));
 
-            crate::executables::schedule(app.handle(), config)?;
+            crate::executables::schedule(app.handle(), config.clone())?;
+            crate::setup::schedule_check(app.handle(), config)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -104,6 +106,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::settings::reload_config,
             crate::executables::detect_executables,
             crate::settings::open_config_file,
+            crate::setup::setup_get_status,
+            crate::setup::setup_check,
+            crate::setup::setup_install_item,
+            crate::setup::setup_install_required,
+            crate::setup::setup_cancel_install,
+            crate::setup::setup_set_git_identity,
+            crate::setup::setup_launch_agent,
         ])
         .run(tauri::generate_context!())?;
 

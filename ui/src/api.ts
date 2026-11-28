@@ -83,6 +83,7 @@ export interface SetupReport {
 export interface SetupPreview {
   report: SetupReport;
   parent_repo: string | null;
+  missing_tools?: MissingPresetTool[];
 }
 
 export interface SetupResult {
@@ -277,7 +278,9 @@ export type ErrorCode =
   | "reifu_bad_output"
   | "busy"
   | "timeout"
-  | "storage_failed";
+  | "storage_failed"
+  | "setup_failed"
+  | "cancelled";
 
 export interface UiError {
   code: ErrorCode;
@@ -426,3 +429,81 @@ export interface ExecutableDetection {
 export const detectExecutables = () => invoke<void>("detect_executables");
 export const onExecutablesDetected = (callback: (results: ExecutableDetection[]) => void) =>
   listen<ExecutableDetection[]>("executables-detected", ({ payload }) => callback(payload));
+
+export type SetupItemId =
+  | "git"
+  | "git_identity"
+  | "reifu"
+  | "agent_claude"
+  | "agent_codex"
+  | "agent_antigravity"
+  | "agent_gemini"
+  | "rust"
+  | "go"
+  | "node_js"
+  | "windows_terminal";
+
+export type SetupRequirement = "required" | "required_any_agent" | "optional";
+
+export type SetupItemStatus = "ok" | "missing" | "installing" | "failed" | "unavailable";
+
+export interface MissingPresetTool {
+  id: SetupItemId;
+  label: string;
+}
+
+export interface SetupItemState {
+  id: SetupItemId;
+  label: string;
+  requirement: SetupRequirement;
+  status: SetupItemStatus;
+  path: string | null;
+  detail: string | null;
+  reason: string | null;
+  presets: string[];
+  enabled: boolean;
+}
+
+export interface SetupCheckReport {
+  items: SetupItemState[];
+  has_missing_required: boolean;
+  winget_available: boolean;
+  npm_available: boolean;
+  git_identity_name: string | null;
+  git_identity_email: string | null;
+}
+
+export interface InstallOutcome {
+  item: SetupItemState;
+  report: SetupCheckReport;
+  cancelled: boolean;
+}
+
+export interface SetupStateEvent {
+  installing_item: SetupItemId | null;
+  batch_running: boolean;
+  report: SetupCheckReport;
+}
+
+export interface SetupLogEvent {
+  item: SetupItemId;
+  line: string;
+}
+
+export const setupGetStatus = () => invoke<SetupStateEvent | null>("setup_get_status");
+export const setupCheck = () => invoke<SetupCheckReport>("setup_check");
+export const setupInstallItem = (item: SetupItemId) =>
+  invoke<InstallOutcome>("setup_install_item", { item });
+export const setupInstallRequired = () => invoke<SetupCheckReport>("setup_install_required");
+export const setupCancelInstall = () => invoke<boolean>("setup_cancel_install");
+export const setupSetGitIdentity = (name: string, email: string) =>
+  invoke<SetupCheckReport>("setup_set_git_identity", { name, email });
+export const setupLaunchAgent = (agentId: string) =>
+  invoke<LaunchResult>("setup_launch_agent", { agentId });
+
+export const onSetupChecked = (callback: (report: SetupCheckReport) => void) =>
+  listen<SetupCheckReport>("setup-checked", ({ payload }) => callback(payload));
+export const onSetupState = (callback: (event: SetupStateEvent) => void) =>
+  listen<SetupStateEvent>("setup-state", ({ payload }) => callback(payload));
+export const onSetupLog = (callback: (event: SetupLogEvent) => void) =>
+  listen<SetupLogEvent>("setup-log", ({ payload }) => callback(payload));

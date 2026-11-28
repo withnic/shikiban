@@ -13,6 +13,7 @@ use shikiban_core::reifu::{
     validate_preset_in_list, validate_setup_target, LinkAction, LinkCommandReport, Preset,
     SetupKind, SetupReport, SetupRequest, StatusReport, SyncReport, ValidatedSetup,
 };
+use shikiban_core::setup::MissingPresetTool;
 use shikiban_core::stage::{determine_stage, StageInfo, StageInput};
 use shikiban_core::state::{build_project_list, NewDefaults, ProjectListItem};
 use shikiban_infra::exec::resolve_executable;
@@ -22,10 +23,12 @@ use shikiban_infra::fs::{
 use shikiban_infra::git_client::GitClient;
 use shikiban_infra::launch::OsLauncher;
 use shikiban_infra::reifu_client::ReifuClient;
+use shikiban_infra::setup::SetupService;
 use tauri::State;
 
 use crate::app::{AppRuntime, ManagedRuntime};
 use crate::error::{lock_error, CommandResult};
+use crate::setup::SetupManager;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigResponse {
@@ -545,6 +548,7 @@ fn execute_reifu_link(
 pub struct SetupPreview {
     report: SetupReport,
     parent_repo: Option<String>,
+    missing_tools: Vec<MissingPresetTool>,
 }
 
 #[derive(Serialize)]
@@ -650,11 +654,14 @@ fn preview_setup_on_disk(
     client: &ReifuClient,
     path: &str,
     request: &SetupRequest,
+    setup_service: &SetupService,
 ) -> CommandResult<SetupPreview> {
     let (setup, report) = execute_setup(client, path, request, true)?;
+    let missing_tools = setup_service.missing_tools_for_preset(&setup.preset);
     Ok(SetupPreview {
         report,
         parent_repo: find_parent_repo(&setup.target_dir, &OsFsProbe),
+        missing_tools,
     })
 }
 
@@ -667,6 +674,7 @@ pub async fn check_setup_target(request: SetupRequest) -> CommandResult<()> {
 pub async fn preview_setup(
     request: SetupRequest,
     runtime: State<'_, ManagedRuntime>,
+    setup_manager: State<'_, SetupManager>,
 ) -> CommandResult<SetupPreview> {
     let (client, path) = {
         let guard = runtime.0.lock().map_err(|_| lock_error())?;
@@ -675,7 +683,8 @@ pub async fn preview_setup(
             guard.config.general.reifu_path.clone(),
         )
     };
-    run_blocking(move || preview_setup_on_disk(&client, &path, &request)).await
+    let setup_service = setup_manager.service();
+    run_blocking(move || preview_setup_on_disk(&client, &path, &request, &setup_service)).await
 }
 
 fn apply_setup_on_disk(
@@ -1082,10 +1091,95 @@ mod tests {
             .is_empty());
     }
 
+    fn isolated_setup_service(root: &std::path::Path) -> SetupService {
+        use shikiban_infra::exec::{ExecError, ExecOutput, ExecRequest};
+        use shikiban_infra::setup::{
+            HttpClient, HttpResponse, PathRegistry, RegPathValue, SetupCommandRunner, SetupEnv,
+            StreamingOutcome, StreamingRequest,
+        };
+        use std::sync::Arc;
+
+        struct EmptyEnv(std::path::PathBuf);
+        impl SetupEnv for EmptyEnv {
+            fn get_var(&self, name: &str) -> Option<String> {
+                match name {
+                    "PATH" => Some(String::new()),
+                    "PATHEXT" => Some(".EXE;.CMD;.BAT".into()),
+                    "USERPROFILE" | "LOCALAPPDATA" | "APPDATA" | "ProgramFiles"
+                    | "ProgramFiles(x86)" => Some(self.0.display().to_string()),
+                    _ => None,
+                }
+            }
+            fn set_path(&self, _: &str) {}
+            fn canonical_file(&self, path: &std::path::Path) -> Option<String> {
+                path.is_file()
+                    .then(|| OsFsProbe.canonicalize(path.to_str()?).ok())
+                    .flatten()
+            }
+            fn dir_exists(&self, path: &str) -> bool {
+                std::path::Path::new(path).is_dir()
+            }
+            fn directory_names(&self, _: &std::path::Path) -> Vec<String> {
+                Vec::new()
+            }
+        }
+        struct EmptyReg;
+        impl PathRegistry for EmptyReg {
+            fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError> {
+                Ok(None)
+            }
+            fn read_user_path(&self) -> Result<Option<RegPathValue>, UiError> {
+                Ok(None)
+            }
+            fn write_user_path(&self, _: &RegPathValue) -> Result<(), UiError> {
+                Ok(())
+            }
+            fn broadcast_environment_change(&self) -> Result<(), UiError> {
+                Ok(())
+            }
+        }
+        struct NoopHttp;
+        impl HttpClient for NoopHttp {
+            fn get(
+                &self,
+                _: &str,
+                _: std::time::Duration,
+                _: usize,
+            ) -> Result<HttpResponse, UiError> {
+                Err(UiError::new(ErrorCode::SetupFailed, "disabled"))
+            }
+        }
+        struct NoopRunner;
+        impl SetupCommandRunner for NoopRunner {
+            fn run_capture(&self, _: &ExecRequest) -> Result<ExecOutput, ExecError> {
+                Ok(ExecOutput {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+            fn run_streaming(
+                &self,
+                _: &StreamingRequest,
+                _: &std::sync::atomic::AtomicBool,
+                _: &mut dyn FnMut(&str),
+            ) -> Result<StreamingOutcome, ExecError> {
+                Ok(StreamingOutcome::Exited(Some(1)))
+            }
+        }
+        SetupService::with_deps(
+            Arc::new(EmptyEnv(root.to_path_buf())),
+            Arc::new(EmptyReg),
+            Arc::new(NoopHttp),
+            Arc::new(NoopRunner),
+        )
+    }
+
     #[test]
     fn nested_setup_previews_and_requires_confirmation_for_new_and_init() {
         for kind in [SetupKind::New, SetupKind::Init] {
             let tmp = tempdir().unwrap();
+            let setup_service = isolated_setup_service(tmp.path());
             let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
             let target = join_child_path(&parent, "child");
             let mut request = setup_request(&parent, "child");
@@ -1099,8 +1193,16 @@ mod tests {
             let git = isolated_git();
             let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
 
-            let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+            let preview = preview_setup_on_disk(&reifu, exe, &request, &setup_service).unwrap();
             assert_eq!(preview.parent_repo, None);
+            assert_eq!(
+                preview
+                    .missing_tools
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["Rust"]
+            );
             git.init(&git_exe, &parent).unwrap();
 
             fs::remove_file(&args_file).unwrap();
@@ -1110,7 +1212,7 @@ mod tests {
             assert!(!args_file.exists());
             assert!(!std::path::Path::new(&target).join(".git").exists());
 
-            let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+            let preview = preview_setup_on_disk(&reifu, exe, &request, &setup_service).unwrap();
             assert!(preview.report.dry_run);
             assert_eq!(preview.parent_repo.as_deref(), Some(parent.as_str()));
 
@@ -1128,7 +1230,7 @@ mod tests {
             assert!(std::path::Path::new(&target).join(".git").is_dir());
             if kind == SetupKind::Init {
                 assert_eq!(
-                    preview_setup_on_disk(&reifu, exe, &request)
+                    preview_setup_on_disk(&reifu, exe, &request, &setup_service)
                         .unwrap()
                         .parent_repo,
                     None
@@ -1141,6 +1243,7 @@ mod tests {
     fn nested_setup_detects_broken_parent_git_file() {
         // 仕様 3.4: 親の `.git` が壊れていても存在すれば検出する。
         let tmp = tempdir().unwrap();
+        let setup_service = isolated_setup_service(tmp.path());
         let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
         fs::write(tmp.path().join(".git"), "not a gitdir pointer\n").unwrap();
         let args_file = tmp.path().join("args.json");
@@ -1149,7 +1252,7 @@ mod tests {
         let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
         let request = setup_request(&parent, "child");
 
-        let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+        let preview = preview_setup_on_disk(&reifu, exe, &request, &setup_service).unwrap();
         assert_eq!(preview.parent_repo.as_deref(), Some(parent.as_str()));
 
         let _ = fs::remove_file(&args_file);

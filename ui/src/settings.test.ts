@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { detectExecutables, onExecutablesDetected, type SettingsInput } from "./api";
-import { executableSection, validateSettings } from "./settings";
+import { detectExecutables, onExecutablesDetected, type ConfigResponse, type SettingsInput } from "./api";
+import { executableSection, showSettings, validateSettings } from "./settings";
 
 const settings: SettingsInput = {
   general: { reifu_path: "", git_path: "", launcher: "console", workspace_dirs: [] },
@@ -36,10 +36,27 @@ vi.mock("./api", () => ({
 class TestElement extends EventTarget {
   children: TestElement[] = [];
   textContent = "";
+  value = "";
+  type = "";
+  className = "";
+  checked = false;
   disabled = false;
+  rows = 0;
   append(...children: TestElement[]) { this.children.push(...children); }
   replaceChildren(...children: TestElement[]) { this.children = children; }
   setAttribute() {}
+  add() {}
+  showModal() {}
+  close() { this.dispatchEvent(new Event("close")); }
+  remove() {}
+  find(predicate: (el: TestElement) => boolean): TestElement | undefined {
+    if (predicate(this)) return this;
+    for (const child of this.children) {
+      const found = child.find(predicate);
+      if (found) return found;
+    }
+    return undefined;
+  }
 }
 
 it("renders executable sources and disables rescanning while a search runs", async () => {
@@ -77,6 +94,41 @@ it("renders executable sources and disables rescanning while a search runs", asy
     await vi.waitFor(() => expect(button?.disabled).toBe(false));
     dialog.dispatchEvent(new Event("close"));
     expect(unlisten).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("includes a Setup button in settings that closes settings and opens setup", () => {
+  const body = new TestElement();
+  vi.stubGlobal("document", { body, createElement: () => new TestElement() });
+  vi.stubGlobal("Option", class { constructor(public text: string, public value: string) {} });
+  try {
+    vi.mocked(onExecutablesDetected).mockResolvedValue(vi.fn());
+    vi.mocked(detectExecutables).mockResolvedValue(undefined);
+    const onOpenSetup = vi.fn();
+    const response: ConfigResponse = {
+      config: {
+        version: 1,
+        general: { reifu_path: "", git_path: "", launcher: "windows_terminal", workspace_dirs: [] },
+        tree: { hidden: [".git"] },
+        prompts: { phase0: "p0", add_feature: "af" },
+        agents: [],
+        editors: [],
+      },
+      config_error: null,
+      state_warning: null,
+      config_path: "C:\\Users\\me\\AppData\\Roaming\\shikiban\\config.toml",
+      default_agent: "claude",
+      new_defaults: { parent: "", preset: "", agent: "" },
+      run_defaults: { implementer: "claude", reviewer: "codex", no_review: false, notify: true },
+      reifu_available: true,
+    };
+    showSettings(response, onOpenSetup);
+    const setupBtn = body.find((el) => el.textContent === "セットアップ")!;
+    expect(setupBtn).toBeDefined();
+    setupBtn.dispatchEvent(new Event("click"));
+    expect(onOpenSetup).toHaveBeenCalledOnce();
   } finally {
     vi.unstubAllGlobals();
   }

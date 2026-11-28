@@ -14,12 +14,12 @@ use shikiban_core::path_policy::is_local_absolute_path;
 use shikiban_core::setup::{
     build_git_config_get_args, build_git_config_set_args, build_npm_install_gemini_args,
     build_rustup_toolchain_args, build_vswhere_args, build_winget_install_args, evaluate_setup,
-    has_missing_required, is_winget_success_exit_code, setup_item_spec, validate_git_user_email,
-    validate_git_user_name, AgentProbe, GitConfigKey, GitIdentityProbe, InstallMethod, NodeProbe,
-    ReifuArch, RustProbe, SetupCheckReport, SetupItemId, SetupItemState, SetupItemStatus,
-    SetupProbeResult, WingetPackage, DEFAULT_INSTALL_TIMEOUT_SECS, INSTALL_CANCELLED_REASON,
-    NPM_UNAVAILABLE_REASON, POST_INSTALL_NOT_FOUND_REASON, REIFU_DOWNLOAD_TIMEOUT_SECS,
-    WINGET_UNAVAILABLE_REASON,
+    has_missing_required, is_winget_success_exit_code, required_items_for_preset, setup_item_spec,
+    validate_git_user_email, validate_git_user_name, AgentProbe, GitConfigKey, GitIdentityProbe,
+    InstallMethod, MissingPresetTool, NodeProbe, ReifuArch, RustProbe, SetupCheckReport,
+    SetupItemId, SetupItemState, SetupItemStatus, SetupProbeResult, WingetPackage,
+    DEFAULT_INSTALL_TIMEOUT_SECS, INSTALL_CANCELLED_REASON, NPM_UNAVAILABLE_REASON,
+    POST_INSTALL_NOT_FOUND_REASON, REIFU_DOWNLOAD_TIMEOUT_SECS, WINGET_UNAVAILABLE_REASON,
 };
 
 use crate::exec::{
@@ -224,6 +224,39 @@ impl SetupService {
     /// 全項目を確認して判定結果レポートを返す（005 §3.2）。
     pub fn check_all(&self, config: &Config) -> SetupCheckReport {
         evaluate_setup(&self.probe(config))
+    }
+
+    /// 選んだプリセットに必要な任意ツールのうち不足しているものを確認して返す（005 §3.9）。
+    /// 表にないプリセット（`minimal` や独自プリセット）は空を返し、外部コマンドを起動しない。
+    pub fn missing_tools_for_preset(&self, preset: &str) -> Vec<MissingPresetTool> {
+        let required = required_items_for_preset(preset);
+        if required.is_empty() {
+            return Vec::new();
+        }
+        let mut missing = Vec::new();
+        for id in required {
+            let present = match id {
+                SetupItemId::Rust => {
+                    self.resolve_program("cargo.exe").is_some()
+                        && self.resolve_program("rustup.exe").is_some()
+                        && self.check_msvc_tools()
+                }
+                SetupItemId::Go => self.resolve_program("go.exe").is_some(),
+                SetupItemId::NodeJs => {
+                    self.resolve_program("node.exe").is_some()
+                        && self.resolve_program("npm").is_some()
+                }
+                _ => true,
+            };
+            if !present {
+                let spec = setup_item_spec(id);
+                missing.push(MissingPresetTool {
+                    id,
+                    label: spec.label.to_string(),
+                });
+            }
+        }
+        missing
     }
 
     /// Git のグローバルな名前とメールアドレスを検証して設定し、最新の確認結果を返す（005 §3.5）。

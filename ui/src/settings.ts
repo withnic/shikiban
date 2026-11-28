@@ -98,7 +98,7 @@ export function executableSection(dialog: HTMLDialogElement): HTMLFieldSetElemen
   return section;
 }
 
-export function showSettings(response: ConfigResponse): void {
+export function showSettings(response: ConfigResponse, onOpenSetup?: () => void): void {
   const dialog = openDialog("設定");
   const executables = executableSection(dialog);
   let busy = false;
@@ -177,8 +177,12 @@ export function showSettings(response: ConfigResponse): void {
     }, true);
     const open = dialogButton("設定ファイルを開く", () => run(openConfigFile));
     const reload = dialogButton("再読み込み", () => run(async () => render(await reloadConfig())));
+    const setup = dialogButton("セットアップ", () => {
+      dialog.close();
+      onOpenSetup?.();
+    });
     const close = dialogButton("閉じる", () => dialog.close());
-    const buttons = [open, reload, close, save];
+    const buttons = [setup, open, reload, close, save];
     function setBusy(value: boolean): void {
       busy = value;
       form.disabled = value || config_error !== null;

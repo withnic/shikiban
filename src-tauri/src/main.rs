@@ -6,6 +6,7 @@ mod error;
 mod executables;
 mod runs;
 mod settings;
+mod setup;
 
 fn main() {
     if let Err(err) = app::run() {

@@ -81,6 +81,9 @@ pub async fn save_config(settings: SettingsInput, app: AppHandle) -> CommandResu
             let _ = app.emit("config-changed", response);
         })?;
         crate::executables::schedule(&app, response.config.clone())?;
+        if app.try_state::<crate::setup::SetupManager>().is_some() {
+            crate::setup::schedule_check(&app, response.config.clone())?;
+        }
         Ok(response)
     })
     .await
@@ -104,6 +107,9 @@ fn reload_and_detect<R: tauri::Runtime>(
     let response = reload(runtime);
     let _ = app.emit("config-changed", &response);
     crate::executables::schedule(app, response.config.clone())?;
+    if app.try_state::<crate::setup::SetupManager>().is_some() {
+        crate::setup::schedule_check(app, response.config.clone())?;
+    }
     Ok(response)
 }
 

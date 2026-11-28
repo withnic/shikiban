@@ -57,6 +57,7 @@ export function showSetupDialog(
   dir: string | null,
   onApplied: (result: SetupResult) => void,
   onGitInitialized: (project: string) => void,
+  onOpenFirstRunSetup?: () => void,
 ): void {
   const title = dir === null ? "New" : "reifu を導入";
   const dialog = openDialog(title);
@@ -152,9 +153,22 @@ export function showSetupDialog(
       }
       case "preview": {
         const { report, parent_repo } = step.preview;
+        const missingTools = step.preview.missing_tools ?? [];
         dialog.append(dialogText("p", report.root));
         let checkbox: HTMLInputElement | undefined;
         const submit = dialogButton(dir === null ? "作成" : "導入", () => void apply(checkbox?.checked ?? false), true);
+        if (missingTools.length > 0) {
+          const toolNames = missingTools.map((tool) => tool.label).join("・");
+          const toolWarning = document.createElement("div");
+          toolWarning.className = "reifu-warnings-alert setup-preset-warning";
+          toolWarning.setAttribute("role", "status");
+          const warningText = dialogText("p", `このプリセットのランには ${toolNames} が要ります`);
+          const openSetupBtn = dialogButton("セットアップを開く", () => {
+            onOpenFirstRunSetup?.();
+          });
+          toolWarning.append(warningText, openSetupBtn);
+          dialog.append(toolWarning);
+        }
         if (parent_repo !== null) {
           const warning = dialogText(
             "p",

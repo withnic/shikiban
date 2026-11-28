@@ -163,6 +163,32 @@ pub fn plan_agent(
     }
 }
 
+/// セットアップ画面の「ターミナルで起動」用の `LaunchPlan` を組み立てる（005 §3.8）。
+///
+/// 作業ディレクトリは `%USERPROFILE%`（正規化済みのローカル絶対パス）に固定し、
+/// 最初の指示（`prompt`）は渡さない。
+pub fn plan_agent_for_login(
+    agent: &AgentDef,
+    resolved_program: &str,
+    user_profile: &str,
+    launcher: LauncherKind,
+    wt_available: bool,
+) -> Result<LaunchPlan, LaunchError> {
+    if validate_local_absolute_path(user_profile).is_err() {
+        return Err(LaunchError::PathOutsideRoot(user_profile.to_string()));
+    }
+    plan_agent(
+        agent,
+        None,
+        &Prompts::default(),
+        resolved_program,
+        user_profile,
+        user_profile,
+        launcher,
+        wt_available,
+    )
+}
+
 /// エディター起動用の `LaunchPlan` を組み立てる。
 ///
 /// 引数は `editor.command[1..]` の末尾に `project` を追加する。

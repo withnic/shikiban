@@ -7,9 +7,9 @@
 * **プリセット**: `rust-cli`（reifu 側の管理。workflow は Tauri と UI に合わせて Phase 1 で調整する。スタックは以下のとおり）
 * **言語 / ランタイム**: Rust（stable、edition 2021）＋ Tauri 2。UI は TypeScript ＋ Vite（UI フレームワークなし）。Node.js 20.19 以降の 20 系または 22.12 以降。
 * **OS**: Windows 10 22H2 以降 / Windows 11（x64）。WebView2 ランタイム。実行時に使う外部コマンド: `reifu.exe`、`git.exe`、`wt.exe`（なければコンソール）、各エージェントとエディター。
-* **主なクレート**: `tauri`、`tauri-plugin-single-instance`、`tauri-plugin-dialog`、`serde` / `serde_json` / `toml`、`dunce`、`thiserror`、`windows-sys`（`CREATE_NO_WINDOW` などのフラグ用、必要な場合のみ）。テスト用に `tempfile`、`junction`。
+* **主なクレート**: `tauri`、`tauri-plugin-single-instance`、`tauri-plugin-dialog`、`serde` / `serde_json` / `toml`、`dunce`、`thiserror`、`windows-sys`（`CREATE_NO_WINDOW`・`WM_SETTINGCHANGE`・App Execution Alias 検査用）、`ureq` / `sha2` / `zip` / `winreg`（セットアップの reifu 取得・SHA-256 検証・展開・`PATH` 読み書き用）。テスト用に `tempfile`、`junction`。
 * **リンター / フォーマッター**: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run typecheck`（`tsc --noEmit`）。
-* **データストア / 外部連携**: ローカルファイルのみ（`%APPDATA%\shikiban\config.toml` / `state.json`）。プロジェクトへの書き込みは reifu と Git を通してだけ行う。
+* **データストア / 外部連携**: ローカルファイル（`%APPDATA%\shikiban\config.toml` / `state.json`）およびセットアップ導入時の `%LOCALAPPDATA%\Programs\reifu\reifu.exe`・`HKCU\Environment` の `Path`。プロジェクトへの書き込みは reifu と Git を通してだけ行う。
 * **テストフレームワーク**: `cargo test`（Rust）、`vitest`（UI の純粋なロジック）。
 * **依存のバージョン**: 追加するクレート・npm パッケージは、その時点の最新の安定版を正確なバージョンで指定し、`Cargo.lock` と `package-lock.json` をコミットする。初回の取得にはネットワークが必要（`.reifu.jsonc` の `sandbox.network_access` は `true`）。
 
@@ -44,22 +44,27 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `reifu` | reifu の引数の組み立てと、JSON / NDJSON の型と解析、終了コードの意味づけ、ランの表示状態のリデューサー |
 |  | `git` | Git の引数の組み立てと、`status --porcelain -z` の解析 |
 |  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
+|  | `setup` | セットアップ項目の定数表、状態判定（`evaluate_setup`）、winget / npm / rustup / vswhere / `git config` の引数組み立て、Git 名前・メール検証、reifu リリース選択・URL/リダイレクト許可ホスト・チェックサム・zip パス検証、`PATH` 合成・追加 |
 | `shikiban-infra` | `store` | 設定・状態ファイルの読み書き（アトミックな置き換え）。保存先のディレクトリは引数で受ける |
 |  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトの列挙 |
-|  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
+|  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
-| `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認 |
+|  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト） |
+| `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認、起動時バックグラウンド検出（実行ファイル・セットアップ） |
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
 |  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
-| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面 |
+|  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
+|  | `setup` | 起動時のセットアップ確認・単体/まとめて導入の排他制御と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
+| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
+* `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
 
 ## 3. ディレクトリ構成
 
@@ -76,21 +81,23 @@ shikiban/
 ├── tsconfig.json
 ├── crates/
 │   ├── shikiban-core/
-│   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,error}.rs
+│   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
 │   │   ├── src/{lib,store,fs,exec,launch,reifu_client,git_client}.rs
+│   │   ├── src/setup/{mod,registry,reifu_download,runner}.rs
 │   │   └── tests/{fixtures/, *.rs}
-│   └── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
+│   ├── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
+│   └── fake-winget/           # テスト専用の偽 winget（配布物に含めない）
 ├── src-tauri/
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/
-│   └── src/{main,app,commands,runs,settings,error}.rs
+│   └── src/{main,app,commands,executables,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
-│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,commit_dialog,run_view,settings,toast}.ts
+│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,commit_dialog,run_view,settings,first_run_setup,toast}.ts
 │       └── *.test.ts
 ├── docs/
 │   ├── design/
@@ -103,17 +110,17 @@ shikiban/
 ## 4. セキュリティ境界・環境差異
 
 * **ファイル操作境界**:
-  * shikiban 自身が書き込むのは設定ディレクトリ（`%APPDATA%\shikiban\`）だけ。プロジェクトへの変更は reifu（`new` / `init` / `sync` / `link` / `run`）と Git（`init` / `add` / `commit`）に任せ、どれもユーザーの確認後にだけ実行する。
-  * ツリーの列挙とエージェントの作業ディレクトリは、正規化後にプロジェクトの内側であることを確かめる。シンボリックリンク・ジャンクションでプロジェクトの外に出るものは開かない。
-  * テストは実際の `%APPDATA%` に書かない。保存先は引数で渡し、テストでは `tempfile` のディレクトリを使う。
+  * shikiban 自身が書き込むのは、設定ディレクトリ（`%APPDATA%\shikiban\`）に加えて、ユーザーがセットアップ画面で reifu の「入れる」を押したときの `%LOCALAPPDATA%\Programs\reifu\`（SHA-256 と zip パス検証が完了したあとに一時ファイルからアトミック置換で `reifu.exe` を配置）と `HKCU\Environment` の `Path`（値の種類 `REG_EXPAND_SZ` / `REG_SZ` を保ったまま末尾に追加し `WM_SETTINGCHANGE` を送信）だけ。Git のグローバル設定（`~/.gitconfig`）は Git 自身に書かせる。プロジェクトへの変更は reifu（`new` / `init` / `sync` / `link` / `run`）と Git（`init` / `add` / `commit`）に任せ、どれもユーザーの確認後にだけ実行する。
+  * ツリーの列挙とエージェントの作業ディレクトリは、正規化後にプロジェクトの内側であることを確かめる。シンボリックリンク・ジャンクションでプロジェクトの外に出るものは開かない。**唯一の例外**はセットアップ画面の「ターミナルで起動」ボタン（`setup_launch_agent`、仕様 005 §3.8）だけで、作業ディレクトリを `%USERPROFILE%` に固定し、最初の指示なしで起動する（UI からパスや引数は受け取らない）。
+  * テストは実際の `%APPDATA%`・`%LOCALAPPDATA%\Programs\reifu\`・Windows レジストリ・実プロセスの `PATH` に書かない。保存先や環境・レジストリ・HTTP 通信・子プロセス実行は引数または trait で差し替える。
 * **子プロセス**:
   * `std::process::Command` に配列で渡し、シェルを使わない（02 §3）。`.cmd` / `.bat` だけ `cmd.exe /d /c` で包み、危険文字を拒否する。Rust 標準ライブラリの BatBadBut 対策（1.77.2 以降）にも頼るが、それだけに任せない。
-  * reifu と Git は `CREATE_NO_WINDOW` で起動し、stdout と stderr を別スレッドで最後まで読み続ける（reifu の背圧の仕様に合わせる）。
-  * Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` に限る。`push` / `reset` / `checkout` / `clean` などを組み立てる関数を作らない。
+  * reifu と Git、セットアップ導入コマンド（winget / npm / rustup / vswhere）は `CREATE_NO_WINDOW` で起動し、stdout と stderr を別スレッドで最後まで読み続ける（reifu の背圧の仕様に合わせる）。セットアップ導入で外から入る値は検証済みの Git の名前・メールアドレスのみで、他のコマンド・パッケージ ID・引数はすべて定数に固定する。
+  * Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` と、セットアップ時の `config --global --get` / `config --global`（`user.name`・`user.email` のみ）に限る。`push` / `reset` / `checkout` / `clean` などを組み立てる関数を作らない。
   * New・導入では、ジャンクションを解決した対象の直下に `.git` がなければ、ドライブのルートまで最も近い親の `.git` ファイルまたはディレクトリを探す。プレビューで親を表示し、適用時にも reifu の起動前に再検査する。入れ子になる場合はユーザーの確認を必須とする。
-* **Tauri の権限**:
-  * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ。プロセス起動とファイル読み取りはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
-  * CSP は `default-src 'self'`。外部の URL は読み込まない。
+* **Tauri の権限・ネットワーク境界**:
+  * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ。プロセス起動・ファイル読み取り・reifu ダウンロードはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
+  * CSP は `default-src 'self'` のまま変えない。外部への HTTPS 通信は Rust 側（`shikiban-infra::setup::reifu_download`）の reifu 取得のみとし、許可ホスト 4 種（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）への接続・リダイレクトのみを許可し、SHA-256 検証が完了するまでディスクに書かない。
 * **OS / WSL 差異**:
   * パスは Windows 形式で扱い、`\\?\` は `dunce` で外す。UNC（`\\wsl$` を含む）は MVP では拒否する。
   * 生成・編集するファイルは UTF-8（BOM なし）・LF。
@@ -178,3 +185,7 @@ shikiban/
 * `2026-11-29`: Phase 9（初回起動時のセットアップの確認・導入基盤）では、reifu の HTTPS 取得に `ureq`（`default-features = false, features = ["rustls", "gzip"]`、OpenSSL 非依存の同期クライアントで自動リダイレクトを無効化してホップごとに許可ホストを検査）、SHA-256 照合に `sha2`、zip 展開に `zip`（`default-features = false, features = ["deflate-flate2"]` で余計な C 圧縮依存を排除）、Windows レジストリ `Path` 読み書きに `winreg`（`REG_SZ` / `REG_EXPAND_SZ` の型を保持）、`WM_SETTINGCHANGE` 送信に `windows-sys` を採用した。`ureq` の rustls ルート証明書バンドル `webpki-roots` が使用する `CDLA-Permissive-2.0` はコピーレフト義務のないデータ用パーミッシブライセンスであり、`THIRD_PARTY_LICENSES.md` への同梱で MIT 配布と両立するため `about.toml` の `accepted` に追加した。
 * `2026-11-29`: Phase 9 で reifu のダウンロード通信をフロントエンドではなく Rust 側（`shikiban-infra::setup`）に限定した理由は、UI の CSP を `default-src 'self'` のまま変えずに保てること、リダイレクト先のホスト許可表・5 分の全体上限・100 MB の展開上限・SHA-256 検証・zip パストラバーサル検査をすべて Rust 側で一貫して強制し、検証完了までディスクへ一切書き込まないためである。また `crates/fake-winget` を `fake-reifu` と同じワークスペース内テスト専用バイナリとして追加し、本物の winget・レジストリ・環境変数・GitHub に触れずに導入フローを結合テストできるようにした。
 * `2026-11-29`: Windows 10/11 の `%LOCALAPPDATA%\Microsoft\WindowsApps\` に配置される `winget.exe` や `wt.exe` は MSIX の App Execution Alias（`IO_REPARSE_TAG_APPEXECLINK = 0x8000001B`）であり、通常の `CreateFileW` を伴う `dunce::canonicalize` が `ERROR_CANT_ACCESS_FILE`（1920）で失敗する。`shikiban-infra::exec::canonical_local_file` では通常のファイル解決に失敗した場合に限り、ワイルドカード・UNC を拒否したうえで親ディレクトリを正規化し、`FindFirstFileW` で厳密に `FILE_ATTRIBUTE_REPARSE_POINT` かつ非ディレクトリかつ `dwReserved0 == IO_REPARSE_TAG_APPEXECLINK` であることを確認して解決する（壊れたシンボリックリンクやジャンクションは従来どおり拒否する）。
+* `2026-11-29`: Phase 10 の起動時セットアップ確認は `app.setup` でバックグラウンド実行し（起動を待たせない）、結果を `SetupManager` にキャッシュしたうえで `setup-checked` イベントを送る。UI は `onSetupChecked` / `onSetupState` を購読した直後に `setup_get_status` で直近キャッシュも参照するため、起動イベントが購読より先に届いても取りこぼさず、二重確認も発生しない。自動オープンは UI 側のメモリ上フラグで 1 セッション 1 回に限り（`state.json` には保存しない）、必須が欠けている間はプロジェクト画面上部に案内バナーを出し続ける。
+* `2026-11-29`: Phase 10 の「足りない必須の項目をまとめて入れる」（`setup_install_required`）は、フォーム入力が必要な `GitIdentity` やユーザーが契約・利用するものを個別に選ぶ AI エージェント行を除き、自動導入できる必須項目（`Git` → `reifu`）を表の上から順に 1 つずつ実行する。導入のたびに `SetupService` が `PATH` を取り直して項目を再確認し、`src-tauri` が 003 の `executables::schedule` も再実行して設定画面・メイン画面の検出状態と同期する。
+* `2026-11-29`: Phase 10 のエージェントログイン起動（仕様 005 §3.8）は、通常の `launch_agent` と分離した専用 IPC `setup_launch_agent(agent_id)` と `shikiban_core::launch::plan_agent_for_login` として実装した。`agent_id` は内蔵セットアップ対象 4 種のみを許可し、作業ディレクトリは `%USERPROFILE%` に固定、最初の指示（`PromptKind`）は型レベルで渡せない構造にして、プロジェクト内作業ディレクトリ制約の例外をこのボタンだけに閉じ込めた。
+* `2026-11-29`: Phase 10 の New・導入プレビュー（仕様 005 §3.9）では `SetupPreview.missing_tools` にプリセット不足ツールを載せ、UI は「このプリセットのランには <ツール> が要ります」と「セットアップを開く」ボタンを表示しつつ作成・導入自体は止めない。`SetupService::missing_tools_for_preset` は表にないプリセット（`minimal` や独自プリセット）で外部コマンドを起動せず即座に空配列を返す。

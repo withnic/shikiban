@@ -20,6 +20,8 @@ export const ERROR_LABELS: Record<ErrorCode, string> = {
   busy: "別の操作を実行中です",
   timeout: "操作がタイムアウトしました",
   storage_failed: "ファイルの保存に失敗しました",
+  setup_failed: "セットアップの処理に失敗しました",
+  cancelled: "操作を中止しました",
 };
 
 export interface FormattedError {

@@ -346,6 +346,38 @@ pub fn required_items_for_preset(preset: &str) -> Vec<SetupItemId> {
         .collect()
 }
 
+/// プリセットに必要なツールのうち不足している 1 項目（005 §3.9）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingPresetTool {
+    pub id: SetupItemId,
+    pub label: String,
+}
+
+/// セットアップ画面で扱う内蔵エージェント ID かどうかを返す（005 §3.2・§3.8）。
+pub fn is_setup_agent_id(agent_id: &str) -> bool {
+    SETUP_ITEMS
+        .iter()
+        .any(|spec| spec.agent_id == Some(agent_id))
+}
+
+/// 「足りない必須の項目をまとめて入れる」で自動導入する対象を表の上から順に返す（005 §3.3）。
+/// フォーム入力の `GitIdentity` や利用者が選ぶ AI エージェント行は含めない。
+pub fn installable_missing_required_items(report: &SetupCheckReport) -> Vec<SetupItemId> {
+    report
+        .items
+        .iter()
+        .filter(|item| {
+            item.requirement == SetupRequirement::Required
+                && setup_item_spec(item.id).install != InstallMethod::GitIdentityForm
+                && matches!(
+                    item.status,
+                    SetupItemStatus::Missing | SetupItemStatus::Failed
+                )
+        })
+        .map(|item| item.id)
+        .collect()
+}
+
 /// 各行の状態（005 §3.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

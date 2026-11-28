@@ -3,11 +3,19 @@ import { dialogButton, dialogText, openDialog } from "./dialog";
 import { renderRunView, showRunDialog } from "./run_view";
 import { showSettings } from "./settings";
 import {
+  applyFirstRunReport,
+  createFirstRunLifecycleState,
+  renderSetupBanner,
+  showFirstRunSetupDialog,
+} from "./first_run_setup";
+import {
   type AgentDef,
   type Config,
   type ConfigResponse,
   type RunDefaults,
   type RunUpdate,
+  type SetupCheckReport,
+  type SetupStateEvent,
   cancelRun,
   cancelRunsAndExit,
   type NewDefaults,
@@ -26,12 +34,15 @@ import {
   onRunUpdated,
   onRunWarning,
   onRunCloseRequested,
+  onSetupChecked,
+  onSetupState,
   pickProjectFolder,
   reifuLink,
   reifuSync,
   removeProject,
   selectProject,
   setDefaultAgent,
+  setupGetStatus,
 } from "./api";
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
@@ -74,6 +85,7 @@ function getRequiredElement<T extends HTMLElement>(id: string): T {
 
 const configErrorBanner = getRequiredElement<HTMLDivElement>("config-error-banner");
 const stateWarningBanner = getRequiredElement<HTMLDivElement>("state-warning-banner");
+const setupIncompleteBanner = getRequiredElement<HTMLDivElement>("setup-incomplete-banner");
 const addProjectBtn = getRequiredElement<HTMLButtonElement>("add-project-btn");
 const settingsBtn = getRequiredElement<HTMLButtonElement>("settings-btn");
 const newProjectBtn = getRequiredElement<HTMLButtonElement>("new-project-btn");
@@ -96,6 +108,8 @@ const cancelingRuns = new Set<string>();
 const treeStore: TreeStateStore = new Map();
 const reifuStore: ReifuStateStore = new Map();
 const contextMenu = new ContextMenuController();
+const firstRunState = createFirstRunLifecycleState();
+let latestSetupStateEvent: SetupStateEvent | null = null;
 
 function getSelectedProject(): ProjectListItem | null {
   return findSelectedProject(currentProjects, currentSelected);
@@ -200,12 +214,76 @@ function refreshAfterWrite(project: string): void {
 }
 
 function openSetup(dir: string | null): void {
-  showSetupDialog(newDefaults, dir, (result) => {
-    newDefaults = result.new_defaults;
-    latestListRequestId++;
-    applyProjectList(result.projects);
-    if (result.projects.selected !== null) refreshAfterWrite(result.projects.selected);
-  }, refreshAfterWrite);
+  showSetupDialog(
+    newDefaults,
+    dir,
+    (result) => {
+      newDefaults = result.new_defaults;
+      latestListRequestId++;
+      applyProjectList(result.projects);
+      if (result.projects.selected !== null) refreshAfterWrite(result.projects.selected);
+    },
+    refreshAfterWrite,
+    () => openFirstRunSetup(),
+  );
+}
+
+function syncReifuAvailabilityFromSetup(report: SetupCheckReport): void {
+  const reifuItem = report.items.find((item) => item.id === "reifu");
+  if (reifuItem === undefined) return;
+  const reifuOk = reifuItem.status === "ok";
+  if (newProjectBtn.disabled === reifuOk) {
+    newProjectBtn.disabled = !reifuOk;
+    newProjectBtn.title = reifuOk ? "" : "reifu.exe が見つかりません";
+  }
+}
+
+function handleFirstRunReport(report: SetupCheckReport, stateEvent?: SetupStateEvent): void {
+  if (stateEvent !== undefined) {
+    latestSetupStateEvent = stateEvent;
+  } else {
+    latestSetupStateEvent = {
+      installing_item: latestSetupStateEvent?.installing_item ?? null,
+      batch_running: latestSetupStateEvent?.batch_running ?? false,
+      report,
+    };
+  }
+  syncReifuAvailabilityFromSetup(report);
+  const decision = applyFirstRunReport(firstRunState, report);
+  renderSetupBanner(setupIncompleteBanner, report, () => openFirstRunSetup());
+  if (decision.shouldAutoOpen) {
+    openFirstRunSetup();
+  }
+}
+
+function openFirstRunSetup(): void {
+  if (firstRunState.dialogOpen) return;
+  firstRunState.startupHandled = true;
+  firstRunState.dialogOpen = true;
+  showFirstRunSetupDialog({
+    initialState: latestSetupStateEvent,
+    onReportChange: (report) => {
+      latestSetupStateEvent = {
+        installing_item: latestSetupStateEvent?.installing_item ?? null,
+        batch_running: latestSetupStateEvent?.batch_running ?? false,
+        report,
+      };
+      firstRunState.latestReport = report;
+      syncReifuAvailabilityFromSetup(report);
+      renderSetupBanner(setupIncompleteBanner, report, () => openFirstRunSetup());
+    },
+    onAgentLaunched: (result) => {
+      showToast(toastContainer, `${result.name} を起動しました`, "info");
+    },
+    onClose: () => {
+      firstRunState.dialogOpen = false;
+      const project = getSelectedProject();
+      if (project !== null && !project.missing) {
+        void refreshProjectStatus(project.path, true, true);
+      }
+      void getConfig().then(applyConfigResponse).catch(reportError);
+    },
+  });
 }
 
 async function handleGitInit(project: string): Promise<void> {
@@ -861,8 +939,12 @@ async function init(): Promise<void> {
     onRunCloseRequested(confirmClose),
     onRunWarning(reportError),
     onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
+    onSetupChecked((report) => { handleFirstRunReport(report); }),
+    onSetupState((event) => { handleFirstRunReport(event.report, event); }),
   ]).catch(reportError);
-  settingsBtn.addEventListener("click", () => { void getConfig().then(showSettings).catch(reportError); });
+  settingsBtn.addEventListener("click", () => {
+    void getConfig().then((response) => showSettings(response, () => openFirstRunSetup())).catch(reportError);
+  });
   newProjectBtn.addEventListener("click", () => openSetup(null));
   addProjectBtn.addEventListener("click", () => {
     void handleAddProject();
@@ -881,6 +963,15 @@ async function init(): Promise<void> {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
   }
+
+  // 起動時のセットアップ確認がイベント購読より先に終わっていた場合も取りこぼさない。
+  void setupGetStatus()
+    .then((cached) => {
+      if (cached !== null) {
+        handleFirstRunReport(cached.report, cached);
+      }
+    })
+    .catch(reportError);
 
   try {
     const reqId = ++latestListRequestId;

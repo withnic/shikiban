@@ -708,3 +708,68 @@ fn known_locations_table_includes_all_setup_tools_and_reifu_order() {
         );
     }
 }
+
+#[test]
+fn installable_missing_required_items_returns_git_and_reifu_in_table_order() {
+    use shikiban_core::setup::{installable_missing_required_items, is_setup_agent_id};
+
+    let mut probe = complete_probe();
+    probe.git_path = None;
+    probe.reifu_path = None;
+    probe.git_identity = GitIdentityProbe::default();
+    let report = evaluate_setup(&probe);
+    assert_eq!(
+        installable_missing_required_items(&report),
+        vec![SetupItemId::Git, SetupItemId::Reifu]
+    );
+
+    // winget がなければ Git は unavailable となり、reifu のみが対象。
+    probe.winget_path = None;
+    let report_no_winget = evaluate_setup(&probe);
+    assert_eq!(
+        installable_missing_required_items(&report_no_winget),
+        vec![SetupItemId::Reifu]
+    );
+
+    assert!(is_setup_agent_id("claude"));
+    assert!(is_setup_agent_id("codex"));
+    assert!(is_setup_agent_id("antigravity"));
+    assert!(is_setup_agent_id("gemini"));
+    assert!(!is_setup_agent_id("custom"));
+}
+
+#[test]
+fn plan_agent_for_login_sets_userprofile_cwd_and_never_passes_prompt() {
+    use shikiban_core::config::{Config, LauncherKind};
+    use shikiban_core::launch::{plan_agent_for_login, LaunchError, LaunchMode};
+
+    let config = Config::default();
+    let gemini = config.agents.iter().find(|a| a.id == "gemini").unwrap();
+
+    let wt_plan = plan_agent_for_login(
+        gemini,
+        r"C:\Tools\gemini.exe",
+        r"C:\Users\alice",
+        LauncherKind::WindowsTerminal,
+        true,
+    )
+    .unwrap();
+    assert_eq!(wt_plan.mode, LaunchMode::WindowsTerminal);
+    assert_eq!(wt_plan.cwd, r"C:\Users\alice");
+    assert_eq!(wt_plan.program, "wt.exe");
+    assert!(!wt_plan.args.iter().any(|arg| arg == "-i"));
+    assert_eq!(
+        wt_plan.args.last().map(String::as_str),
+        Some(r"C:\Tools\gemini.exe")
+    );
+
+    let unc_err = plan_agent_for_login(
+        gemini,
+        r"C:\Tools\gemini.exe",
+        r"\\server\share\alice",
+        LauncherKind::Console,
+        false,
+    )
+    .unwrap_err();
+    assert!(matches!(unc_err, LaunchError::PathOutsideRoot(_)));
+}
