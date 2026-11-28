@@ -33,6 +33,8 @@ pub struct SetupRequest {
     #[serde(default)]
     pub dir: Option<String>,
     pub preset: String,
+    #[serde(default)]
+    pub allow_nested_repo: bool,
 }
 
 /// 02 §3 の検査を通過した新規作成・導入の実行対象。

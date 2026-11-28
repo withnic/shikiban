@@ -14,6 +14,7 @@ export const ERROR_LABELS: Record<ErrorCode, string> = {
   reifu_not_found: "reifu が見つかりません",
   git_not_found: "Git が見つかりません",
   reifu_failed: "reifu の実行に失敗しました",
+  nested_repo_unconfirmed: "入れ子のリポジトリの作成には確認が必要です",
   git_failed: "Git の実行に失敗しました",
   reifu_bad_output: "reifu の出力を読み取れませんでした",
   busy: "別の操作を実行中です",

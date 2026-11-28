@@ -110,6 +110,7 @@ shikiban/
   * `std::process::Command` に配列で渡し、シェルを使わない（02 §3）。`.cmd` / `.bat` だけ `cmd.exe /d /c` で包み、危険文字を拒否する。Rust 標準ライブラリの BatBadBut 対策（1.77.2 以降）にも頼るが、それだけに任せない。
   * reifu と Git は `CREATE_NO_WINDOW` で起動し、stdout と stderr を別スレッドで最後まで読み続ける（reifu の背圧の仕様に合わせる）。
   * Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` に限る。`push` / `reset` / `checkout` / `clean` などを組み立てる関数を作らない。
+  * New・導入では、ジャンクションを解決した対象の直下に `.git` がなければ、ドライブのルートまで最も近い親の `.git` ファイルまたはディレクトリを探す。プレビューで親を表示し、適用時にも reifu の起動前に再検査する。入れ子になる場合はユーザーの確認を必須とする。
 * **Tauri の権限**:
   * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ。プロセス起動とファイル読み取りはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
   * CSP は `default-src 'self'`。外部の URL は読み込まない。
@@ -148,7 +149,7 @@ shikiban/
 
 * Phase 4 では、入力中の `check_setup_target` がファイルシステム上の作成先を検査する。プレビューと適用はそれぞれ対象とその時点のプリセット一覧を再検査する。新規作成先の存在検査は壊れたリンクも検出する。
 * Git 操作は選択中のプロジェクトを対象とする。プロジェクト直下の `.git`（ディレクトリまたは worktree のファイル）を確認し、親のリポジトリに変更を加えない。設計のコミットはプロジェクト単位の同じ排他ロック内で `git add -A` と `git commit` を順に実行する。コミットに失敗すると Git のエラーを表示し、ステージング済みの変更は Git に残る。
-* Git リポジトリかどうかは、新規作成・導入ではプロジェクト直下の `.git` で、段階の判定では reifu の `runner.git_repo` で決まる。親フォルダーが Git リポジトリの中にあるフォルダーへ「reifu を導入」すると、入れ子のリポジトリができる（親の作業ツリーからは未追跡の埋め込みリポジトリに見える）。MVP ではこのままとし、必要になったら導入前に確認を出す。
+* Git リポジトリかどうかは、新規作成・導入ではプロジェクト直下の `.git` で、段階の判定では reifu の `runner.git_repo` で決まる。新しい入れ子のリポジトリを作る場合、確認画面で親リポジトリを示して同意を得る。
 * Phase 4 の検証環境では Windows Terminal の実行エイリアス `wt.exe` へのアクセスが拒否された。New から Windows Terminal での対話開始までの実機確認は、通常の Windows セッションで行う。
 
 * `2026-11-28`: GUI は Tauri 2。フォルダー選択・多重起動の防止がプラグインでそろい、将来 xterm.js で内蔵ターミナルを足しやすい。egui / Slint は不採用。
@@ -169,3 +170,5 @@ shikiban/
 * `2026-11-28`: `src-tauri` の `get_project_status` / `reifu_sync` / `reifu_link` は `async fn` として実装し、`AppRuntime` の Mutex から設定・クライアントをスナップショットした直後にロックを解放し、`tauri::async_runtime::spawn_blocking` 上で子プロセスを実行する。これにより UI 応答性を保ちつつ同一プロジェクトの並行リクエストで `busy` が機能する。
 * `2026-11-28`: `crates/fake-reifu` はワークスペース内のテスト専用バイナリクレートとし、`shikiban-infra` の結合テストでは `cargo build -p fake-reifu --message-format=json` の出力からバイナリパスを動的に取得して使用する（Tauri の配布バンドルには含めない）。
 * `2026-11-28`: `GitClient::has_head_commit`（`git rev-parse --verify HEAD`）は、非英語ロケール環境でも未コミット初期リポジトリと非 Git リポジトリ・権限エラー（`dubious ownership`）を誤判定しないよう `LC_ALL=C` を付与して実行し、Exit 128 のうち stderr に `needed a single revision` を含む場合のみ `Ok(false)` とする。
+
+* `2026-11-29`: Phase 6 では `.git` の存在を `FsProbe` で確認し、親リポジトリを検出する。Git コマンド、Git の環境変数や `.gitignore` に依存せず、親の `.git` の内容が壊れていても警告する。プレビュー後に親が初期化された場合は適用を拒否し、UI がプレビューを取り直す。

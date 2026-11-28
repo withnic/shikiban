@@ -2,16 +2,17 @@ use std::collections::{HashMap, HashSet};
 
 use shikiban_core::error::ErrorCode;
 use shikiban_core::path_policy::{
-    is_local_absolute_path, is_unc_path, is_within_root, resolve_project_dir, resolve_within_root,
-    validate_local_absolute_path, validate_project_name, FsProbe,
+    find_parent_repo, is_local_absolute_path, is_unc_path, is_within_root, resolve_project_dir,
+    resolve_within_root, validate_local_absolute_path, validate_project_name, FsProbe,
 };
 use shikiban_core::reifu::{
-    args_for_setup, validate_setup_request, Preset, SetupKind, SetupRequest,
+    args_for_setup, validate_setup_request, validate_setup_target, Preset, SetupKind, SetupRequest,
 };
 
 #[derive(Default)]
 struct MockProbe {
     dirs: HashSet<String>,
+    files: HashSet<String>,
     canon: HashMap<String, String>,
 }
 
@@ -29,11 +30,11 @@ impl FsProbe for MockProbe {
     }
 
     fn exists(&self, path: &str) -> bool {
-        self.dirs.contains(&path.to_lowercase())
+        self.is_dir(path) || self.is_file(path)
     }
 
-    fn is_file(&self, _path: &str) -> bool {
-        false
+    fn is_file(&self, path: &str) -> bool {
+        self.files.contains(&path.to_lowercase())
     }
 
     fn is_dir(&self, path: &str) -> bool {
@@ -59,6 +60,7 @@ fn setup_validation_checks_targets_and_preset_before_building_args() {
         name: Some("Demo-1".into()),
         dir: None,
         preset: "rust-cli".into(),
+        allow_nested_repo: false,
     };
     let validated = validate_setup_request(&request, &presets, &probe).unwrap();
     let target = r"C:\work\Demo-1";
@@ -114,6 +116,7 @@ fn setup_validation_checks_targets_and_preset_before_building_args() {
         name: None,
         dir: Some(existing.into()),
         preset: "rust-cli".into(),
+        allow_nested_repo: false,
     };
     let validated = validate_setup_request(&init, &presets, &probe).unwrap();
     assert_eq!(validated.parent, None);
@@ -302,4 +305,71 @@ fn validates_project_names_including_reserved_and_trailing_dot() {
             validate_project_name(invalid).expect_err(&format!("expected invalid name: {invalid}"));
         assert_eq!(err.code, ErrorCode::NameInvalid);
     }
+}
+
+#[test]
+fn finds_nearest_parent_repo_directory() {
+    let probe = MockProbe {
+        dirs: [r"c:\work\.git", r"c:\work\parent\.git"]
+            .map(String::from)
+            .into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        find_parent_repo(r"C:\work\parent\project", &probe).as_deref(),
+        Some(r"C:\work\parent")
+    );
+    assert_eq!(
+        find_parent_repo(r"C:\work\other\project", &probe).as_deref(),
+        Some(r"C:\work")
+    );
+    assert_eq!(find_parent_repo(r"C:\work\parent", &probe), None);
+}
+
+#[test]
+fn finds_git_file_without_reading_it() {
+    let probe = MockProbe {
+        files: [r"c:\work\.git".into()].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        find_parent_repo(r"C:\work\project", &probe).as_deref(),
+        Some(r"C:\work")
+    );
+}
+
+#[test]
+fn checks_drive_root_and_stops_there() {
+    let probe = MockProbe {
+        dirs: [r"c:\.git".into()].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        find_parent_repo(r"C:\work\project", &probe).as_deref(),
+        Some(r"C:\")
+    );
+    assert_eq!(find_parent_repo(r"C:\", &probe), None);
+    assert_eq!(find_parent_repo(r"D:\work\project", &probe), None);
+}
+
+#[test]
+fn setup_detects_parent_of_junction_destination() {
+    let probe = MockProbe {
+        dirs: [r"d:\repo\sub", r"d:\repo\.git"].map(String::from).into(),
+        canon: [(r"c:\work\junction".into(), r"D:\repo\sub".into())].into(),
+        ..Default::default()
+    };
+    let request: SetupRequest = serde_json::from_value(serde_json::json!({
+        "kind": "new",
+        "parent": r"C:\work\junction",
+        "name": "project",
+        "preset": "rust-cli"
+    }))
+    .unwrap();
+    assert!(!request.allow_nested_repo);
+    let setup = validate_setup_target(&request, &probe).unwrap();
+    assert_eq!(
+        find_parent_repo(&setup.target_dir, &probe).as_deref(),
+        Some(r"D:\repo")
+    );
 }

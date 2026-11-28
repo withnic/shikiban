@@ -159,11 +159,13 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 
 ### 4.1 新規作成・導入
 
+`SetupRequest` は `kind`、`parent`・`name`（New）または `dir`（導入）、`preset`、`allow_nested_repo` を受け取る。`allow_nested_repo` は入れ子のリポジトリを作ることへの確認を表す真偽値で、省略時は `false`。`SetupPreview` は dry-run の `report: SetupReport` と、最も近い親リポジトリの絶対パス `parent_repo`（該当なしは `null`）を返す。
+
 | 状態 | 条件 | 期待される挙動 |
 | :---- | :---- | :---- |
 | `input` | 「New」または「reifu を導入」を押した | 親フォルダー・名前（New のみ）・プリセットを入力する。入力の検査に通るまで「確認」は無効 |
-| `preview` | 「確認」を押した | `reifu new|init <dir> --preset <p> --dry-run --json` の `files` / `changed_paths` / `warnings` を表示する |
-| `applying` | 「作成」を押した | `reifu new|init ... --json` → Git リポジトリでなければ `git init`。途中のボタンは無効 |
+| `preview` | 「確認」を押した | `reifu new\|init <dir> --preset <p> --dry-run --json` の `files` / `changed_paths` / `warnings` を表示する。親リポジトリがあれば警告を表示し、チェックが入るまで「作成」「導入」を無効にする |
+| `applying` | 「作成」または「導入」を押した | 親リポジトリを再検査する。確認が不足していれば最新のプレビューに戻る。適用できる場合は reifu の実行後、直下に `.git` がなければ `git init`。途中のボタンは無効 |
 | `done` | すべて成功した | プロジェクトを登録して選び、段階 `design_pending` を表示する |
 | `error` | どこかで失敗した | 失敗した手順とエラーを表示する。reifu が成功して `git init` が失敗した場合もプロジェクトは登録し、`git init` をやり直すボタンを出す |
 
@@ -229,6 +231,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `reifu_failed` / `git_failed` | 想定外の終了コードで終わった（stderr の末尾 20 行を含める） |
 | `reifu_bad_output` | JSON として読めない・`schema_version` が非対応 |
 | `busy` | 同じプロジェクトで別の操作またはランが実行中 |
+| `nested_repo_unconfirmed` | `<親のパス>` の Git リポジトリの中です。入れ子のリポジトリを作ることを確認してください |
 | `timeout` | 単発の操作が上限時間を超えた |
 | `storage_failed` | 設定・状態ファイルの保存やアプリ状態のロック取得に失敗した |
 

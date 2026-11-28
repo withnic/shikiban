@@ -1,6 +1,6 @@
 import {
   applySetup, checkSetupTarget, gitInit, listPresets, pickProjectFolder, previewSetup,
-  type NewDefaults, type Preset, type SetupRequest, type SetupReport, type SetupResult,
+  type NewDefaults, type Preset, type SetupRequest, type SetupPreview, type SetupResult,
 } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
@@ -26,19 +26,19 @@ export function canPreviewSetup(request: SetupRequest, presets: readonly Preset[
 
 export type SetupStep =
   | { kind: "input" }
-  | { kind: "preview"; report: SetupReport }
+  | { kind: "preview"; preview: SetupPreview }
   | { kind: "applying" }
   | { kind: "done" }
   | { kind: "error"; message: string; retryProject?: string };
 
 type SetupEvent =
-  | { kind: "previewed"; report: SetupReport }
+  | { kind: "previewed"; preview: SetupPreview }
   | { kind: "apply" }
   | { kind: "applied"; result: SetupResult };
 
 export function nextSetupStep(step: SetupStep, event: SetupEvent): SetupStep {
-  if (step.kind === "input" && event.kind === "previewed") {
-    return { kind: "preview", report: event.report };
+  if ((step.kind === "input" || step.kind === "applying") && event.kind === "previewed") {
+    return { kind: "preview", preview: event.preview };
   }
   if (step.kind === "preview" && event.kind === "apply") {
     return { kind: "applying" };
@@ -151,11 +151,28 @@ export function showSetupDialog(
         break;
       }
       case "preview": {
-        dialog.append(dialogText("p", step.report.root));
+        const { report, parent_repo } = step.preview;
+        dialog.append(dialogText("p", report.root));
+        let checkbox: HTMLInputElement | undefined;
+        const submit = dialogButton(dir === null ? "作成" : "導入", () => void apply(checkbox?.checked ?? false), true);
+        if (parent_repo !== null) {
+          const warning = dialogText(
+            "p",
+            `このフォルダーは Git リポジトリ「${parent_repo}」の中にあります。Git を初期化すると入れ子のリポジトリができ、親からは未追跡のフォルダーに見えます。`,
+          );
+          warning.className = "reifu-warnings-alert";
+          warning.setAttribute("role", "alert");
+          const consent = document.createElement("input");
+          consent.type = "checkbox";
+          submit.disabled = true;
+          consent.addEventListener("change", () => { submit.disabled = !consent.checked; });
+          checkbox = consent;
+          dialog.append(warning, dialogField("入れ子のリポジトリを作る", consent));
+        }
         const sections = [
-          ["作られるファイル", step.report.files],
-          ["変更", step.report.changed_paths],
-          ["警告", step.report.warnings],
+          ["作られるファイル", report.files],
+          ["変更", report.changed_paths],
+          ["警告", report.warnings],
         ] as const;
         for (const [label, entries] of sections) {
           if (entries.length === 0) continue;
@@ -163,10 +180,7 @@ export function showSetupDialog(
           list.append(...entries.map((entry) => dialogText("li", entry)));
           dialog.append(dialogText("h3", label), list);
         }
-        footer.append(
-          dialogButton("戻る", back),
-          dialogButton(dir === null ? "作成" : "導入", () => void apply(), true),
-        );
+        footer.append(dialogButton("戻る", back), submit);
         break;
       }
       case "applying":
@@ -220,31 +234,39 @@ export function showSetupDialog(
     }
   }
 
-  async function confirmSetup(): Promise<void> {
-    pending = true;
-    render();
+  async function refreshPreview(): Promise<void> {
     try {
-      const report = await previewSetup(request);
-      step = nextSetupStep(step, { kind: "previewed", report });
+      const preview = await previewSetup(request);
+      step = nextSetupStep(step, { kind: "previewed", preview });
     } catch (error) {
       step = { kind: "error", message: `作成・導入内容の確認\n${formatError(error).text}` };
-    } finally {
-      pending = false;
-      render();
     }
   }
 
-  async function apply(): Promise<void> {
+  async function confirmSetup(): Promise<void> {
+    pending = true;
+    render();
+    await refreshPreview();
+    pending = false;
+    render();
+  }
+
+  async function apply(allowNestedRepo: boolean): Promise<void> {
+    if (pending || step.kind !== "preview" || (step.preview.parent_repo !== null && !allowNestedRepo)) return;
     step = nextSetupStep(step, { kind: "apply" });
-    if (step.kind !== "applying" || pending) return;
     pending = true;
     render();
     try {
-      const result = await applySetup(request);
+      const result = await applySetup({ ...request, allow_nested_repo: allowNestedRepo });
       step = nextSetupStep(step, { kind: "applied", result });
       onApplied(result);
     } catch (error) {
-      step = { kind: "error", message: `作成・導入の適用\n${formatError(error).text}` };
+      const formatted = formatError(error);
+      if (formatted.code === "nested_repo_unconfirmed") {
+        await refreshPreview();
+        return;
+      }
+      step = { kind: "error", message: `作成・導入の適用\n${formatted.text}` };
     } finally {
       pending = false;
       render();

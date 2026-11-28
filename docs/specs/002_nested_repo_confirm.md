@@ -47,13 +47,13 @@ MVP（001）ではこのまま作る形にして ADR に残した。本機能で
 
 ## 4. 受け入れ基準
 
-- [ ] 親のリポジトリの検出: 直下に `.git` がある・親に `.git` ディレクトリ・親に `.git` ファイル・2 階層上・ドライブのルートまでない・ジャンクション経由、をそれぞれ単体テストで確かめる
-- [ ] `preview_setup` が `parent_repo` を返す（New・導入の両方。結合テスト）
-- [ ] `allow_nested_repo: false` で親のリポジトリがあると、`apply_setup` は reifu も `git init` も実行せずに `nested_repo_unconfirmed` を返す（fake-reifu に渡った引数がないことで確かめる）
-- [ ] `allow_nested_repo: true` なら今と同じく `reifu new` / `init` と `git init` を実行する
-- [ ] 親のリポジトリがなければ `allow_nested_repo` に関係なく今と同じ動き
-- [ ] `core::git` の公開 API の一覧が変わっていない（既存のセキュリティテストがそのまま通る）
-- [ ] UI: `parent_repo` があるときだけ警告とチェックボックスが出て、チェックするまで「作成」「導入」を押せない（vitest）
-- [ ] UI: `nested_repo_unconfirmed` が返ったら確認画面に戻る（vitest）
-- [ ] `docs/design/02`（エラーコード・`SetupRequest`）と `03`（§4 の入れ子の記述・ADR）を更新している
+- [x] 親のリポジトリの検出: 直下に `.git` がある・親に `.git` ディレクトリ・親に `.git` ファイル・2 階層上・ドライブのルートまでない・ジャンクション経由、をそれぞれ単体テストで確かめる
+- [x] `preview_setup` が `parent_repo` を返す（New・導入の両方。結合テスト）
+- [x] `allow_nested_repo: false` で親のリポジトリがあると、`apply_setup` は reifu も `git init` も実行せずに `nested_repo_unconfirmed` を返す（fake-reifu に渡った引数がないことで確かめる）
+- [x] `allow_nested_repo: true` なら今と同じく `reifu new` / `init` と `git init` を実行する
+- [x] 親のリポジトリがなければ `allow_nested_repo` に関係なく今と同じ動き
+- [x] `core::git` の公開 API の一覧が変わっていない（既存のセキュリティテストがそのまま通る）
+- [x] UI: `parent_repo` があるときだけ警告とチェックボックスが出て、チェックするまで「作成」「導入」を押せない（vitest）
+- [x] UI: `nested_repo_unconfirmed` が返ったら確認画面に戻る（vitest）
+- [x] `docs/design/02`（エラーコード・`SetupRequest`）と `03`（§4 の入れ子の記述・ADR）を更新している
 - [ ] 手動確認: Git リポジトリの中のフォルダーへ「reifu を導入」して警告が出る、チェックなしでは押せない、チェックして導入すると入れ子のリポジトリができる

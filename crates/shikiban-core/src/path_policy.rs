@@ -228,3 +228,24 @@ pub fn join_child_path(parent: &str, name: &str) -> String {
         format!(r"{normalized}\{name}")
     }
 }
+
+/// 正規化済みの作成・導入先が属する、最も近い親リポジトリを探す。
+pub fn find_parent_repo(target: &str, probe: &dyn FsProbe) -> Option<String> {
+    let target = target.trim_end_matches(['\\', '/']);
+    if target.len() <= 2 || probe.exists(&join_child_path(target, ".git")) {
+        return None;
+    }
+    let mut dir = target;
+    while let Some(separator) = dir.rfind(['\\', '/']) {
+        // ドライブのルートでは区切り文字を残す。
+        let parent = &dir[..if separator == 2 { 3 } else { separator }];
+        if probe.exists(&join_child_path(parent, ".git")) {
+            return Some(parent.to_owned());
+        }
+        if separator == 2 {
+            break;
+        }
+        dir = parent;
+    }
+    None
+}

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { SetupReport, SetupRequest, SetupResult } from "./api";
-import { canPreviewSetup, nextSetupStep, validProjectName } from "./new_project";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applySetup, checkSetupTarget, listPresets, previewSetup, type SetupReport, type SetupRequest, type SetupResult } from "./api";
+import { canPreviewSetup, nextSetupStep, showSetupDialog, validProjectName } from "./new_project";
 
 const report: SetupReport = {
   root: "C:\\work\\demo", preset: "rust-cli", files: ["AGENTS.md"], changed_paths: [], warnings: [],
@@ -30,8 +30,9 @@ describe("New and reifu init", () => {
       git_error: null,
     };
     expect(nextSetupStep({ kind: "input" }, { kind: "apply" })).toEqual({ kind: "input" });
-    const preview = nextSetupStep({ kind: "input" }, { kind: "previewed", report });
-    expect(preview).toEqual({ kind: "preview", report });
+    const setupPreview = { report, parent_repo: null };
+    const preview = nextSetupStep({ kind: "input" }, { kind: "previewed", preview: setupPreview });
+    expect(preview).toEqual({ kind: "preview", preview: setupPreview });
     const applying = nextSetupStep(preview, { kind: "apply" });
     expect(applying).toEqual({ kind: "applying" });
     expect(nextSetupStep(applying, { kind: "applied", result })).toEqual({ kind: "done" });
@@ -40,4 +41,120 @@ describe("New and reifu init", () => {
       result: { ...result, git_error: { code: "git_not_found", message: "Git is missing" } },
     })).toEqual({ kind: "error", message: "Git is missing", retryProject: report.root });
   });
+});
+
+vi.mock("./api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./api")>(),
+  applySetup: vi.fn(),
+  checkSetupTarget: vi.fn(),
+  listPresets: vi.fn(),
+  previewSetup: vi.fn(),
+}));
+
+// The dialog uses only these DOM operations in the setup workflow.
+class TestElement extends EventTarget {
+  children: TestElement[] = [];
+  textContent = "";
+  value = "";
+  type = "";
+  disabled = false;
+  checked = false;
+  isConnected = true;
+  attributes = new Map<string, string>();
+
+  constructor(readonly tag: string) { super(); }
+
+  append(...children: TestElement[]) { this.children.push(...children); }
+  replaceChildren(...children: TestElement[]) { this.children = children; }
+  setAttribute(key: string, value: string) { this.attributes.set(key, value); }
+  showModal() {}
+  click() {
+    if (!this.disabled) this.dispatchEvent(new Event("click"));
+  }
+  find(predicate: (element: TestElement) => boolean): TestElement | undefined {
+    if (predicate(this)) return this;
+    for (const child of this.children) {
+      const found = child.find(predicate);
+      if (found) return found;
+    }
+  }
+}
+
+const defaults = { parent: "C:\\work", preset: "rust-cli", agent: "codex" };
+
+async function openConfirmation(dir: string | null) {
+  vi.useFakeTimers();
+  const body = new TestElement("body");
+  vi.stubGlobal("document", { body, createElement: (tag: string) => new TestElement(tag) });
+  vi.stubGlobal("window", globalThis);
+  vi.mocked(listPresets).mockResolvedValue([{ name: report.preset, source: "builtin" }]);
+  vi.mocked(checkSetupTarget).mockResolvedValue(undefined);
+  showSetupDialog(defaults, dir, vi.fn(), vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+
+  const find = (tag: string, label?: string) =>
+    body.find((element) => element.tag === tag && (label === undefined || element.textContent === label));
+  if (dir === null) {
+    const name = body.find((element) => element.tag === "label" && element.textContent === "名前")!.children[0]!;
+    name.value = "demo";
+    name.dispatchEvent(new Event("input"));
+  }
+  await vi.advanceTimersByTimeAsync(200);
+  find("button", "確認")!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  return { body, find };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it.each([null, report.root])("requires nested repository consent before submission (%s)", async (dir) => {
+  vi.mocked(previewSetup).mockResolvedValue({ report, parent_repo: defaults.parent });
+  vi.mocked(applySetup).mockResolvedValue({
+    report,
+    git_error: null,
+    projects: { projects: [], selected: report.root },
+    new_defaults: defaults,
+  });
+  const { body, find } = await openConfirmation(dir);
+  const warning = body.find((element) => element.attributes.get("role") === "alert");
+  expect(warning?.textContent).toContain(defaults.parent);
+  const checkbox = body.find((element) => element.type === "checkbox")!;
+  const submit = find("button", dir === null ? "作成" : "導入")!;
+  expect(checkbox.checked).toBe(false);
+  expect(submit.disabled).toBe(true);
+  submit.click();
+  expect(applySetup).not.toHaveBeenCalled();
+
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new Event("change"));
+  expect(submit.disabled).toBe(false);
+  submit.click();
+  expect(applySetup).toHaveBeenCalledWith(expect.objectContaining({ allow_nested_repo: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("p", "プロジェクトを登録しました。")).toBeDefined();
+});
+
+it("refreshes the confirmation when an ancestor becomes a Git repository", async () => {
+  const parentRepo = "C:\\work";
+  vi.mocked(previewSetup)
+    .mockResolvedValueOnce({ report, parent_repo: null })
+    .mockResolvedValueOnce({ report, parent_repo: parentRepo });
+  vi.mocked(applySetup).mockRejectedValueOnce({ code: "nested_repo_unconfirmed", message: parentRepo });
+  const { body, find } = await openConfirmation(report.root);
+  expect(body.find((element) => element.type === "checkbox")).toBeUndefined();
+  expect(body.find((element) => element.attributes.get("role") === "alert")).toBeUndefined();
+  const submit = find("button", "導入")!;
+  expect(submit.disabled).toBe(false);
+  submit.click();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(applySetup).toHaveBeenCalledWith(expect.objectContaining({ allow_nested_repo: false }));
+  expect(previewSetup).toHaveBeenCalledTimes(2);
+  expect(body.find((element) => element.attributes.get("role") === "alert")?.textContent).toContain(parentRepo);
+  expect(body.find((element) => element.type === "checkbox")?.checked).toBe(false);
+  expect(find("button", "導入")?.disabled).toBe(true);
 });

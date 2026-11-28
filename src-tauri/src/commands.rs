@@ -6,8 +6,8 @@ use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::git::GitStatusEntry;
 use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, PromptKind};
 use shikiban_core::path_policy::{
-    join_child_path, normalize_path_key, resolve_project_dir, resolve_within_root,
-    validate_local_absolute_path, FsProbe,
+    find_parent_repo, join_child_path, normalize_path_key, resolve_project_dir,
+    resolve_within_root, validate_local_absolute_path, FsProbe,
 };
 use shikiban_core::reifu::{
     validate_preset_in_list, validate_setup_target, LinkAction, LinkCommandReport, Preset,
@@ -541,6 +541,12 @@ fn execute_reifu_link(
     reifu_client.link(reifu_path, &project_root, mode)
 }
 
+#[derive(Debug, Serialize)]
+pub struct SetupPreview {
+    report: SetupReport,
+    parent_repo: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct SetupResult {
     projects: ProjectListResponse,
@@ -606,6 +612,7 @@ fn execute_setup(
     dry_run: bool,
 ) -> CommandResult<(ValidatedSetup, SetupReport)> {
     let setup = validate_setup_target(request, &OsFsProbe)?;
+    confirm_nested_repo(request, &setup, dry_run)?;
     validate_preset_in_list(&setup.preset, &client.preset_list(path)?)?;
     // Check again after querying the external preset list.
     let current = validate_setup_target(request, &OsFsProbe)?;
@@ -615,11 +622,40 @@ fn execute_setup(
             "対象フォルダーが変更されました",
         ));
     }
+    confirm_nested_repo(request, &current, dry_run)?;
     let report = match setup.kind {
         SetupKind::New => client.new_project(path, &setup.target_dir, &setup.preset, dry_run),
         SetupKind::Init => client.init_project(path, &setup.target_dir, &setup.preset, dry_run),
     }?;
     Ok((setup, report))
+}
+
+fn confirm_nested_repo(
+    request: &SetupRequest,
+    setup: &ValidatedSetup,
+    dry_run: bool,
+) -> CommandResult<()> {
+    if !dry_run && !request.allow_nested_repo {
+        if let Some(parent) = find_parent_repo(&setup.target_dir, &OsFsProbe) {
+            return Err(UiError::new(
+                ErrorCode::NestedRepoUnconfirmed,
+                format!("{parent} の Git リポジトリの中です。入れ子のリポジトリを作ることを確認してください"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn preview_setup_on_disk(
+    client: &ReifuClient,
+    path: &str,
+    request: &SetupRequest,
+) -> CommandResult<SetupPreview> {
+    let (setup, report) = execute_setup(client, path, request, true)?;
+    Ok(SetupPreview {
+        report,
+        parent_repo: find_parent_repo(&setup.target_dir, &OsFsProbe),
+    })
 }
 
 #[tauri::command]
@@ -631,7 +667,7 @@ pub async fn check_setup_target(request: SetupRequest) -> CommandResult<()> {
 pub async fn preview_setup(
     request: SetupRequest,
     runtime: State<'_, ManagedRuntime>,
-) -> CommandResult<SetupReport> {
+) -> CommandResult<SetupPreview> {
     let (client, path) = {
         let guard = runtime.0.lock().map_err(|_| lock_error())?;
         (
@@ -639,8 +675,7 @@ pub async fn preview_setup(
             guard.config.general.reifu_path.clone(),
         )
     };
-    run_blocking(move || execute_setup(&client, &path, &request, true).map(|(_, report)| report))
-        .await
+    run_blocking(move || preview_setup_on_disk(&client, &path, &request)).await
 }
 
 fn apply_setup_on_disk(
@@ -971,6 +1006,7 @@ mod tests {
             name: Some(name.into()),
             dir: None,
             preset: "rust-cli".into(),
+            allow_nested_repo: false,
         }
     }
 
@@ -1044,6 +1080,81 @@ mod tests {
             .status_porcelain(&git_exe, &setup.target_dir)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn nested_setup_previews_and_requires_confirmation_for_new_and_init() {
+        for kind in [SetupKind::New, SetupKind::Init] {
+            let tmp = tempdir().unwrap();
+            let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+            let target = join_child_path(&parent, "child");
+            let mut request = setup_request(&parent, "child");
+            request.kind = kind;
+            if kind == SetupKind::Init {
+                fs::create_dir(&target).unwrap();
+                request.dir = Some(target.clone());
+            }
+            let args_file = tmp.path().join("args.json");
+            let (reifu, exe) = fake_setup_client(&args_file);
+            let git = isolated_git();
+            let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+
+            let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+            assert_eq!(preview.parent_repo, None);
+            git.init(&git_exe, &parent).unwrap();
+
+            fs::remove_file(&args_file).unwrap();
+            let err = apply_setup_on_disk(&request, &reifu, exe, &git, &git_exe).unwrap_err();
+            assert_eq!(err.code, ErrorCode::NestedRepoUnconfirmed);
+            assert!(err.message.contains(&parent));
+            assert!(!args_file.exists());
+            assert!(!std::path::Path::new(&target).join(".git").exists());
+
+            let preview = preview_setup_on_disk(&reifu, exe, &request).unwrap();
+            assert!(preview.report.dry_run);
+            assert_eq!(preview.parent_repo.as_deref(), Some(parent.as_str()));
+
+            request.allow_nested_repo = true;
+            let (setup, report, git_error) =
+                apply_setup_on_disk(&request, &reifu, exe, &git, &git_exe).unwrap();
+            let recorded: Vec<String> =
+                serde_json::from_str(&fs::read_to_string(&args_file).unwrap()).unwrap();
+            assert_eq!(
+                recorded,
+                shikiban_core::reifu::args_for_setup(&setup, false).unwrap()
+            );
+            assert!(!report.dry_run);
+            assert_eq!(git_error, None);
+            assert!(std::path::Path::new(&target).join(".git").is_dir());
+            if kind == SetupKind::Init {
+                assert_eq!(
+                    preview_setup_on_disk(&reifu, exe, &request)
+                        .unwrap()
+                        .parent_repo,
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn setup_without_parent_repo_accepts_either_confirmation_value() {
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let (reifu, exe) = fake_setup_client(&tmp.path().join("args.json"));
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        for (name, allow) in [("without-consent", false), ("with-consent", true)] {
+            let mut request = setup_request(&parent, name);
+            request.allow_nested_repo = allow;
+            let (setup, report, git_error) =
+                apply_setup_on_disk(&request, &reifu, exe, &git, &git_exe).unwrap();
+            assert!(!report.dry_run);
+            assert_eq!(git_error, None);
+            assert!(std::path::Path::new(&setup.target_dir)
+                .join(".git")
+                .is_dir());
+        }
     }
 
     #[test]

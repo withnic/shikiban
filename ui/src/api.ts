@@ -69,8 +69,8 @@ export interface Preset {
 }
 
 export type SetupRequest =
-  | { kind: "new"; parent: string; name: string; preset: string }
-  | { kind: "init"; dir: string; preset: string };
+  | { kind: "new"; parent: string; name: string; preset: string; allow_nested_repo?: boolean }
+  | { kind: "init"; dir: string; preset: string; allow_nested_repo?: boolean };
 
 export interface SetupReport {
   root: string;
@@ -78,6 +78,11 @@ export interface SetupReport {
   files: string[];
   changed_paths: string[];
   warnings: string[];
+}
+
+export interface SetupPreview {
+  report: SetupReport;
+  parent_repo: string | null;
 }
 
 export interface SetupResult {
@@ -95,7 +100,7 @@ export interface GitStatusEntry {
 
 export const listPresets = () => invoke<Preset[]>("list_presets");
 export const checkSetupTarget = (request: SetupRequest) => invoke<void>("check_setup_target", { request });
-export const previewSetup = (request: SetupRequest) => invoke<SetupReport>("preview_setup", { request });
+export const previewSetup = (request: SetupRequest) => invoke<SetupPreview>("preview_setup", { request });
 export const applySetup = (request: SetupRequest) => invoke<SetupResult>("apply_setup", { request });
 export const gitInit = (project: string) => invoke<void>("git_init", { project });
 export const commitPreview = (project: string) => invoke<GitStatusEntry[]>("commit_preview", { project });
@@ -267,6 +272,7 @@ export type ErrorCode =
   | "git_not_found"
   | "reifu_failed"
   | "git_failed"
+  | "nested_repo_unconfirmed"
   | "reifu_bad_output"
   | "busy"
   | "timeout"
