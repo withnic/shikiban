@@ -1,6 +1,6 @@
 # reifu CLI 仕様の抜粋（shikiban 用の参照コピー）
 
-> 出典: 兄弟リポジトリ `reifu`（コミット `ae56a3a`、2026-11-28）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
+> 出典: 兄弟リポジトリ `reifu`（コミット `878200a`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
 >
 > エージェントはプロジェクト外（`../reifu`）を読めない（Antigravity のヘッドレス実行では自動拒否されてランが止まる）ため、必要な部分をここに写している。reifu が更新されたら人が取り直す。エージェントはこのファイルを編集しない。
 
@@ -20,6 +20,8 @@
 3. `reifu link <dir> --check --json` は Exit 3 でも結果を取得できる。リンクを作成・修復するには `reifu link <dir> --json` を使う（`--force` で強制再構築）。
 4. `reifu run <dir> --implementer codex --reviewer claude --stream-json --cancel-on-stdin-eof` を stdin パイプ付きで起動する。イベントは stdout から 1 行ずつ JSON として読み、stderr も並行して読む。中断するには親側の stdin 書き込みパイプを閉じ、終端イベントと終了コードを受け取る。`--dry-run --stream-json` では `run_plan` が 1 行返る。
 
+5. 機能追加でフェーズを足した後は、`status --json` の `runner.pending_phases` を見る。現在のフェーズのうち最新のチェックポイントで完了していない名前が昇順で並び、全完了なら `[]`、チェックポイントが読めなければ `runner.phases` と同じになる。残りを実行するには手順 4 のコマンドに `--skip-completed` を付ける。引き継いだフェーズは開始・終端イベントの `state.phases` に含まれる。フェーズ単位のイベントは実際に実行する分だけ届く。
+
 ランの最終結果だけ必要なら `run --json`、保存済みのサマリ一覧には `logs --list --json` を使う。
 
 主なフラグ:
@@ -30,7 +32,20 @@
 | `link [dir]` | `--mode <mode>` / `--check` / `--force` |
 | `sync [dir]` | `--import` / `--force` / `--create` / `--no-hooks` / `--dry-run` |
 | `status [dir]` | `--quiet` / `--json` |
-| `run [dir]` | `--implementer <agent>` / `--reviewer <agent>` / `--phase <name>` / `--from <name>` / `--no-review` / `--no-commit` / `--allow-dirty` / `--resume` / `--timeout <dur>` / `--notify[=mode]` / `--dry-run` / `--json` / `--stream-json` / `--cancel-on-stdin-eof` |
+| `run [dir]` | `--implementer <agent>` / `--reviewer <agent>` / `--phase <name>` / `--from <name>` / `--no-review` / `--no-commit` / `--allow-dirty` / `--resume` / `--skip-completed` / `--timeout <dur>` / `--notify[=mode]` / `--dry-run` / `--json` / `--stream-json` / `--cancel-on-stdin-eof` |
+
+`--skip-completed` と `--phase`・`--from`・`--resume` はそれぞれ排他（併用は Exit 1）。
+
+### 2.1 `run --skip-completed`
+
+新しいランを作り、最新のチェックポイント（`.reifu.run.json`）から名前が一致する（大文字小文字を区別しない）完了済みフェーズの `status`、`implement_commit`、`review_commit`、`implement_log`、`review_report`、`commands_log`、`duration_ms` を引き継ぐ。新規・未完了・失敗・停止のフェーズは先頭ステップから実行する。
+
+* チェックポイントを読めない場合は stderr に警告し、全フェーズを対象とする。
+* 未完了のフェーズがなければ、エージェントを起動せずに新しい完了状態を保存して Exit 0 を返す。
+* dry-run では計画に完了済みフェーズを含め、保存を行わない。全フェーズ完了時の `--dry-run --json` では `implementer` が名前の空なオブジェクトになることがある。
+* 最新のチェックポイントだけを見るため、最新のランが `--phase` / `--from` で一部のフェーズだけを含む場合、それに含まれないフェーズは（それ以前のランで完了していても）未完了として扱われ、`runner.pending_phases` にも出る。
+* 引き継いだ記録のログ・レビューのパスは元のランのディレクトリを指したまま。
+* フェーズ本文の編集を反映して再実行するには `--phase <name>` を使う。
 
 エージェント名（`--implementer` / `--reviewer`）の規則: `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`。内蔵は `claude` / `codex` / `gemini` / `agy`（別名 `antigravity`）。
 
@@ -44,7 +59,7 @@
 | `SyncReport` | `root`, `dry_run`, `state_missing`, `changed_paths`（パス配列）, `warnings`（文字列配列）, `targets`（エージェント名 → `TargetReport`）, `skills`（`LinkReport` 配列） |
 | `LinkCommandReport` | `root`, `mode`, `check`, `has_issues`, `links`, `skills`。検査結果に問題があれば JSON 出力後に Exit 3 |
 | `SetupReport` | `command`（`new` / `init`）, `root`, `preset`, `dry_run`, `files`（雛形ファイルのパス配列）, `links`, `changed_paths`, `warnings`。dry-run の `links` は予定の宛先と現在の状態を示す |
-| `RunnerStatus` | `blocked`, `git_repo`, `git_dirty`, `phases`（拡張子なしの昇順の名前配列）, `agents`（名前昇順の `AgentStatus` 配列）, `latest_run`（取得できた場合の `RunSummary`。なければ省略） |
+| `RunnerStatus` | `blocked`, `git_repo`, `git_dirty`, `phases`（拡張子なしの昇順の名前配列）, `pending_phases`（必須配列。`phases` から最新の `.reifu.run.json` で完了済みの名前を除いたもの。昇順。チェックポイントがない・読めなければ `phases` と同じ）, `agents`（名前昇順の `AgentStatus` 配列）, `latest_run`（取得できた場合の `RunSummary`。なければ省略） |
 | `AgentStatus` | `name`, `available`, `is_custom`, `executable`（検出した場合の絶対パス。なければ省略） |
 | `RunSummary` | `run_id`, `started_at`, `updated_at`, `status`, `completed`, `total` |
 | `LinkReport` | `target`, `status`, `mode`（任意） |
@@ -72,6 +87,7 @@
     "git_repo": true,
     "git_dirty": false,
     "phases": ["01_foundation", "02_launch_and_tree"],
+    "pending_phases": [],
     "agents": [{ "name": "claude", "available": true, "is_custom": false, "executable": "C:\\path\\to\\claude.exe" }],
     "latest_run": {
       "run_id": "20261128T084719Z-2b1934b00ac63c8b",
@@ -114,6 +130,8 @@
 | `phase_failed` | フェーズ識別情報, `status: "failed" \| "blocked"`, `error`, `denied_commands`（許可不足で拒否されたコマンドがある場合） |
 | `run_completed` | `run_id`, `status: "completed"`, `state` |
 | `run_failed` | `run_id`, `status: "failed" \| "blocked"`, `error`, `denied_commands`, `state` |
+
+`--skip-completed` で引き継いだフェーズは `run_started` と終端イベントの `state` に含まれる。フェーズ単位のイベントは実行したフェーズからだけ送られ、完了数と総数には引き継いだフェーズも含まれる。
 
 ランごとの終端イベントは `run_plan`、`run_completed`、`run_failed` のうち 1 行。ランナーが終端を送る前にエラー終了した場合は、CLI が `run_failed` を補う。フォールバックの `status` は `BLOCKED_REPORT.md` による Exit 2 で `blocked`、それ以外で `failed` になる。`--resume` で `implement_commit` / `review_commit` から再開したステップでは `commit` / `step_completed` が出て、`step_started` は省略される。キャンセルとタイムアウトはどちらも `failed` になり、`error` の `context canceled` / `context deadline exceeded` で区別できる。
 
