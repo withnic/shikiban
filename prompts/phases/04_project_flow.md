@@ -12,6 +12,15 @@
 
 * Phase 3 の出力と `docs/design/` の更新内容を確認してから始める。
 * 起動（`launch_agent` の `prompt` 引数を含む）は Phase 2、reifu・Git クライアントと段階の判定・表示は Phase 3 で実装済み。段階の「次にやること」のうち、このフェーズの担当のボタンは表示だけになっている。
+* **Phase 3 で用意済みの主な型・API と差し込み口**:
+  * `shikiban-core::reifu`: `args_preset_list` / `args_new` / `args_init` / `args_status` / `args_sync` / `args_link` / `args_run`、`LinkAction`、`RunOptions`、`Preset`、`SetupReport`、`StatusReport`、`SyncReport`、`LinkCommandReport`、`RunEvent`、`parse_*`、`classify_exit_code`。
+  * `shikiban-core::git`: `GitOp`（`Init` / `StatusPorcelain` / `RevParseHead` / `AddAll` / `Commit` のみ公開）、`GitStatusEntry`、`validate_commit_message`、`build_git_args`、`parse_porcelain_z`。
+  * `shikiban-core::stage`: `Stage`、`NextActionKind`、`StageInfo`、`StageInput`、`determine_stage`。
+  * `shikiban-infra::exec`: `ProjectBusyTracker` / `ActiveOp` / `BusyLease`（`ReifuClient` と `GitClient` で共有）。
+  * `shikiban-infra::reifu_client`: `ReifuClient`（`preset_list` / `new_project` / `init_project` / `status` / `sync` / `link`、`with_timeouts` / `with_extra_env`）、`resolve_reifu` / `resolve_reifu_with_env`。
+  * `shikiban-infra::git_client`: `GitClient`（`init` / `status_porcelain` / `has_head_commit` / `add_all` / `commit`、`with_timeout` / `with_extra_env`）、`resolve_git` / `resolve_git_with_env`。
+  * `crates/fake-reifu`: `FAKE_REIFU_SCENARIO`（`ok` / `warnings` / `sync_drift` / `link_issues` / `status_*` / `bad_json` / `fail` / `hang` / `delay` / `heavy_stderr` / `heavy_stderr_fail`）と `FAKE_REIFU_ARGS_FILE` で引数検証可能。
+  * `ui/src/reifu_panel.ts` & `ui/src/main.ts`: 段階 `design_pending` の「Phase 0 開始」、`done` の「機能追加を始める」（`prompt_args` 空時の無効化と理由表示を含む）、およびウィンドウ `focus` 時の自動状態更新は実装済み。`buildActionButton` / `StageSlotCallbacks` に `init_reifu` / `git_init` / `commit_design` のハンドラーを差し込めば段階ボタンを有効化できる。また `project_view.ts` に `.reifu.jsonc` があるとき任意の段階から「機能追加を始める」を呼ぶ入口を足す。
 
 ## 3. 今回の実装タスク
 

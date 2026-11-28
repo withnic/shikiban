@@ -125,7 +125,11 @@ pub fn parse_porcelain_z(output: &str) -> Result<Vec<GitStatusEntry>, UiError> {
         }
 
         let bytes = record.as_bytes();
-        if bytes.len() < 4 || bytes[2] != b' ' {
+        if bytes.len() < 4
+            || !is_valid_porcelain_status_byte(bytes[0])
+            || !is_valid_porcelain_status_byte(bytes[1])
+            || bytes[2] != b' '
+        {
             return Err(UiError::new(
                 ErrorCode::GitFailed,
                 format!("git status の出力形式が不正です: {record}"),
@@ -168,4 +172,8 @@ pub fn parse_porcelain_z(output: &str) -> Result<Vec<GitStatusEntry>, UiError> {
     }
 
     Ok(entries)
+}
+
+fn is_valid_porcelain_status_byte(b: u8) -> bool {
+    b == b' ' || b.is_ascii_graphic()
 }

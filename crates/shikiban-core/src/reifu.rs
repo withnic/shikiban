@@ -93,6 +93,7 @@ fn validate_preset_name(preset: &str) -> Result<(), UiError> {
         || preset.starts_with('-')
         || has_control_chars(preset)
         || preset.chars().any(char::is_whitespace)
+        || preset.contains(['/', '\\'])
     {
         return Err(UiError::new(
             ErrorCode::NameInvalid,

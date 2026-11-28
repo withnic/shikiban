@@ -98,6 +98,16 @@ fn rejects_malformed_porcelain_z_records() {
             .code,
         ErrorCode::GitFailed
     );
+    // 2 バイト UTF-8 文字の後ろに空白が来ても ASCII ステータスとして誤解釈しない
+    assert_eq!(
+        parse_porcelain_z("é a.txt\0").unwrap_err().code,
+        ErrorCode::GitFailed
+    );
+    // 制御文字ステータスも拒否する
+    assert_eq!(
+        parse_porcelain_z("\x01M a.txt\0").unwrap_err().code,
+        ErrorCode::GitFailed
+    );
 }
 
 /// セキュリティテスト: `core::git` が `init` / `status` / `rev-parse` / `add` / `commit` 以外の

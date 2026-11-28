@@ -208,10 +208,13 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         args_status(r"\\server\share").unwrap_err().code,
         ErrorCode::PathInvalid
     );
-    assert_eq!(
-        args_new(SAMPLE_DIR, "--evil", false).unwrap_err().code,
-        ErrorCode::NameInvalid
-    );
+    for bad_preset in ["--evil", "", "a/b", r"a\b", "../escape", "rust cli"] {
+        assert_eq!(
+            args_new(SAMPLE_DIR, bad_preset, false).unwrap_err().code,
+            ErrorCode::NameInvalid,
+            "preset={bad_preset:?}"
+        );
+    }
 }
 
 #[test]

@@ -107,7 +107,13 @@ impl GitClient {
 
     /// `git init`
     pub fn init(&self, configured_path: &str, repo_dir: &str) -> Result<(), UiError> {
-        let out = self.run_git(configured_path, repo_dir, &GitOp::Init, Some("git init"))?;
+        let out = self.run_git(
+            configured_path,
+            repo_dir,
+            &GitOp::Init,
+            Some("git init"),
+            &[],
+        )?;
         ensure_git_ok(&out)
     }
 
@@ -117,25 +123,37 @@ impl GitClient {
         configured_path: &str,
         repo_dir: &str,
     ) -> Result<Vec<GitStatusEntry>, UiError> {
-        let out = self.run_git(configured_path, repo_dir, &GitOp::StatusPorcelain, None)?;
+        let out = self.run_git(
+            configured_path,
+            repo_dir,
+            &GitOp::StatusPorcelain,
+            None,
+            &[],
+        )?;
         ensure_git_ok(&out)?;
         parse_porcelain_z(&out.stdout)
     }
 
     /// `git rev-parse --verify HEAD`（コミットが 1 つでもあれば `true`、未コミット初期リポジトリなら `false`）
     pub fn has_head_commit(&self, configured_path: &str, repo_dir: &str) -> Result<bool, UiError> {
-        let out = self.run_git(configured_path, repo_dir, &GitOp::RevParseHead, None)?;
+        let out = self.run_git(
+            configured_path,
+            repo_dir,
+            &GitOp::RevParseHead,
+            None,
+            &[("LC_ALL", "C")],
+        )?;
         match out.exit_code {
             Some(0) => Ok(true),
             Some(128) => {
                 if out
                     .stderr
                     .to_ascii_lowercase()
-                    .contains("not a git repository")
+                    .contains("needed a single revision")
                 {
-                    Err(git_failed(&out))
-                } else {
                     Ok(false)
+                } else {
+                    Err(git_failed(&out))
                 }
             }
             _ => Err(git_failed(&out)),
@@ -144,7 +162,13 @@ impl GitClient {
 
     /// `git add -A`
     pub fn add_all(&self, configured_path: &str, repo_dir: &str) -> Result<(), UiError> {
-        let out = self.run_git(configured_path, repo_dir, &GitOp::AddAll, Some("git add"))?;
+        let out = self.run_git(
+            configured_path,
+            repo_dir,
+            &GitOp::AddAll,
+            Some("git add"),
+            &[],
+        )?;
         ensure_git_ok(&out)
     }
 
@@ -158,7 +182,7 @@ impl GitClient {
         let op = GitOp::Commit {
             message: message.to_string(),
         };
-        let out = self.run_git(configured_path, repo_dir, &op, Some("git commit"))?;
+        let out = self.run_git(configured_path, repo_dir, &op, Some("git commit"), &[])?;
         ensure_git_ok(&out)
     }
 
@@ -168,6 +192,7 @@ impl GitClient {
         repo_dir: &str,
         op: &GitOp,
         busy_label: Option<&'static str>,
+        op_env: &[(&str, &str)],
     ) -> Result<ExecOutput, UiError> {
         validate_local_absolute_path(repo_dir)?;
         let args = build_git_args(op)?;
@@ -181,11 +206,15 @@ impl GitClient {
         };
 
         let program = resolve_git(configured_path)?;
+        let mut env = self.extra_env.clone();
+        for (k, v) in op_env {
+            env.push(((*k).to_string(), (*v).to_string()));
+        }
         let req = ExecRequest {
             program,
             args,
             cwd: Some(repo_dir.to_string()),
-            env: self.extra_env.clone(),
+            env,
             timeout: self.timeout,
         };
         run_command(&req).map_err(UiError::from)

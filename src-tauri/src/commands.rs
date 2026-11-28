@@ -1047,4 +1047,38 @@ mod tests {
         );
         assert!(serde_json::from_str::<LinkAction>(r#""delete""#).is_err());
     }
+
+    #[test]
+    fn get_project_status_reports_running_stage_when_run_lease_is_active() {
+        use shikiban_infra::exec::{ActiveOp, ProjectBusyTracker};
+        use std::sync::Arc;
+
+        let project_dir = tempdir().expect("project dir");
+        fs::write(project_dir.path().join(".reifu.jsonc"), "{}").unwrap();
+        let proj_path =
+            resolve_project_dir(project_dir.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let missing_bin = r"C:\shikiban_missing_tools\reifu.exe";
+        let missing_git = r"C:\shikiban_missing_tools\git.exe";
+
+        let tracker = Arc::new(ProjectBusyTracker::new());
+        let _run_lease = tracker
+            .try_acquire(&proj_path, ActiveOp::Run)
+            .expect("acquire run lease");
+        let reifu_client = ReifuClient::with_busy_tracker(Arc::clone(&tracker));
+        let git_client = GitClient::with_busy_tracker(tracker);
+
+        let res = execute_get_project_status(
+            &proj_path,
+            missing_bin,
+            missing_git,
+            &OsFsProbe,
+            &reifu_client,
+            &git_client,
+        )
+        .expect("status with active run succeeds");
+        assert_eq!(
+            res.stage.as_ref().map(|s| s.stage),
+            Some(shikiban_core::stage::Stage::Running)
+        );
+    }
 }

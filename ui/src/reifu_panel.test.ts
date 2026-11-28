@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { AgentDef, ProjectStatusResponse, StageInfo, StatusReport } from "./api";
-import { buildReifuPanelSummary, buildStageViewModel } from "./reifu_panel";
+import type {
+  AgentDef,
+  ProjectStatusResponse,
+  StageInfo,
+  StatusReport,
+  SyncReport,
+} from "./api";
+import {
+  buildReifuPanelSummary,
+  buildStageViewModel,
+  hasSyncAlerts,
+} from "./reifu_panel";
 
 const agentWithPrompt: AgentDef = {
   id: "claude",
@@ -296,5 +306,92 @@ describe("buildReifuPanelSummary", () => {
     expect(summary.latestRunSummary.tone).toBe("danger");
     expect(summary.latestRunSummary.text).toContain("失敗");
     expect(summary.latestRunSummary.text).toContain("0 / 1");
+  });
+
+  it("does not mark links as having issues when only targets drifted", () => {
+    const report = makeStatusReport({
+      has_issues: true,
+      links: [
+        { target: "CLAUDE.md", status: "OK", mode: "hard" },
+        { target: "GEMINI.md", status: "OK", mode: "hard" },
+      ],
+      skills: [],
+      targets: {
+        claude: { path: ".claude/settings.json", status: "DRIFTED" },
+        codex: { path: ".codex/config.toml", status: "IN_SYNC" },
+      },
+    });
+
+    const summary = buildReifuPanelSummary(makeResponse({ status: report }), false);
+    expect(summary.linksSummary.hasIssues).toBe(false);
+    expect(summary.linksSummary.text).toBe("正常（2 件）");
+    expect(summary.targetsSummary.hasIssues).toBe(true);
+    expect(summary.targetsSummary.text).toBe("要確認（1 / 2 件）");
+  });
+
+  it("includes skill links when summarizing link health", () => {
+    const report = makeStatusReport({
+      has_issues: true,
+      links: [
+        { target: "CLAUDE.md", status: "OK", mode: "hard" },
+        { target: "GEMINI.md", status: "OK", mode: "hard" },
+      ],
+      skills: [
+        { target: ".claude/skills/my-skill", status: "BROKEN", mode: "junction" },
+      ],
+    });
+
+    const summary = buildReifuPanelSummary(makeResponse({ status: report }), false);
+    expect(summary.linksSummary.hasIssues).toBe(true);
+    expect(summary.linksSummary.text).toBe("問題あり（1 / 3 件）");
+    expect(summary.linksSummary.items).toHaveLength(3);
+  });
+});
+
+describe("hasSyncAlerts", () => {
+  const baseSync: SyncReport = {
+    root: "C:\\projects\\demo",
+    dry_run: false,
+    state_missing: false,
+    changed_paths: [],
+    warnings: [],
+    targets: {
+      claude: { path: ".claude/settings.json", status: "IN_SYNC" },
+      gemini: { path: ".gemini/settings.json", status: "SKIPPED" },
+    },
+    skills: [],
+  };
+
+  it("returns false when there are no warnings or drifted/conflicted targets", () => {
+    expect(hasSyncAlerts(baseSync)).toBe(false);
+  });
+
+  it("returns true when warnings, DRIFTED, or CONFLICT exist", () => {
+    expect(
+      hasSyncAlerts({
+        ...baseSync,
+        warnings: ["hook changed"],
+      }),
+    ).toBe(true);
+
+    expect(
+      hasSyncAlerts({
+        ...baseSync,
+        targets: {
+          ...baseSync.targets,
+          claude: { path: ".claude/settings.json", status: "DRIFTED" },
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      hasSyncAlerts({
+        ...baseSync,
+        targets: {
+          ...baseSync.targets,
+          claude: { path: ".claude/settings.json", status: "CONFLICT" },
+        },
+      }),
+    ).toBe(true);
   });
 });

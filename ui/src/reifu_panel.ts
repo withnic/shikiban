@@ -230,6 +230,18 @@ export interface ReifuPanelSummary {
 
 const TARGET_OK_STATUSES = new Set(["IN_SYNC", "SKIPPED"]);
 
+/**
+ * `sync` の結果に警告またはドリフト・競合が含まれるか判定する（02 §5.2: Exit 2 を結果として表示）。
+ */
+export function hasSyncAlerts(report: SyncReport): boolean {
+  if (report.warnings.length > 0) {
+    return true;
+  }
+  return Object.values(report.targets).some(
+    (t) => t.status === "DRIFTED" || t.status === "CONFLICT",
+  );
+}
+
 function phaseStatusLabel(status: PhaseStatus): string {
   switch (status) {
     case "pending":
@@ -305,14 +317,15 @@ export function buildReifuPanelSummary(
   }
 
   const report = statusRes.status;
-  const linkIssueCount = report.links.filter((l) => l.status !== "OK").length;
-  const linksHasIssues = report.has_issues || linkIssueCount > 0;
+  const allLinks = [...report.links, ...report.skills];
+  const linkIssueCount = allLinks.filter((l) => l.status !== "OK").length;
+  const linksHasIssues = linkIssueCount > 0;
   const linksText =
-    report.links.length === 0
+    allLinks.length === 0
       ? "対象なし"
       : linkIssueCount === 0
-        ? `正常（${report.links.length} 件）`
-        : `問題あり（${linkIssueCount} / ${report.links.length} 件）`;
+        ? `正常（${allLinks.length} 件）`
+        : `問題あり（${linkIssueCount} / ${allLinks.length} 件）`;
 
   const targetEntries = Object.entries(report.targets).sort(([a], [b]) =>
     a.localeCompare(b),
@@ -374,7 +387,7 @@ export function buildReifuPanelSummary(
     linksSummary: {
       text: linksText,
       hasIssues: linksHasIssues,
-      items: report.links,
+      items: allLinks,
     },
     targetsSummary: {
       text: targetsText,
@@ -558,7 +571,7 @@ export function renderReifuPanel(
   refreshBtn.type = "button";
   refreshBtn.className = "btn";
   refreshBtn.textContent = uiState.loadingStatus ? "更新中..." : "更新";
-  refreshBtn.disabled = uiState.loadingStatus || summary.kind === "reifu_missing";
+  refreshBtn.disabled = uiState.loadingStatus;
   refreshBtn.addEventListener("click", () => callbacks.onRefreshStatus());
 
   const syncPreviewBtn = document.createElement("button");

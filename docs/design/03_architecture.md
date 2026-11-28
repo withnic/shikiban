@@ -156,3 +156,4 @@ shikiban/
 * `2026-11-28`: プロジェクト単位の排他制御（`ProjectBusyTracker`）を `shikiban-infra::exec` に配置し、`ReifuClient` と `GitClient` で共有する。`status` は読み取り専用のため排他対象外とし、`new` / `init` / `sync` / `link` および Git 書き込み操作（`init` / `add` / `commit`）と Phase 5 の `Run` が同一プロジェクトで重複したとき `busy` を返す。
 * `2026-11-28`: `src-tauri` の `get_project_status` / `reifu_sync` / `reifu_link` は `async fn` として実装し、`AppRuntime` の Mutex から設定・クライアントをスナップショットした直後にロックを解放し、`tauri::async_runtime::spawn_blocking` 上で子プロセスを実行する。これにより UI 応答性を保ちつつ同一プロジェクトの並行リクエストで `busy` が機能する。
 * `2026-11-28`: `crates/fake-reifu` はワークスペース内のテスト専用バイナリクレートとし、`shikiban-infra` の結合テストでは `cargo build -p fake-reifu --message-format=json` の出力からバイナリパスを動的に取得して使用する（Tauri の配布バンドルには含めない）。
+* `2026-11-28`: `GitClient::has_head_commit`（`git rev-parse --verify HEAD`）は、非英語ロケール環境でも未コミット初期リポジトリと非 Git リポジトリ・権限エラー（`dubious ownership`）を誤判定しないよう `LC_ALL=C` を付与して実行し、Exit 128 のうち stderr に `needed a single revision` を含む場合のみ `Ok(false)` とする。

@@ -1,7 +1,9 @@
 use std::fs;
 use std::process::Command;
+use std::sync::Arc;
 
 use shikiban_core::error::ErrorCode;
+use shikiban_infra::exec::{ActiveOp, ProjectBusyTracker};
 use shikiban_infra::git_client::{resolve_git, resolve_git_with_env, GitClient};
 use tempfile::tempdir;
 
@@ -156,4 +158,105 @@ fn reports_git_not_found_when_missing() {
         )
         .expect_err("client init with missing git must fail");
     assert_eq!(err_client.code, ErrorCode::GitNotFound);
+}
+
+#[test]
+fn has_head_commit_distinguishes_unborn_repo_from_non_repo_under_non_english_locale() {
+    let git_exe = resolve_git("").expect("git.exe required");
+    let client = GitClient::new().with_extra_env(vec![
+        ("LANG".to_string(), "ja_JP.UTF-8".to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), "NUL".to_string()),
+    ]);
+
+    let tmp = tempdir().expect("tempdir");
+    let dir = dunce::canonicalize(tmp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // Git リポジトリでないディレクトリでは Err(GitFailed)
+    let err = client
+        .has_head_commit(&git_exe, &dir)
+        .expect_err("non-git directory must fail");
+    assert_eq!(err.code, ErrorCode::GitFailed);
+
+    // git init 直後の空リポジトリでは Ok(false)
+    client.init(&git_exe, &dir).expect("git init");
+    assert!(
+        !client
+            .has_head_commit(&git_exe, &dir)
+            .expect("unborn repo should return false"),
+        "freshly initialized repo must report false"
+    );
+}
+
+#[test]
+fn security_git_rejects_cmd_unc_and_flag_like_commit_message_stays_literal() {
+    let tmp = tempdir().expect("tempdir");
+    let fake_cmd = tmp.path().join("git.cmd");
+    fs::write(&fake_cmd, "@echo off\r\n").unwrap();
+
+    // .cmd や UNC パスは git_not_found として拒否される
+    assert_eq!(
+        resolve_git_with_env(fake_cmd.to_str().unwrap(), None, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::GitNotFound
+    );
+    assert_eq!(
+        resolve_git_with_env(r"\\server\share\git.exe", None, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::GitNotFound
+    );
+
+    // ハイフン始まりのメッセージ（`--amend` 等）もオプション扱いされずコミットメッセージになる
+    let (git_exe, client) = test_git_client();
+    let repo_dir = dunce::canonicalize(tmp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    client.init(&git_exe, &repo_dir).expect("git init");
+    fs::write(tmp.path().join("a.txt"), "1\n").unwrap();
+    client.add_all(&git_exe, &repo_dir).expect("add 1");
+    client
+        .commit(&git_exe, &repo_dir, "first")
+        .expect("commit 1");
+
+    fs::write(tmp.path().join("b.txt"), "2\n").unwrap();
+    client.add_all(&git_exe, &repo_dir).expect("add 2");
+    client
+        .commit(&git_exe, &repo_dir, "--amend")
+        .expect("commit with flag-like message");
+
+    let count_out = Command::new(&git_exe)
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(&repo_dir)
+        .output()
+        .expect("rev-list");
+    assert_eq!(String::from_utf8_lossy(&count_out.stdout).trim(), "2");
+
+    let msg_out = Command::new(&git_exe)
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(&repo_dir)
+        .output()
+        .expect("git log");
+    assert_eq!(String::from_utf8_lossy(&msg_out.stdout).trim(), "--amend");
+}
+
+#[test]
+fn git_write_respects_shared_project_busy_tracker() {
+    let tracker = Arc::new(ProjectBusyTracker::new());
+    let client = GitClient::with_busy_tracker(Arc::clone(&tracker));
+    let project_dir = r"C:\Users\me\projects\busy_git";
+
+    let _lease = tracker
+        .try_acquire(project_dir, ActiveOp::Run)
+        .expect("acquire run lease");
+
+    let err = client
+        .add_all(r"C:\Tools\git.exe", project_dir)
+        .expect_err("git write while project busy must fail");
+    assert_eq!(err.code, ErrorCode::Busy);
 }

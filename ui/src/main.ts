@@ -30,6 +30,7 @@ import {
   type ReifuStateStore,
   buildStageViewModel,
   getOrCreateProjectReifuState,
+  hasSyncAlerts,
   renderReifuPanel,
   renderStageSlot,
 } from "./reifu_panel";
@@ -286,6 +287,13 @@ async function refreshProjectStatus(
   }
 }
 
+function matchesReportProject(reportRoot: string, projectPath: string): boolean {
+  return (
+    reportRoot.length === 0 ||
+    normalizePathKey(reportRoot) === normalizePathKey(projectPath)
+  );
+}
+
 async function handlePreviewSync(projectPath: string): Promise<void> {
   const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
   if (reifuState.busyOp !== null) {
@@ -297,13 +305,15 @@ async function handlePreviewSync(projectPath: string): Promise<void> {
   }
   try {
     const report = await reifuSync(false);
-    reifuState.syncPreview = report;
-    if (report.warnings.length > 0) {
-      showToast(
-        toastContainer,
-        `sync の確認で警告が ${report.warnings.length} 件あります`,
-        "warning",
-      );
+    if (matchesReportProject(report.root, projectPath)) {
+      reifuState.syncPreview = report;
+    }
+    if (hasSyncAlerts(report)) {
+      const alertText =
+        report.warnings.length > 0
+          ? `sync の確認で警告が ${report.warnings.length} 件あります`
+          : "sync の確認で外部変更（DRIFTED / CONFLICT）が検出されました";
+      showToast(toastContainer, alertText, "warning");
     }
   } catch (err) {
     const formatted = formatError(err);
@@ -327,16 +337,16 @@ async function handleApplySync(projectPath: string): Promise<void> {
   }
   try {
     const report = await reifuSync(true);
-    reifuState.syncPreview = null;
-    const summaryText =
-      report.warnings.length > 0
-        ? `sync を適用しました（変更 ${report.changed_paths.length} 件、警告 ${report.warnings.length} 件）`
-        : `sync を適用しました（変更 ${report.changed_paths.length} 件）`;
-    showToast(
-      toastContainer,
-      summaryText,
-      report.warnings.length > 0 ? "warning" : "info",
-    );
+    const alerted = hasSyncAlerts(report);
+    if (matchesReportProject(report.root, projectPath)) {
+      reifuState.syncPreview = alerted ? report : null;
+    }
+    const summaryText = alerted
+      ? report.warnings.length > 0
+        ? `sync の適用で警告・競合が検出されました（変更 ${report.changed_paths.length} 件、警告 ${report.warnings.length} 件）`
+        : `sync の適用で外部変更（DRIFTED / CONFLICT）が検出されました（変更 ${report.changed_paths.length} 件）`
+      : `sync を適用しました（変更 ${report.changed_paths.length} 件）`;
+    showToast(toastContainer, summaryText, alerted ? "warning" : "info");
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
@@ -361,7 +371,9 @@ async function handleCheckLink(projectPath: string): Promise<void> {
   }
   try {
     const report = await reifuLink("check");
-    reifuState.linkReport = report;
+    if (matchesReportProject(report.root, projectPath)) {
+      reifuState.linkReport = report;
+    }
     if (report.has_issues) {
       showToast(
         toastContainer,
@@ -394,7 +406,9 @@ async function handleRepairLink(projectPath: string): Promise<void> {
   }
   try {
     const report = await reifuLink("repair");
-    reifuState.linkReport = report;
+    if (matchesReportProject(report.root, projectPath)) {
+      reifuState.linkReport = report;
+    }
     showToast(
       toastContainer,
       report.has_issues
@@ -425,7 +439,9 @@ async function handleForceLink(projectPath: string): Promise<void> {
   }
   try {
     const report = await reifuLink("force");
-    reifuState.linkReport = report;
+    if (matchesReportProject(report.root, projectPath)) {
+      reifuState.linkReport = report;
+    }
     reifuState.confirmForceLink = false;
     showToast(
       toastContainer,

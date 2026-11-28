@@ -345,4 +345,21 @@ fn reports_reifu_not_found_when_missing() {
         )
         .expect_err("client call with missing binary must fail");
     assert_eq!(err_client.code, ErrorCode::ReifuNotFound);
+
+    // .cmd / .bat や UNC パスは reifu_not_found として拒否される（.exe のみ許可）
+    let tmp = tempdir().expect("tempdir");
+    let fake_cmd = tmp.path().join("reifu.cmd");
+    fs::write(&fake_cmd, "@echo off\r\n").unwrap();
+    assert_eq!(
+        resolve_reifu_with_env(fake_cmd.to_str().unwrap(), None, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::ReifuNotFound
+    );
+    assert_eq!(
+        resolve_reifu_with_env(r"\\server\share\reifu.exe", None, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::ReifuNotFound
+    );
 }

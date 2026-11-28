@@ -13,6 +13,10 @@
 
 * Phase 4 の出力と `docs/design/` の更新内容を確認してから始める。
 * `reifu_client` の単発の操作・`fake-reifu` の run のシナリオ（Phase 3）、段階の表示とボタンの差し込み口（Phase 3・4）は実装済み。
+* **Phase 3 で用意済みの run 向け土台**:
+  * `shikiban-core::reifu`: `RunOptions`、`args_run`、`RunEvent` / `RunEventType` / `PhaseStatus` / `RunPlan` / `RunState` / `PhaseRunRecord`、`parse_run_event_line`（`schema_version == 1` 検査・未知 `type` / `status` の `Other` フォールバック）、`classify_exit_code(ReifuCommandKind::Run, ...)`。
+  * `shikiban-infra::exec::ProjectBusyTracker`: `ActiveOp::Run` バリアントと `is_running(project_dir)` が用意済み（`ReifuClient::is_project_running` 経由で `get_project_status` の `Stage::Running` 判定へ接続済み）。
+  * `crates/fake-reifu`: `run` サブコマンド用に `ok`、`run_blocked`、`run_cancel_on_eof`、`run_hang_on_eof`、`schema_v2`、`--dry-run`（`run_plan`）シナリオを用意済み。
 
 ## 3. 今回の実装タスク
 
