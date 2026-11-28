@@ -321,18 +321,91 @@ fn has_executable_extension(path: &Path, exts: &[String]) -> bool {
 }
 
 pub(crate) fn canonical_local_file(path: &Path) -> Option<String> {
-    if !path.is_file() {
+    if path.is_file() {
+        if let Ok(canon) = dunce::canonicalize(path) {
+            if canon.is_file() {
+                if let Some(s) = canon.to_str().filter(|s| is_local_absolute_path(s)) {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        canonical_windows_app_exec_alias(path)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Windows の App Execution Alias（`winget.exe` や `wt.exe` 等の `IO_REPARSE_TAG_APPEXECLINK`）を
+/// 安全に解決する。通常ファイルと同様に `CreateFileW` で開けないため `dunce::canonicalize` が
+/// 失敗するが、`FindFirstFileW` で厳密に `IO_REPARSE_TAG_APPEXECLINK` かつディレクトリでないことを
+/// 確かめ、親ディレクトリを正規化してローカル絶対パスであることを検証する。
+#[cfg(windows)]
+fn canonical_windows_app_exec_alias(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        WIN32_FIND_DATAW,
+    };
+
+    const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+
+    let raw = path.to_str()?;
+    if raw.starts_with(r"\\") || raw.contains(['*', '?', '\0']) {
         return None;
     }
-    let canon = dunce::canonicalize(path).ok()?;
-    if !canon.is_file() {
+
+    let parent = path.parent()?;
+    let file_name = path.file_name()?.to_str()?;
+    if file_name.is_empty() || file_name.contains(['\\', '/', '*', '?', '\0']) {
         return None;
     }
-    let s = canon.to_str()?;
-    if !is_local_absolute_path(s) {
+
+    let canon_parent = dunce::canonicalize(parent).ok()?;
+    if !canon_parent.is_dir() {
         return None;
     }
-    Some(s.to_string())
+    let canon_parent_str = canon_parent.to_str()?;
+    if !is_local_absolute_path(canon_parent_str) {
+        return None;
+    }
+
+    let candidate = canon_parent.join(file_name);
+    let wide: Vec<u16> = candidate.as_os_str().encode_wide().chain([0]).collect();
+
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    unsafe {
+        FindClose(handle);
+    }
+
+    let is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    let is_reparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if is_dir || !is_reparse || data.dwReserved0 != IO_REPARSE_TAG_APPEXECLINK {
+        return None;
+    }
+
+    let actual_name_len = data
+        .cFileName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(data.cFileName.len());
+    let actual_name = String::from_utf16(&data.cFileName[..actual_name_len]).ok()?;
+    if !actual_name.eq_ignore_ascii_case(file_name) {
+        return None;
+    }
+
+    let resolved = canon_parent.join(actual_name);
+    let resolved_str = resolved.to_str()?;
+    is_local_absolute_path(resolved_str).then(|| resolved_str.to_string())
 }
 
 fn parse_pathext(pathext_env: Option<&str>) -> Vec<String> {

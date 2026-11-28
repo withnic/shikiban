@@ -139,3 +139,29 @@ fn resolve_executable_skips_unc_and_relative_path_entries_and_handles_dotted_nam
         .expect_err("UNC and relative PATH only must fail");
     assert_eq!(err.code, ErrorCode::CommandNotFound);
 }
+
+#[test]
+fn resolve_executable_rejects_wildcards_and_directory_junctions() {
+    let dir = tempdir().expect("dir");
+    let target_dir = dir.path().join("target_dir");
+    fs::create_dir(&target_dir).unwrap();
+    fs::write(dir.path().join("tool.exe"), b"MZ").unwrap();
+
+    // ワイルドカード文字を含む名前・絶対パスは App Execution Alias フォールバックでも拒否される
+    let wildcard_abs = dir.path().join("tool*.exe");
+    let err = resolve_executable_with_env(
+        wildcard_abs.to_str().unwrap(),
+        Some(dir.path().to_str().unwrap()),
+        Some(".EXE"),
+    )
+    .expect_err("wildcard path must be rejected");
+    assert_eq!(err.code, ErrorCode::CommandNotFound);
+
+    // .exe 名のディレクトリジャンクションは実行ファイルとして解決しない
+    let junction_path = dir.path().join("fake.exe");
+    junction::create(&target_dir, &junction_path).expect("create junction");
+    let err =
+        resolve_executable_with_env("fake.exe", Some(dir.path().to_str().unwrap()), Some(".EXE"))
+            .expect_err("directory junction named .exe must be rejected");
+    assert_eq!(err.code, ErrorCode::CommandNotFound);
+}

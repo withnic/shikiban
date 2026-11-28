@@ -497,6 +497,12 @@ fn selects_reifu_release_assets_parses_checksums_and_validates_hosts_and_zip_ent
         find_checksum_for_asset(&checksums, "reifu_0.9.0_windows_arm64.zip").unwrap(),
         hash_b
     );
+    // 先頭 UTF-8 BOM 付き checksums.txt も解析できる
+    let bom_checksums = format!("\u{FEFF}{hash_a}  reifu_0.9.0_windows_amd64.zip\n");
+    assert_eq!(
+        find_checksum_for_asset(&bom_checksums, "reifu_0.9.0_windows_amd64.zip").unwrap(),
+        "a".repeat(64)
+    );
     assert!(find_checksum_for_asset(&checksums, "missing.zip").is_err());
 
     // 許可ホストとリダイレクト検証
@@ -534,6 +540,14 @@ fn selects_reifu_release_assets_parses_checksums_and_validates_hosts_and_zip_ent
     assert_eq!(
         resolve_redirect_url("https://github.com/a/b", "/c/d").unwrap(),
         "https://github.com/c/d"
+    );
+    assert_eq!(
+        resolve_redirect_url("https://github.com/a/b", "?token=1").unwrap(),
+        "https://github.com/a/b?token=1"
+    );
+    assert_eq!(
+        resolve_redirect_url("https://github.com/a/b", "#sec").unwrap(),
+        "https://github.com/a/b#sec"
     );
     assert!(resolve_redirect_url(
         "https://github.com/a/b",
@@ -610,9 +624,13 @@ fn handles_path_expansion_user_path_append_and_process_path_composition() {
         append_to_user_path(Some(r"C:\Tools"), target, get_env).as_deref(),
         Some(r"C:\Tools;C:\Users\Alice\AppData\Local\Programs\reifu")
     );
-    // 末尾の `;` があっても `;;` にならない
+    // 末尾の `;` や空白があっても `;;` にならない
     assert_eq!(
         append_to_user_path(Some(r"C:\Tools;"), target, get_env).as_deref(),
+        Some(r"C:\Tools;C:\Users\Alice\AppData\Local\Programs\reifu")
+    );
+    assert_eq!(
+        append_to_user_path(Some(r"C:\Tools;  "), target, get_env).as_deref(),
         Some(r"C:\Tools;C:\Users\Alice\AppData\Local\Programs\reifu")
     );
     // 既にあれば足さない（大文字小文字・末尾の \・%VAR% 展開の違いを吸収）

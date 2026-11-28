@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "phases": {
+    "01_foundation": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "02_launch_and_tree": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "03_reifu_and_git": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "04_project_flow": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "05_run_and_finish": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "06_nested_repo_confirm": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "07_auto_detect_executables": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "08_run_new_phases": {
+      "status": "completed",
+      "at": "2026-11-28T20:12:54Z",
+      "source": "history",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "09_first_run_setup_backend": {
+      "status": "completed",
+      "at": "2026-11-28T20:40:21Z",
+      "source": "run",
+      "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    }
+  }
+}

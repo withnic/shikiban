@@ -142,6 +142,12 @@ mod win_impl {
         }
 
         fn write_user_path(&self, value: &RegPathValue) -> Result<(), UiError> {
+            if value.value.contains('\0') {
+                return Err(UiError::new(
+                    ErrorCode::UnsafeArgument,
+                    "ユーザーの PATH に NUL 文字を含めることはできません",
+                ));
+            }
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
             let (key, _) = hkcu
                 .create_subkey_with_flags(USER_ENV_SUBKEY, KEY_READ | KEY_WRITE)

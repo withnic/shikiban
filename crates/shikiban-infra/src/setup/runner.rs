@@ -14,6 +14,8 @@ use crate::launch::build_direct_or_cmd_command;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
 const PIPE_GRACE: Duration = Duration::from_millis(500);
+const MAX_DRAIN_LINES_PER_TICK: usize = 256;
+const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// 行単位の出力ストリーミング付き子プロセス実行リクエスト。
 #[derive(Debug, Clone)]
@@ -61,6 +63,10 @@ impl SetupCommandRunner for OsSetupCommandRunner {
         cancel: &AtomicBool,
         on_line: &mut dyn FnMut(&str),
     ) -> Result<StreamingOutcome, ExecError> {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(StreamingOutcome::Cancelled);
+        }
+
         let mut cmd = build_streaming_command(req)?;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -189,8 +195,11 @@ fn build_streaming_command(req: &StreamingRequest) -> Result<Command, ExecError>
 }
 
 fn drain_available_lines(rx: &mpsc::Receiver<String>, on_line: &mut dyn FnMut(&str)) {
-    while let Ok(line) = rx.try_recv() {
-        on_line(&line);
+    for _ in 0..MAX_DRAIN_LINES_PER_TICK {
+        match rx.try_recv() {
+            Ok(line) => on_line(&line),
+            Err(_) => break,
+        }
     }
 }
 
@@ -225,6 +234,13 @@ fn pump_lines<R: Read>(mut reader: R, tx: &mpsc::Sender<String>) {
                 }
             } else {
                 pending.push(byte);
+                if pending.len() >= MAX_LINE_BYTES {
+                    let line = String::from_utf8_lossy(&pending).into_owned();
+                    pending.clear();
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
             }
         }
     }

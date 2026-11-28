@@ -866,9 +866,12 @@ fn reifu_download_rejects_bad_checksum_missing_checksums_disallowed_redirect_and
         );
     }
 
-    // 3. zip 内の `..` や絶対パス、サイズ上限超過を拒否する
+    // 3. zip 内の `..`（reifu.exe より後ろにある場合も含む）や絶対パス、サイズ上限超過を拒否する
     let traversal_zip = make_zip(&[("../evil.exe", b"x"), ("reifu.exe", b"ok")]);
     assert!(extract_reifu_exe_from_zip(&traversal_zip, 1024).is_err());
+
+    let trailing_traversal_zip = make_zip(&[("reifu.exe", b"ok"), ("sub/../../evil.exe", b"x")]);
+    assert!(extract_reifu_exe_from_zip(&trailing_traversal_zip, 1024).is_err());
 
     let absolute_zip = make_zip(&[("/abs/reifu.exe", b"x"), ("reifu.exe", b"ok")]);
     assert!(extract_reifu_exe_from_zip(&absolute_zip, 1024).is_err());
@@ -878,6 +881,57 @@ fn reifu_download_rejects_bad_checksum_missing_checksums_disallowed_redirect_and
 
     let oversized_zip = make_zip(&[("reifu.exe", &[0u8; 2048])]);
     assert!(extract_reifu_exe_from_zip(&oversized_zip, 1024).is_err());
+
+    // 4. checksums.txt がリリースにない・対象項目がない場合は何も置かずに失敗
+    {
+        let tmp = tempdir().unwrap();
+        let env = IsolatedEnv::from_root(tmp.path());
+        let reg = FakeRegistry::default();
+        let http = FakeHttpClient::default();
+
+        let zip_url =
+            "https://github.com/withnic/reifu/releases/download/v1/reifu_1_windows_amd64.zip";
+        let checksums_url = "https://github.com/withnic/reifu/releases/download/v1/checksums.txt";
+        http.add_route(
+            REIFU_LATEST_RELEASE_URL,
+            HttpResponse {
+                status: 200,
+                location: None,
+                body: json!({
+                    "assets": [
+                        { "name": "reifu_1_windows_amd64.zip", "browser_download_url": zip_url },
+                        { "name": "checksums.txt", "browser_download_url": checksums_url }
+                    ]
+                })
+                .to_string()
+                .into_bytes(),
+            },
+        );
+        http.add_route(
+            checksums_url,
+            HttpResponse {
+                status: 200,
+                location: None,
+                body: format!("{}  other_file.zip\n", "a".repeat(64)).into_bytes(),
+            },
+        );
+
+        let err = install_reifu_from_release(
+            &http,
+            &reg,
+            &env,
+            ReifuArch::Amd64,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::SetupFailed);
+        let dest_exe =
+            PathBuf::from(env.get_var("LOCALAPPDATA").unwrap()).join(r"Programs\reifu\reifu.exe");
+        assert!(!dest_exe.exists());
+        assert_eq!(reg.broadcasts(), 0);
+    }
 }
 
 #[test]
@@ -1166,4 +1220,213 @@ fn rust_install_runs_rustup_winget_toolchain_and_build_tools_override_in_order()
         .contains(&"Microsoft.VisualStudio.2022.BuildTools".to_string()));
     assert!(calls[2].1.contains(&"--override".to_string()));
     assert!(calls[2].1.contains(&VS_BUILD_TOOLS_OVERRIDE.to_string()));
+}
+
+/// ユーザー PATH 書き込みだけ失敗する偽レジストリ。
+struct FailingWriteRegistry;
+
+impl PathRegistry for FailingWriteRegistry {
+    fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError> {
+        Ok(None)
+    }
+
+    fn read_user_path(&self) -> Result<Option<RegPathValue>, UiError> {
+        Ok(None)
+    }
+
+    fn write_user_path(&self, _value: &RegPathValue) -> Result<(), UiError> {
+        Err(UiError::new(
+            ErrorCode::SetupFailed,
+            "simulated registry write failure",
+        ))
+    }
+
+    fn broadcast_environment_change(&self) -> Result<(), UiError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn reifu_install_reports_failure_when_user_path_registry_write_fails() {
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    let http = Arc::new(FakeHttpClient::default());
+
+    let zip_bytes = make_zip(&[("reifu.exe", b"MZ-fake-reifu")]);
+    let sha = sha256_hex(&zip_bytes);
+    let zip_url =
+        "https://github.com/withnic/reifu/releases/download/v1.0.0/reifu_1.0.0_windows_amd64.zip";
+    let checksums_url = "https://github.com/withnic/reifu/releases/download/v1.0.0/checksums.txt";
+    http.add_route(
+        REIFU_LATEST_RELEASE_URL,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: json!({
+                "tag_name": "v1.0.0",
+                "assets": [
+                    { "name": "reifu_1.0.0_windows_amd64.zip", "browser_download_url": zip_url },
+                    { "name": "checksums.txt", "browser_download_url": checksums_url }
+                ]
+            })
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    http.add_route(
+        checksums_url,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: format!("{sha}  reifu_1.0.0_windows_amd64.zip\n").into_bytes(),
+        },
+    );
+    http.add_route(
+        zip_url,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: zip_bytes,
+        },
+    );
+
+    let service = SetupService::with_deps(
+        env,
+        Arc::new(FailingWriteRegistry),
+        http,
+        Arc::new(OsSetupCommandRunner),
+    )
+    .with_arch(ReifuArch::Amd64);
+
+    let outcome = service
+        .install_item(SetupItemId::Reifu, &Config::default(), &mut |_| {})
+        .unwrap();
+    // reifu.exe がディスクに書かれていても、PATH 書き込みエラーは握りつぶされず Failed になる
+    assert_eq!(outcome.item.status, SetupItemStatus::Failed);
+    assert!(
+        outcome
+            .item
+            .reason
+            .as_deref()
+            .is_some_and(|msg| msg.contains("simulated registry write failure")),
+        "unexpected reason: {:?}",
+        outcome.item.reason
+    );
+    assert!(outcome.report.has_missing_required);
+}
+
+#[test]
+fn streaming_runner_handles_timeout_pre_cancel_and_batch_npm_install() {
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    let local = PathBuf::from(env.get_var("LOCALAPPDATA").unwrap());
+    let pf = PathBuf::from(env.get_var("ProgramFiles").unwrap());
+    let appdata = PathBuf::from(env.get_var("APPDATA").unwrap());
+
+    // 1. タイムアウト: hang する fake-winget が期限で打ち切られる
+    let winget_dest = local.join(r"Microsoft\WindowsApps\winget.exe");
+    fs::create_dir_all(winget_dest.parent().unwrap()).unwrap();
+    fs::copy(fake_winget_exe(), &winget_dest).unwrap();
+
+    let service_timeout = SetupService::with_deps(
+        Arc::clone(&env) as Arc<dyn SetupEnv>,
+        Arc::new(FakeRegistry::default()),
+        Arc::new(FakeHttpClient::default()),
+        Arc::new(OsSetupCommandRunner),
+    )
+    .with_install_timeout(Duration::from_millis(200))
+    .with_extra_env(vec![
+        ("FAKE_WINGET_SCENARIO".into(), "hang".into()),
+        ("FAKE_WINGET_SLEEP_MS".into(), "30000".into()),
+    ]);
+
+    let started = Instant::now();
+    let timeout_outcome = service_timeout
+        .install_item(SetupItemId::Go, &Config::default(), &mut |_| {})
+        .unwrap();
+    assert_eq!(timeout_outcome.item.status, SetupItemStatus::Failed);
+    assert!(timeout_outcome
+        .item
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("タイムアウト")));
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    // 2. 開始前から cancel が立っていればプロセスを起動せず Cancelled を返す
+    let pre_cancelled = OsSetupCommandRunner
+        .run_streaming(
+            &StreamingRequest {
+                program: winget_dest.to_string_lossy().into_owned(),
+                args: vec![],
+                env: vec![],
+                timeout: Duration::from_secs(5),
+            },
+            &AtomicBool::new(true),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(pre_cancelled, StreamingOutcome::Cancelled);
+
+    // 3. npm.cmd（.cmd バッチ経由）による Gemini CLI 導入フローと stderr 付き git 失敗
+    let gemini_shim = appdata.join(r"npm\gemini.cmd");
+    let npm_cmd = create_file(
+        &pf,
+        "nodejs/npm.cmd",
+        format!(
+            "@echo off\r\necho npm args: %*\r\nmkdir \"{}\" 2>nul\r\necho @echo off> \"{}\"\r\n",
+            gemini_shim.parent().unwrap().display(),
+            gemini_shim.display()
+        )
+        .as_bytes(),
+    );
+    assert!(npm_cmd.is_file());
+
+    let service_gemini = SetupService::with_deps(
+        Arc::clone(&env) as Arc<dyn SetupEnv>,
+        Arc::new(FakeRegistry::default()),
+        Arc::new(FakeHttpClient::default()),
+        Arc::new(OsSetupCommandRunner),
+    );
+    let mut gemini_logs = Vec::new();
+    let gemini_outcome = service_gemini
+        .install_item(SetupItemId::AgentGemini, &Config::default(), &mut |line| {
+            gemini_logs.push(line.to_string());
+        })
+        .unwrap();
+    assert_eq!(gemini_outcome.item.status, SetupItemStatus::Ok);
+    assert!(gemini_logs
+        .iter()
+        .any(|l| l.contains("install -g @google/gemini-cli")));
+}
+
+#[test]
+fn set_git_identity_failure_includes_stderr_tail() {
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    let pf = PathBuf::from(env.get_var("ProgramFiles").unwrap());
+    create_file(&pf, "Git/cmd/git.exe", b"");
+
+    let runner = Arc::new(FakeCommandRunner::new(
+        |_req| {
+            Ok(ExecOutput {
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: "error: could not lock config file C:/Users/me/.gitconfig\n".to_string(),
+            })
+        },
+        |_req, _cancel, _on_line| Ok(StreamingOutcome::Exited(Some(0))),
+    ));
+
+    let service = SetupService::with_deps(
+        env,
+        Arc::new(FakeRegistry::default()),
+        Arc::new(FakeHttpClient::default()),
+        runner,
+    );
+
+    let err = service
+        .set_git_identity(&Config::default(), "Alice", "alice@example.com")
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::GitFailed);
+    assert!(err.message.contains("could not lock config file"));
 }

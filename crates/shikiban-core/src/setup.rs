@@ -832,6 +832,15 @@ pub fn resolve_redirect_url(base_url: &str, location: &str) -> Result<String, Ui
     } else if trimmed.starts_with('/') {
         let origin = extract_https_origin(base_url)?;
         format!("{origin}{trimmed}")
+    } else if trimmed.starts_with('?') {
+        let origin = extract_https_origin(base_url)?;
+        let path_part = &base_url[origin.len()..];
+        let path_only = path_part.split(['?', '#']).next().unwrap_or("/");
+        format!("{origin}{path_only}{trimmed}")
+    } else if trimmed.starts_with('#') {
+        let base_without_frag = base_url.split('#').next().unwrap_or(base_url);
+        let _ = extract_https_origin(base_without_frag)?;
+        format!("{base_without_frag}{trimmed}")
     } else {
         let origin = extract_https_origin(base_url)?;
         let path_part = &base_url[origin.len()..];
@@ -919,6 +928,9 @@ pub fn select_reifu_release_assets(
 
 /// `checksums.txt` から指定ファイルに対応する SHA-256 ハッシュ（小文字 64 桁 hex）を抽出する（005 §3.6）。
 pub fn find_checksum_for_asset(checksums_txt: &str, asset_name: &str) -> Result<String, UiError> {
+    let checksums_txt = checksums_txt
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(checksums_txt);
     for raw_line in checksums_txt.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
@@ -1045,7 +1057,10 @@ pub fn append_to_user_path(
     entry: &str,
     get_env: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let clean_entry = entry.trim().trim_end_matches(['\\', '/']);
+    let mut clean_entry = entry.trim();
+    while clean_entry.len() > 3 && clean_entry.ends_with(['\\', '/']) {
+        clean_entry = &clean_entry[..clean_entry.len() - 1];
+    }
     let target_key = normalize_path_entry_key(clean_entry, &get_env);
     if target_key.is_empty() {
         return None;
@@ -1062,8 +1077,8 @@ pub fn append_to_user_path(
         }
     }
 
-    let prefix = current.trim_end_matches(';');
-    if prefix.trim().is_empty() {
+    let prefix = current.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+    if prefix.is_empty() {
         Some(clean_entry.to_string())
     } else {
         Some(format!("{prefix};{clean_entry}"))

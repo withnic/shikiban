@@ -5,7 +5,7 @@ pub mod runner;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shikiban_core::config::Config;
@@ -14,14 +14,17 @@ use shikiban_core::path_policy::is_local_absolute_path;
 use shikiban_core::setup::{
     build_git_config_get_args, build_git_config_set_args, build_npm_install_gemini_args,
     build_rustup_toolchain_args, build_vswhere_args, build_winget_install_args, evaluate_setup,
-    is_winget_success_exit_code, setup_item_spec, validate_git_user_email, validate_git_user_name,
-    AgentProbe, GitConfigKey, GitIdentityProbe, InstallMethod, NodeProbe, ReifuArch, RustProbe,
-    SetupCheckReport, SetupItemId, SetupItemState, SetupItemStatus, SetupProbeResult,
-    WingetPackage, DEFAULT_INSTALL_TIMEOUT_SECS, INSTALL_CANCELLED_REASON, NPM_UNAVAILABLE_REASON,
-    POST_INSTALL_NOT_FOUND_REASON, REIFU_DOWNLOAD_TIMEOUT_SECS, WINGET_UNAVAILABLE_REASON,
+    has_missing_required, is_winget_success_exit_code, setup_item_spec, validate_git_user_email,
+    validate_git_user_name, AgentProbe, GitConfigKey, GitIdentityProbe, InstallMethod, NodeProbe,
+    ReifuArch, RustProbe, SetupCheckReport, SetupItemId, SetupItemState, SetupItemStatus,
+    SetupProbeResult, WingetPackage, DEFAULT_INSTALL_TIMEOUT_SECS, INSTALL_CANCELLED_REASON,
+    NPM_UNAVAILABLE_REASON, POST_INSTALL_NOT_FOUND_REASON, REIFU_DOWNLOAD_TIMEOUT_SECS,
+    WINGET_UNAVAILABLE_REASON,
 };
 
-use crate::exec::{resolve_executable_with, resolve_required_exe_with, ExecRequest};
+use crate::exec::{
+    resolve_executable_with, resolve_required_exe_with, stderr_tail, ExecRequest, STDERR_TAIL_LINES,
+};
 
 pub use registry::{
     append_dir_to_user_path, refresh_process_path, OsSetupEnv, PathRegistry, RegPathKind,
@@ -267,7 +270,9 @@ impl SetupService {
         let (cancel, _lease) = self.acquire_install_lease(item_id)?;
 
         let step_result = match spec.install {
-            InstallMethod::Winget(package) => self.run_winget_package(package, &cancel, on_log),
+            InstallMethod::Winget(package) => {
+                self.run_winget_package(package, self.install_timeout, &cancel, on_log)
+            }
             InstallMethod::NpmGlobal { .. } => self.run_npm_gemini(&cancel, on_log),
             InstallMethod::ReifuRelease => self.run_reifu_install(&cancel, on_log),
             InstallMethod::RustToolchain => self.run_rust_install(&cancel, on_log),
@@ -282,7 +287,8 @@ impl SetupService {
             ));
         }
 
-        let mut report = self.check_all(config);
+        let probe = self.probe(config);
+        let mut report = evaluate_setup(&probe);
         let cancelled = matches!(step_result, StepRunResult::Cancelled);
 
         if let Some(row) = report.items.iter_mut().find(|r| r.id == item_id) {
@@ -299,13 +305,12 @@ impl SetupService {
                     }
                 }
                 StepRunResult::Failed(err) => {
-                    if row.status != SetupItemStatus::Ok {
-                        row.status = SetupItemStatus::Failed;
-                        row.reason = Some(err.message);
-                    }
+                    row.status = SetupItemStatus::Failed;
+                    row.reason = Some(err.message);
                 }
             }
         }
+        report.has_missing_required = has_missing_required(&report.items, &probe.agents);
 
         let item = report
             .items
@@ -349,6 +354,7 @@ impl SetupService {
     fn run_winget_package(
         &self,
         package: WingetPackage,
+        timeout: Duration,
         cancel: &AtomicBool,
         on_log: &mut dyn FnMut(&str),
     ) -> StepRunResult {
@@ -363,7 +369,7 @@ impl SetupService {
             program: winget_exe,
             args,
             env: self.child_env(),
-            timeout: self.install_timeout,
+            timeout,
         };
         match self.runner.run_streaming(&req, cancel, on_log) {
             Ok(StreamingOutcome::Exited(code)) if is_winget_success_exit_code(code) => {
@@ -453,9 +459,27 @@ impl SetupService {
     }
 
     fn run_rust_install(&self, cancel: &AtomicBool, on_log: &mut dyn FnMut(&str)) -> StepRunResult {
+        let deadline = Instant::now() + self.install_timeout;
+        let timeout_secs = self.install_timeout.as_secs().max(1);
+        let remaining_or_timeout = || -> Result<Duration, StepRunResult> {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    StepRunResult::Failed(UiError::new(
+                        ErrorCode::Timeout,
+                        format!("導入がタイムアウトしました（{timeout_secs} 秒）"),
+                    ))
+                })
+        };
+
         if self.resolve_program("rustup.exe").is_none() {
+            let rem = match remaining_or_timeout() {
+                Ok(rem) => rem,
+                Err(res) => return res,
+            };
             on_log("rustup を導入しています...");
-            match self.run_winget_package(WingetPackage::Rustup, cancel, on_log) {
+            match self.run_winget_package(WingetPackage::Rustup, rem, cancel, on_log) {
                 StepRunResult::Success => {
                     let _ = self.refresh_path();
                 }
@@ -474,12 +498,16 @@ impl SetupService {
             ));
         };
 
+        let rem = match remaining_or_timeout() {
+            Ok(rem) => rem,
+            Err(res) => return res,
+        };
         on_log("Rust の stable ツールチェーンを導入しています...");
         let rustup_req = StreamingRequest {
             program: rustup_exe,
             args: build_rustup_toolchain_args(),
             env: self.child_env(),
-            timeout: self.install_timeout,
+            timeout: rem,
         };
         match self.runner.run_streaming(&rustup_req, cancel, on_log) {
             Ok(StreamingOutcome::Exited(Some(0))) => {}
@@ -509,8 +537,12 @@ impl SetupService {
         }
 
         if !self.check_msvc_tools() {
+            let rem = match remaining_or_timeout() {
+                Ok(rem) => rem,
+                Err(res) => return res,
+            };
             on_log("Visual Studio 2022 Build Tools（MSVC C++ ツール）を導入しています...");
-            return self.run_winget_package(WingetPackage::VsBuildTools, cancel, on_log);
+            return self.run_winget_package(WingetPackage::VsBuildTools, rem, cancel, on_log);
         }
 
         StepRunResult::Success
@@ -578,13 +610,19 @@ impl SetupService {
                 .exit_code
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "不明".to_string());
-            Err(UiError::new(
-                ErrorCode::GitFailed,
+            let tail = stderr_tail(&out.stderr, STDERR_TAIL_LINES);
+            let message = if tail.is_empty() {
                 format!(
                     "git config --global {} の設定に失敗しました（終了コード {code_label}）",
                     key.as_str()
-                ),
-            ))
+                )
+            } else {
+                format!(
+                    "git config --global {} の設定に失敗しました（終了コード {code_label}）\n{tail}",
+                    key.as_str()
+                )
+            };
+            Err(UiError::new(ErrorCode::GitFailed, message))
         }
     }
 

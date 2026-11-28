@@ -77,10 +77,17 @@ impl HttpClient for UreqHttpClient {
             .take((max_bytes as u64).saturating_add(1));
         let mut body = Vec::new();
         reader.read_to_end(&mut body).map_err(|err| {
-            UiError::new(
-                ErrorCode::SetupFailed,
-                format!("レスポンスの読み取りに失敗しました（{url}）: {err}"),
-            )
+            if err.kind() == std::io::ErrorKind::TimedOut {
+                UiError::new(
+                    ErrorCode::Timeout,
+                    format!("ダウンロードがタイムアウトしました: {url}"),
+                )
+            } else {
+                UiError::new(
+                    ErrorCode::SetupFailed,
+                    format!("レスポンスの読み取りに失敗しました（{url}）: {err}"),
+                )
+            }
         })?;
 
         if body.len() > max_bytes {
@@ -196,7 +203,13 @@ pub fn extract_reifu_exe_from_zip(zip_bytes: &[u8], max_bytes: u64) -> Result<Ve
             )
         })?;
         let action = classify_reifu_zip_entry(&entry_name)?;
-        if action != ZipEntryAction::ExtractReifuExe {
+        if entry.is_symlink() {
+            return Err(UiError::new(
+                ErrorCode::SetupFailed,
+                format!("zip にシンボリックリンクが含まれています: {entry_name}"),
+            ));
+        }
+        if entry.is_dir() || action != ZipEntryAction::ExtractReifuExe {
             continue;
         }
 
