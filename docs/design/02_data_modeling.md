@@ -70,7 +70,7 @@ enabled = true
 id = "antigravity"
 name = "Antigravity"
 command = ["agy"]
-prompt_args = ["{prompt}"]       # 実機で確かめる（03 の ADR）
+prompt_args = ["-i", "{prompt}"]  # agy 1.5.18 の --prompt-interactive
 enabled = true
 
 [[editors]]
