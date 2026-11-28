@@ -54,7 +54,18 @@ fn rejects_relative_and_unc_paths() {
         assert_eq!(err.code, ErrorCode::PathInvalid);
     }
 
-    for rel in ["", "foo", r".\foo", r"..\foo", r"\foo", "C:foo", "C:"] {
+    for rel in [
+        "",
+        "foo",
+        r".\foo",
+        r"..\foo",
+        r"\foo",
+        "C:foo",
+        "C:",
+        r"\\?\C:\foo",
+        "C:\\foo\0bar",
+        "C:\\foo\nbar",
+    ] {
         assert!(!is_local_absolute_path(rel), "must not be local abs: {rel}");
         let err = validate_local_absolute_path(rel).expect_err("relative must be rejected");
         assert_eq!(err.code, ErrorCode::PathInvalid);
@@ -93,6 +104,15 @@ fn within_root_checks_boundary_and_case_insensitively() {
     // Drive root
     assert!(is_within_root(r"C:\", r"C:\foo"));
     assert!(!is_within_root(r"C:\", r"D:\foo"));
+
+    // Unnormalized dot / parent-traversal segments must be rejected
+    assert!(!is_within_root(r"C:\foo", r"C:\foo\..\bar"));
+    assert!(!is_within_root(r"C:\foo", r"C:\foo\..\foo"));
+    assert!(!is_within_root(r"C:\foo", r"C:\foo\.\bar"));
+    assert!(!is_within_root(r"C:\foo\..\bar", r"C:\bar\baz"));
+    // Directory names containing dots (not "." or "..") are allowed
+    assert!(is_within_root(r"C:\foo", r"C:\foo\.git"));
+    assert!(is_within_root(r"C:\foo", r"C:\foo\v1..2"));
 }
 
 #[test]
@@ -113,6 +133,20 @@ fn resolve_within_root_rejects_symlink_escape() {
     let err = resolve_within_root(r"C:\projects\app", r"C:\projects\app\escape", &probe)
         .expect_err("escape must fail");
     assert_eq!(err.code, ErrorCode::PathOutsideRoot);
+
+    // Parent-traversal `..` resolving outside root must fail
+    probe.canon.insert(
+        r"c:\projects\app\..\outside".to_string(),
+        r"C:\outside".to_string(),
+    );
+    let err = resolve_within_root(r"C:\projects\app", r"C:\projects\app\..\outside", &probe)
+        .expect_err(".. escape must fail");
+    assert_eq!(err.code, ErrorCode::PathOutsideRoot);
+
+    // UNC candidate must be rejected
+    let err = resolve_within_root(r"C:\projects\app", r"\\server\share\file", &probe)
+        .expect_err("UNC candidate must fail");
+    assert_eq!(err.code, ErrorCode::PathInvalid);
 
     // UNC cannot be registered via resolve_project_dir
     let err = resolve_project_dir(r"\\server\share\app", &probe).expect_err("UNC project");

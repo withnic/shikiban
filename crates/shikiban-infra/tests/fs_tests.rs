@@ -1,8 +1,8 @@
 use std::fs;
 
 use shikiban_core::error::ErrorCode;
-use shikiban_core::path_policy::{resolve_project_dir, FsProbe};
-use shikiban_infra::fs::{discover_workspace_projects, OsFsProbe};
+use shikiban_core::path_policy::{resolve_project_dir, resolve_within_root, FsProbe};
+use shikiban_infra::fs::{discover_workspace_projects, is_symlink_or_junction, OsFsProbe};
 use tempfile::tempdir;
 
 #[test]
@@ -65,4 +65,28 @@ fn discover_workspace_projects_direct_children_only_and_skips_junctions() {
 
     let found = discover_workspace_projects(&[ws_canon]);
     assert_eq!(found, vec![expected_alpha]);
+    assert!(is_symlink_or_junction(&junction_path));
+    assert!(!is_symlink_or_junction(&valid_proj));
+}
+
+#[test]
+fn resolve_within_root_rejects_real_ntfs_junction_escape() {
+    let project = tempdir().expect("project");
+    let outside = tempdir().expect("outside");
+
+    let inside_dir = project.path().join("src");
+    fs::create_dir(&inside_dir).unwrap();
+
+    let escape_junction = project.path().join("escape_link");
+    junction::create(outside.path(), &escape_junction).expect("create escape junction");
+
+    let proj_str = project.path().to_str().unwrap();
+    let inside_str = inside_dir.to_str().unwrap();
+    let escape_str = escape_junction.to_str().unwrap();
+
+    assert!(resolve_within_root(proj_str, inside_str, &OsFsProbe).is_ok());
+
+    let err = resolve_within_root(proj_str, escape_str, &OsFsProbe)
+        .expect_err("junction escaping project must be rejected");
+    assert_eq!(err.code, ErrorCode::PathOutsideRoot);
 }

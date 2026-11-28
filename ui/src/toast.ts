@@ -28,12 +28,18 @@ export interface FormattedError {
   text: string;
 }
 
+function isKnownErrorCode(code: string): code is ErrorCode {
+  return Object.prototype.hasOwnProperty.call(ERROR_LABELS, code);
+}
+
 export function formatError(err: unknown): FormattedError {
   if (isUiError(err)) {
-    const title = ERROR_LABELS[err.code] ?? "エラーが発生しました";
+    const known = isKnownErrorCode(err.code);
+    const code: ErrorCode | "unknown" = known ? err.code : "unknown";
+    const title = known ? ERROR_LABELS[err.code] : "エラーが発生しました";
     const detail = err.message.trim();
     const text = detail.length > 0 && detail !== title ? `${title}: ${detail}` : title;
-    return { code: err.code, title, detail, text };
+    return { code, title, detail, text };
   }
   if (err instanceof Error) {
     const detail = err.message.trim();

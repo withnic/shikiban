@@ -491,6 +491,12 @@ fn validate_exe_path(path: &str, key: &str, probe: &dyn FsProbe) -> Result<(), C
         key: key.to_string(),
         message: e.message,
     })?;
+    if !canonical.to_ascii_lowercase().ends_with(".exe") {
+        return Err(ConfigError::Validation {
+            key: key.to_string(),
+            message: ".exe の絶対パスを指定してください".to_string(),
+        });
+    }
     if !probe.is_file(&canonical) {
         return Err(ConfigError::Validation {
             key: key.to_string(),
@@ -696,7 +702,10 @@ fn validate_arg_element(arg: &str, key: &str) -> Result<(), ConfigError> {
 }
 
 fn byte_offset_to_line_col(text: &str, offset: usize) -> (usize, usize) {
-    let clamped = offset.min(text.len());
+    let mut clamped = offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let prefix = &text[..clamped];
     let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
     let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);

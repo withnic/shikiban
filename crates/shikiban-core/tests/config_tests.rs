@@ -434,6 +434,13 @@ workspace_dirs = ['C:\ws\dir0', 'C:\ws\dir1']
         .expect_err("non-exe reifu_path");
     assert!(matches!(err, ConfigError::Validation { ref key, .. } if key == "general.reifu_path"));
 
+    // Symlink named *.exe resolving to *.bat must also be rejected
+    probe.add_file(r"C:\Tools\evil.bat");
+    probe.map_canonical(r"C:\Tools\fake.exe", r"C:\Tools\evil.bat");
+    let err = parse_config("[general]\nreifu_path = 'C:\\Tools\\fake.exe'\n", &probe)
+        .expect_err("symlink .exe -> .bat must be rejected");
+    assert!(matches!(err, ConfigError::Validation { ref key, .. } if key == "general.reifu_path"));
+
     // Directory named *.exe
     let err = parse_config("[general]\nreifu_path = 'C:\\Tools\\dir.exe'\n", &probe)
         .expect_err("dir as reifu_path");
@@ -543,4 +550,30 @@ fn serialize_and_parse_round_trip() {
     // Builtins helper sanity
     assert_eq!(builtin_agents().len(), 4);
     assert_eq!(builtin_editors().len(), 3);
+}
+
+#[test]
+fn validates_tree_hidden_and_multibyte_syntax_errors() {
+    let probe = FakeFsProbe::default();
+
+    let err =
+        parse_config("[tree]\nhidden = [\"ok\", \"\"]\n", &probe).expect_err("empty hidden entry");
+    assert!(matches!(err, ConfigError::Validation { ref key, .. } if key == "tree.hidden[1]"));
+
+    let mut cfg = Config::default();
+    cfg.tree.hidden = vec!["bad\u{0000}name".to_string()];
+    let err = validate_config(&cfg, &probe).expect_err("control char in tree.hidden");
+    assert!(matches!(err, ConfigError::Validation { ref key, .. } if key == "tree.hidden[0]"));
+
+    // Multibyte UTF-8 text before syntax error does not panic and reports line/col
+    let bad_utf8 = "# 日本語コメント\nversion = 1\n[general]\nunknown_key = 123\n";
+    let err = parse_config(bad_utf8, &probe).expect_err("unknown field");
+    match err {
+        ConfigError::Parse { line, col, message } => {
+            assert_eq!(line, 4);
+            assert!(col >= 1);
+            assert!(message.contains("unknown_key"), "got {message}");
+        }
+        other => panic!("expected Parse error, got {other:?}"),
+    }
 }

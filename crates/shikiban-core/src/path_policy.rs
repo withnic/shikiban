@@ -91,12 +91,17 @@ pub fn normalize_path_key(path: &str) -> String {
 
 /// 正規化済みパスどうしで、`candidate` が `root` と同一またはその配下にあるか判定する。
 /// 大文字小文字を区別せず、パス区切りの境界で比較する（`C:\foo` と `C:\foobar` を混同しない）。
+/// `.` / `..` セグメントを含む未正規化パスは安全のため拒否する。
 pub fn is_within_root(root: &str, candidate: &str) -> bool {
     if !is_local_absolute_path(root) || !is_local_absolute_path(candidate) {
         return false;
     }
     let root_norm = normalize_path_key(root);
     let cand_norm = normalize_path_key(candidate);
+
+    if has_dot_segments(&root_norm) || has_dot_segments(&cand_norm) {
+        return false;
+    }
 
     if cand_norm == root_norm {
         return true;
@@ -106,6 +111,14 @@ pub fn is_within_root(root: &str, candidate: &str) -> bool {
         return cand_norm.starts_with(&root_norm);
     }
     cand_norm.starts_with(&root_norm) && cand_norm.as_bytes().get(root_norm.len()) == Some(&b'\\')
+}
+
+fn has_dot_segments(normalized: &str) -> bool {
+    let rest = normalized.get(3..).unwrap_or("");
+    if rest.is_empty() {
+        return false;
+    }
+    rest.split('\\').any(|seg| seg == "." || seg == "..")
 }
 
 /// プロジェクトのディレクトリパスを検査・正規化する。

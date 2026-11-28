@@ -12,6 +12,12 @@
 
 * Phase 1 の出力（完了報告）と `docs/design/` の更新内容を確認してから始める。
 * 設定の型・`path_policy`・`FsProbe`・プロジェクト一覧・トースト表示は Phase 1 で実装済み。右側のプロジェクト画面はまだ名前とパスだけ。
+* **Phase 1 で用意済みの主な型・API と差し込み口**:
+  * `shikiban-core`: `config::{Config, AgentDef, EditorDef, LauncherKind}`、`path_policy::{FsProbe, validate_local_absolute_path, is_within_root, resolve_project_dir, resolve_within_root}`、`state::{AppState, validate_state}`、`error::{ErrorCode, UiError}`。
+  * `shikiban-infra`: `fs::{OsFsProbe, is_symlink_or_junction, discover_workspace_projects}`、`store::{ConfigStore, StateStore}`。
+  * `src-tauri`: `app::{AppRuntime, ManagedRuntime}`、`error::{CommandResult, lock_error}`、`commands::{get_config, list_projects, add_project, remove_project, select_project}`。
+  * `ui`: `api.ts`（`invoke` / `open` の窓口）、`main.ts`（`#project-detail` の `renderDetail` がプロジェクト画面の差し込み口）、`toast.ts`（`formatError` / `showToast`）。
+  * セキュリティ上の注意: `is_within_root` は `.` / `..` セグメントを含む未正規化パスを拒否し、`StateStore::load` は UNC や 500 件超過を含む `state.json` を警告付きで初期化する。新規 IPC コマンドも必ず Rust 側で `path_policy` を通すこと。
 
 ## 3. 今回の実装タスク
 

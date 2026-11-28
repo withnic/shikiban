@@ -136,4 +136,24 @@ fn state_store_defaults_broken_warning_and_atomic_round_trip() {
     let reloaded = store.load();
     assert!(reloaded.warning.is_none());
     assert_eq!(reloaded.state, state);
+
+    // State with UNC path -> rejected with warning (prevents network probing on startup)
+    fs::write(
+        store.state_path(),
+        r#"{"version":1,"projects":[{"path":"\\\\evil\\share\\app","added_at":"2026-11-28T00:00:00Z","last_opened_at":"2026-11-28T00:00:00Z"}]}"#,
+    )
+    .expect("write unc state");
+    let unc_loaded = store.load();
+    assert_eq!(unc_loaded.state, AppState::default());
+    assert!(unc_loaded.warning.is_some());
+
+    // State with duplicate project keys -> rejected with warning
+    fs::write(
+        store.state_path(),
+        r#"{"version":1,"projects":[{"path":"C:\\ws\\App","added_at":"2026-11-28T00:00:00Z","last_opened_at":"2026-11-28T00:00:00Z"},{"path":"c:\\ws\\app","added_at":"2026-11-28T00:00:00Z","last_opened_at":"2026-11-28T00:00:00Z"}]}"#,
+    )
+    .expect("write dup state");
+    let dup_loaded = store.load();
+    assert_eq!(dup_loaded.state, AppState::default());
+    assert!(dup_loaded.warning.is_some());
 }

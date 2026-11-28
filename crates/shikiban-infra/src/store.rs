@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use shikiban_core::config::{parse_config, serialize_config, validate_config, Config};
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::path_policy::FsProbe;
-use shikiban_core::state::{AppState, STATE_VERSION};
+use shikiban_core::state::{validate_state, AppState};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -123,16 +123,17 @@ impl StateStore {
         };
         let normalized = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
         match serde_json::from_str::<AppState>(normalized) {
-            Ok(state) if state.version == STATE_VERSION => StateLoadResult {
-                state,
-                warning: None,
-            },
-            Ok(state) => StateLoadResult {
-                state: AppState::default(),
-                warning: Some(format!(
-                    "状態ファイルのバージョン（{}）に対応していないため初期状態で起動しました",
-                    state.version
-                )),
+            Ok(state) => match validate_state(&state) {
+                Ok(()) => StateLoadResult {
+                    state,
+                    warning: None,
+                },
+                Err(reason) => StateLoadResult {
+                    state: AppState::default(),
+                    warning: Some(format!(
+                        "状態ファイルの内容が不正だったため初期状態で起動しました: {reason}"
+                    )),
+                },
             },
             Err(err) => StateLoadResult {
                 state: AppState::default(),

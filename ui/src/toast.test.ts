@@ -60,4 +60,16 @@ describe("toast error formatting", () => {
     expect(fromNull.code).toBe("unknown");
     expect(fromNull.text).toBe("予期しないエラーが発生しました");
   });
+
+  it("handles unknown error codes and Object.prototype keys safely", () => {
+    const proto = formatError({ code: "toString", message: "詳細" });
+    expect(proto.code).toBe("unknown");
+    expect(proto.title).toBe("エラーが発生しました");
+    expect(proto.text).toBe("エラーが発生しました: 詳細");
+
+    const future = formatError({ code: "future_error_code", message: "新規エラー" });
+    expect(future.code).toBe("unknown");
+    expect(future.title).toBe("エラーが発生しました");
+    expect(future.text).toBe("エラーが発生しました: 新規エラー");
+  });
 });

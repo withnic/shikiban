@@ -29,6 +29,7 @@ const toastContainer = getRequiredElement<HTMLDivElement>("toast-container");
 
 let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
+let latestListRequestId = 0;
 
 function renderDetail(project: ProjectListItem | null): void {
   projectDetailEl.replaceChildren();
@@ -76,23 +77,35 @@ function applyProjectList(response: ProjectListResponse): void {
 }
 
 async function handleAddProject(): Promise<void> {
+  if (addProjectBtn.disabled) {
+    return;
+  }
+  addProjectBtn.disabled = true;
   try {
     const folder = await pickProjectFolder();
     if (folder === null) {
       return;
     }
+    const reqId = ++latestListRequestId;
     const updated = await addProject(folder);
-    applyProjectList(updated);
+    if (reqId === latestListRequestId) {
+      applyProjectList(updated);
+    }
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
+  } finally {
+    addProjectBtn.disabled = false;
   }
 }
 
 async function handleSelectProject(path: string): Promise<void> {
+  const reqId = ++latestListRequestId;
   try {
     const updated = await selectProject(path);
-    applyProjectList(updated);
+    if (reqId === latestListRequestId) {
+      applyProjectList(updated);
+    }
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
@@ -100,9 +113,12 @@ async function handleSelectProject(path: string): Promise<void> {
 }
 
 async function handleRemoveProject(path: string): Promise<void> {
+  const reqId = ++latestListRequestId;
   try {
     const updated = await removeProject(path);
-    applyProjectList(updated);
+    if (reqId === latestListRequestId) {
+      applyProjectList(updated);
+    }
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
@@ -135,8 +151,11 @@ async function init(): Promise<void> {
   }
 
   try {
+    const reqId = ++latestListRequestId;
     const projectsRes = await listProjects();
-    applyProjectList(projectsRes);
+    if (reqId === latestListRequestId) {
+      applyProjectList(projectsRes);
+    }
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");

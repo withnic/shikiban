@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use shikiban_core::path_policy::{validate_local_absolute_path, FsProbe};
+use shikiban_core::path_policy::{is_within_root, validate_local_absolute_path, FsProbe};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
@@ -58,7 +58,16 @@ pub fn discover_workspace_projects(workspace_dirs: &[String]) -> Vec<String> {
         if validate_local_absolute_path(ws).is_err() {
             continue;
         }
-        let Ok(entries) = fs::read_dir(ws) else {
+        let Ok(ws_canon_path) = dunce::canonicalize(ws) else {
+            continue;
+        };
+        let Some(ws_canon) = ws_canon_path.to_str() else {
+            continue;
+        };
+        if validate_local_absolute_path(ws_canon).is_err() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&ws_canon_path) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -85,7 +94,9 @@ pub fn discover_workspace_projects(workspace_dirs: &[String]) -> Vec<String> {
             let Some(canon_str) = canon.to_str() else {
                 continue;
             };
-            if validate_local_absolute_path(canon_str).is_ok() {
+            if validate_local_absolute_path(canon_str).is_ok()
+                && is_within_root(ws_canon, canon_str)
+            {
                 found.push(canon_str.to_string());
             }
         }

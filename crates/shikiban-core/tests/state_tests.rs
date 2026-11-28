@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use shikiban_core::error::ErrorCode;
 use shikiban_core::path_policy::FsProbe;
-use shikiban_core::state::{build_project_list, AppState, MAX_PROJECTS};
+use shikiban_core::state::{
+    build_project_list, validate_state, AppState, ProjectEntry, MAX_PROJECTS,
+};
 
 #[derive(Default)]
 struct DirProbe {
@@ -134,4 +136,85 @@ fn build_project_list_orders_registered_by_last_opened_then_workspace_by_name() 
             ("zebra", false, false),
         ]
     );
+}
+
+#[test]
+fn validate_state_rejects_unc_duplicates_and_overflow() {
+    let valid = AppState {
+        projects: vec![ProjectEntry {
+            path: r"C:\ws\ok".to_string(),
+            added_at: "2026-11-28T07:00:00Z".to_string(),
+            last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+        }],
+        selected: Some(r"C:\ws\ok".to_string()),
+        ..AppState::default()
+    };
+    assert!(validate_state(&valid).is_ok());
+
+    let mut unc_state = AppState::default();
+    unc_state.projects.push(ProjectEntry {
+        path: r"\\evil\share\app".to_string(),
+        added_at: "2026-11-28T07:00:00Z".to_string(),
+        last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+    });
+    assert!(validate_state(&unc_state).is_err());
+
+    let unc_selected = AppState {
+        selected: Some(r"\\evil\share\app".to_string()),
+        ..AppState::default()
+    };
+    assert!(validate_state(&unc_selected).is_err());
+
+    let mut dup_state = AppState::default();
+    dup_state.projects.push(ProjectEntry {
+        path: r"C:\ws\App".to_string(),
+        added_at: "2026-11-28T07:00:00Z".to_string(),
+        last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+    });
+    dup_state.projects.push(ProjectEntry {
+        path: r"c:\ws\app\".to_string(),
+        added_at: "2026-11-28T07:00:00Z".to_string(),
+        last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+    });
+    assert!(validate_state(&dup_state).is_err());
+
+    let mut overflow_state = AppState::default();
+    for i in 0..=MAX_PROJECTS {
+        overflow_state.projects.push(ProjectEntry {
+            path: format!(r"C:\ws\p{i:03}"),
+            added_at: "2026-11-28T07:00:00Z".to_string(),
+            last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+        });
+    }
+    assert!(validate_state(&overflow_state).is_err());
+}
+
+#[test]
+fn build_project_list_never_probes_unc_paths() {
+    struct PanicOnUncProbe;
+    impl FsProbe for PanicOnUncProbe {
+        fn canonicalize(&self, _path: &str) -> Result<String, String> {
+            Err("unused".to_string())
+        }
+        fn exists(&self, _path: &str) -> bool {
+            false
+        }
+        fn is_file(&self, _path: &str) -> bool {
+            false
+        }
+        fn is_dir(&self, path: &str) -> bool {
+            assert!(!path.starts_with(r"\\"), "UNC must never be probed: {path}");
+            false
+        }
+    }
+
+    let mut state = AppState::default();
+    state.projects.push(ProjectEntry {
+        path: r"\\evil\share\app".to_string(),
+        added_at: "2026-11-28T07:00:00Z".to_string(),
+        last_opened_at: "2026-11-28T07:00:00Z".to_string(),
+    });
+    let list = build_project_list(&state, &[], &PanicOnUncProbe);
+    assert_eq!(list.len(), 1);
+    assert!(list[0].missing);
 }

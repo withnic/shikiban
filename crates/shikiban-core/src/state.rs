@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, UiError};
-use crate::path_policy::{normalize_path_key, path_display_name, FsProbe};
+use crate::path_policy::{
+    normalize_path_key, path_display_name, validate_local_absolute_path, FsProbe,
+};
 
 pub const STATE_VERSION: u32 = 1;
 pub const MAX_PROJECTS: usize = 500;
@@ -162,6 +164,35 @@ pub struct ProjectListItem {
     pub last_opened_at: Option<String>,
 }
 
+/// 読み込んだ `AppState` の整合性とセキュリティ制約（02 §2.2・§3）を検証する。
+pub fn validate_state(state: &AppState) -> Result<(), String> {
+    if state.version != STATE_VERSION {
+        return Err(format!(
+            "状態ファイルのバージョン（{}）に対応していません",
+            state.version
+        ));
+    }
+    if state.projects.len() > MAX_PROJECTS {
+        return Err(format!(
+            "登録済みプロジェクト数が上限（{MAX_PROJECTS} 件）を超えています"
+        ));
+    }
+    let mut seen = HashSet::with_capacity(state.projects.len());
+    for (i, entry) in state.projects.iter().enumerate() {
+        validate_local_absolute_path(&entry.path)
+            .map_err(|e| format!("projects[{i}].path が不正です: {}", e.message))?;
+        let key = normalize_path_key(&entry.path);
+        if !seen.insert(key) {
+            return Err(format!("projects[{i}].path が重複しています"));
+        }
+    }
+    if let Some(selected) = state.selected.as_deref() {
+        validate_local_absolute_path(selected)
+            .map_err(|e| format!("selected が不正です: {}", e.message))?;
+    }
+    Ok(())
+}
+
 /// 登録済みプロジェクト（`last_opened_at` 降順）→ ワークスペースで見つけた未登録のもの（名前昇順）に並べる。
 pub fn build_project_list(
     state: &AppState,
@@ -174,7 +205,8 @@ pub fn build_project_list(
         .iter()
         .map(|entry| {
             registered_keys.insert(normalize_path_key(&entry.path));
-            let missing = !probe.is_dir(&entry.path);
+            let missing =
+                validate_local_absolute_path(&entry.path).is_err() || !probe.is_dir(&entry.path);
             ProjectListItem {
                 path: entry.path.clone(),
                 name: path_display_name(&entry.path),
