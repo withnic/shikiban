@@ -7,7 +7,7 @@
 * `docs/design/01_project_overview.md`
 * `docs/design/02_data_modeling.md`（§2.1 設定、§2.2 の `run_defaults`、§2.3 の `RunEvent`、§4.3 操作の状態・中止・終了時の確認）
 * `docs/design/03_architecture.md`（§2.1 `runs`、§6 ランの寿命の ADR）
-* reifu の `RunEvent` の仕様（`../reifu/docs/design/02_data_modeling.md` の「`RunEvent` の NDJSON スキーマ」。`../reifu` には書き込まない）
+* reifu の `RunEvent` の仕様（`docs/reference/reifu_cli.md` の「`RunEvent` の NDJSON スキーマ」。プロジェクト外のファイルは読まない）
 
 ## 2. 前フェーズからの引き継ぎ
 

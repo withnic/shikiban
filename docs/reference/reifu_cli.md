@@ -1,0 +1,190 @@
+# reifu CLI 仕様の抜粋（shikiban 用の参照コピー）
+
+> 出典: 兄弟リポジトリ `reifu`（コミット `ae56a3a`、2026-11-28）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
+>
+> エージェントはプロジェクト外（`../reifu`）を読めない（Antigravity のヘッドレス実行では自動拒否されてランが止まる）ため、必要な部分をここに写している。reifu が更新されたら人が取り直す。エージェントはこのファイルを編集しない。
+
+## 1. 終了コード
+
+| コード | 意味 |
+| :---- | :---- |
+| `0` | 正常終了 |
+| `1` | 引数エラー、`.reifu.jsonc` の構文・バリデーション違反、I/O エラー、ホームディレクトリ保護、対象ディレクトリ不存在 |
+| `2` | `sync` の外部変更（`DRIFTED` / `CONFLICT`）・`--import` の危険コマンド、`status --quiet` の異常、`hook verify` の失敗、`run` の安全停止（エージェント異常終了・タイムアウト・中断・`BLOCKED_REPORT.md`） |
+| `3` | `link --check` のリンク整合性エラー（`CLAUDE.md` / `GEMINI.md` が `AGENTS.md` と別の実体） |
+
+## 2. コンパニオンから CLI を呼び出す（HOWTO §7）
+
+1. `reifu preset list --json` でプリセットを選ぶ。`reifu new <dir> --dry-run --json` または `reifu init <dir> --dry-run --json` で予定を表示し、適用時に `--dry-run` を外す。
+2. `reifu status <dir> --json` で設定とランナーの状態を読む。`reifu sync <dir> --dry-run --json` は変更予定と警告を返し、`reifu sync <dir> --json` で適用する。
+3. `reifu link <dir> --check --json` は Exit 3 でも結果を取得できる。リンクを作成・修復するには `reifu link <dir> --json` を使う（`--force` で強制再構築）。
+4. `reifu run <dir> --implementer codex --reviewer claude --stream-json --cancel-on-stdin-eof` を stdin パイプ付きで起動する。イベントは stdout から 1 行ずつ JSON として読み、stderr も並行して読む。中断するには親側の stdin 書き込みパイプを閉じ、終端イベントと終了コードを受け取る。`--dry-run --stream-json` では `run_plan` が 1 行返る。
+
+ランの最終結果だけ必要なら `run --json`、保存済みのサマリ一覧には `logs --list --json` を使う。
+
+主なフラグ:
+
+| サブコマンド | フラグ |
+| :---- | :---- |
+| `new <dir>` / `init [dir]` | `--name` / `--preset <name>` / `--spec <file>` / `--strict` / `--no-docs` / `--no-settings` / `--no-hooks` / `--link-mode <mode>` / `--agents <csv>` / `--dry-run`（`init` は `--force` も） |
+| `link [dir]` | `--mode <mode>` / `--check` / `--force` |
+| `sync [dir]` | `--import` / `--force` / `--create` / `--no-hooks` / `--dry-run` |
+| `status [dir]` | `--quiet` / `--json` |
+| `run [dir]` | `--implementer <agent>` / `--reviewer <agent>` / `--phase <name>` / `--from <name>` / `--no-review` / `--no-commit` / `--allow-dirty` / `--resume` / `--timeout <dur>` / `--notify[=mode]` / `--dry-run` / `--json` / `--stream-json` / `--cancel-on-stdin-eof` |
+
+エージェント名（`--implementer` / `--reviewer`）の規則: `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`。内蔵は `claude` / `codex` / `gemini` / `agy`（別名 `antigravity`）。
+
+## 3. コンパニオン API のレスポンス
+
+操作系コマンドの `--json` は単一 JSON 値を返す。以下の必須配列は項目がなければ `[]` になる。
+
+| 型 | JSON フィールド |
+| --- | --- |
+| プリセット一覧 | `name` と `source` を持つオブジェクトの配列 |
+| `SyncReport` | `root`, `dry_run`, `state_missing`, `changed_paths`（パス配列）, `warnings`（文字列配列）, `targets`（エージェント名 → `TargetReport`）, `skills`（`LinkReport` 配列） |
+| `LinkCommandReport` | `root`, `mode`, `check`, `has_issues`, `links`, `skills`。検査結果に問題があれば JSON 出力後に Exit 3 |
+| `SetupReport` | `command`（`new` / `init`）, `root`, `preset`, `dry_run`, `files`（雛形ファイルのパス配列）, `links`, `changed_paths`, `warnings`。dry-run の `links` は予定の宛先と現在の状態を示す |
+| `RunnerStatus` | `blocked`, `git_repo`, `git_dirty`, `phases`（拡張子なしの昇順の名前配列）, `agents`（名前昇順の `AgentStatus` 配列）, `latest_run`（取得できた場合の `RunSummary`。なければ省略） |
+| `AgentStatus` | `name`, `available`, `is_custom`, `executable`（検出した場合の絶対パス。なければ省略） |
+| `RunSummary` | `run_id`, `started_at`, `updated_at`, `status`, `completed`, `total` |
+| `LinkReport` | `target`, `status`, `mode`（任意） |
+| `TargetReport` | `path`, `status` |
+
+`status --json` は既存のレポートに `runner` を追加する。ランナーの状態は `has_issues` と `status --quiet` の終了判定から独立している。設定ファイルが未作成のディレクトリでも `status --json` は `runner` と `state_missing: true` を返す。
+
+### 3.1 `reifu status --json` の例
+
+```json
+{
+  "root": "/abs/path/to/project",
+  "env": "windows",
+  "state_missing": false,
+  "has_issues": false,
+  "links": [{ "target": "CLAUDE.md", "status": "OK", "mode": "hard" }],
+  "skills": [{ "target": ".claude/skills/my-skill", "status": "OK", "mode": "junction" }],
+  "targets": {
+    "claude": { "path": ".claude/settings.json", "status": "IN_SYNC" },
+    "codex": { "path": ".codex/config.toml", "status": "IN_SYNC" },
+    "gemini": { "path": ".gemini/settings.json", "status": "SKIPPED" }
+  },
+  "runner": {
+    "blocked": false,
+    "git_repo": true,
+    "git_dirty": false,
+    "phases": ["01_foundation", "02_launch_and_tree"],
+    "agents": [{ "name": "claude", "available": true, "is_custom": false, "executable": "C:\\path\\to\\claude.exe" }],
+    "latest_run": {
+      "run_id": "20261128T084719Z-2b1934b00ac63c8b",
+      "started_at": "2026-11-28T08:47:19Z",
+      "updated_at": "2026-11-28T09:31:20Z",
+      "status": "failed",
+      "completed": 2,
+      "total": 5
+    }
+  }
+}
+```
+
+（`skills` は `status` では空なら省略される。`runner` の例は `internal/model` の型から組み立てたもの。）
+
+## 4. 列挙値（`internal/model` で確認）
+
+* `TargetReport.status`: `STATE_MISSING` / `IN_SYNC` / `MASTER_UPDATED` / `DRIFTED` / `CONFLICT` / `SKIPPED`
+* `LinkReport.status`: `OK` / `MISSING` / `DIFFERENT` / `BROKEN` / `COPY`
+* `LinkReport.mode`・`LinkCommandReport.mode`: `auto` / `hard` / `symlink` / `copy` / `junction`
+* `RunSummary.status`（= フェーズの状態 `PhaseStatus`）: `pending` / `implementing` / `implemented` / `reviewing` / `completed` / `failed` / `blocked`
+  * 求め方: 全フェーズが `completed` なら `completed`。それ以外は、先頭から見て最初の `completed` でないフェーズの状態（例: 2 件完了・3 件目が `failed` → `failed`、途中で中断されたら `implementing` などが残る）。フェーズが 0 件なら `pending`。
+  * `completed` は `completed` 状態のフェーズ数、`total` はフェーズ総数。
+
+## 5. `RunEvent` の NDJSON スキーマ
+
+`run --stream-json` は各行を UTF-8 / LF の JSON オブジェクトとして出力する。常に `schema_version: 1`、`type`、`timestamp`（UTC RFC3339Nano）、`elapsed_ms` を含む。`elapsed_ms` が意味を持つのは `heartbeat`、`step_completed`、`phase_completed`、`phase_failed` で、他のイベントでは `0` になる。以下の追加フィールドは空なら省略する。
+
+| `type` | 主な追加フィールド |
+| --- | --- |
+| `run_plan` | `plan` |
+| `run_started` | `run_id`, `state` |
+| `phase_started` | `phase`, `phase_index`（1 始まり）, `phase_total`, `step` |
+| `step_started` | フェーズ識別情報, `step`, `agent`, `path`, `warning`（カスタムエージェント） |
+| `log` | フェーズ識別情報, `step`, `agent`, `text` |
+| `heartbeat` | フェーズ識別情報, `step`, `agent` |
+| `commit` | フェーズ識別情報, `step`, `commit` |
+| `step_completed` | フェーズ識別情報, `step`, `agent`, `commit`, `path` |
+| `phase_completed` | フェーズ識別情報, `status: "completed"` |
+| `phase_failed` | フェーズ識別情報, `status: "failed" \| "blocked"`, `error`, `denied_commands`（許可不足で拒否されたコマンドがある場合） |
+| `run_completed` | `run_id`, `status: "completed"`, `state` |
+| `run_failed` | `run_id`, `status: "failed" \| "blocked"`, `error`, `denied_commands`, `state` |
+
+ランごとの終端イベントは `run_plan`、`run_completed`、`run_failed` のうち 1 行。ランナーが終端を送る前にエラー終了した場合は、CLI が `run_failed` を補う。フォールバックの `status` は `BLOCKED_REPORT.md` による Exit 2 で `blocked`、それ以外で `failed` になる。`--resume` で `implement_commit` / `review_commit` から再開したステップでは `commit` / `step_completed` が出て、`step_started` は省略される。キャンセルとタイムアウトはどちらも `failed` になり、`error` の `context canceled` / `context deadline exceeded` で区別できる。
+
+`RunEvent` の Go の型（フィールド名と JSON 名）:
+
+```go
+type RunEvent struct {
+	SchemaVersion  int          `json:"schema_version"`
+	Type           RunEventType `json:"type"`
+	Timestamp      time.Time    `json:"timestamp"`
+	RunID          string       `json:"run_id,omitempty"`
+	Phase          string       `json:"phase,omitempty"`
+	PhaseIndex     int          `json:"phase_index,omitempty"`
+	PhaseTotal     int          `json:"phase_total,omitempty"`
+	Step           string       `json:"step,omitempty"`
+	Agent          string       `json:"agent,omitempty"`
+	Commit         string       `json:"commit,omitempty"`
+	Path           string       `json:"path,omitempty"`
+	Text           string       `json:"text,omitempty"`
+	ElapsedMS      int64        `json:"elapsed_ms"`
+	Status         PhaseStatus  `json:"status,omitempty"`
+	Error          string       `json:"error,omitempty"`
+	Warning        string       `json:"warning,omitempty"`
+	DeniedCommands []string     `json:"denied_commands,omitempty"`
+	Plan           *RunPlan     `json:"plan,omitempty"`
+	State          *RunState    `json:"state,omitempty"`
+}
+
+type RunPlan struct {
+	Implementer AgentCommand  `json:"implementer"`
+	Reviewer    *AgentCommand `json:"reviewer,omitempty"`
+	State       RunState      `json:"state"`
+}
+
+type AgentCommand struct {
+	Name     string   `json:"name"`
+	Argv     []string `json:"argv"`
+	IsCustom bool     `json:"is_custom"`
+}
+
+type RunState struct {
+	Version     int              `json:"version"`
+	RunID       string           `json:"run_id"`
+	StartedAt   time.Time        `json:"started_at"`
+	UpdatedAt   time.Time        `json:"updated_at"`
+	Implementer string           `json:"implementer"`
+	Reviewer    string           `json:"reviewer"`
+	NoReview    bool             `json:"no_review"`
+	NoCommit    bool             `json:"no_commit"`
+	Notify      string           `json:"notify,omitempty"` // off / end / phase
+	RunDir      string           `json:"run_dir"`
+	Phases      []PhaseRunRecord `json:"phases"`
+}
+
+type PhaseRunRecord struct {
+	File            string   `json:"file"`
+	Name            string   `json:"name"`
+	Status          string   `json:"status"` // PhaseStatus
+	ImplementAgent  string   `json:"implement_agent,omitempty"`
+	BaseCommit      string   `json:"base_commit,omitempty"`
+	ReviewBase      string   `json:"review_base,omitempty"`
+	CommitBase      *string  `json:"commit_base,omitempty"`
+	ImplementCommit string   `json:"implement_commit,omitempty"`
+	ReviewCommit    string   `json:"review_commit,omitempty"`
+	ImplementLog    string   `json:"implement_log"`
+	ReviewReport    string   `json:"review_report"`
+	CommandsLog     string   `json:"commands_log,omitempty"`
+	DeniedCommands  []string `json:"denied_commands,omitempty"`
+	DurationMS      int64    `json:"duration_ms"`
+	ImplementDiff   string   `json:"implement_diff,omitempty"`
+	ResumeStep      string   `json:"resume_step,omitempty"`
+	Error           string   `json:"error,omitempty"`
+}
+```

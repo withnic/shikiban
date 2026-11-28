@@ -7,7 +7,7 @@
 * `docs/design/01_project_overview.md`
 * `docs/design/02_data_modeling.md`（§2.3 reifu の出力、§2.4 Git の出力、§4.2 段階、§4.3 操作の状態、§5.2 エラー）
 * `docs/design/03_architecture.md`（§2.1 `reifu` / `git` / `stage` / `reifu_client` / `git_client`、§4 子プロセス・Git の操作の制限）
-* reifu の仕様（兄弟ディレクトリ `../reifu` が読めればそちらを正とする。読めなければ 02 §2.3 の要約に従う）: `../reifu/docs/design/02_data_modeling.md` の「コンパニオン API のレスポンス」「`RunEvent` の NDJSON スキーマ」、`../reifu/HOWTO.md` の「コンパニオンから CLI を呼び出す」、`RunSummary.status` が取りうる値（`../reifu/internal/model` など実装を確かめる）。`../reifu` には書き込まない。
+* `docs/reference/reifu_cli.md`（reifu の仕様の抜粋。これを正とする）: 終了コード、「コンパニオンから CLI を呼び出す」、コンパニオン API のレスポンス、列挙値（`RunSummary.status` が取りうる値を含む）、`RunEvent` の NDJSON スキーマ。プロジェクト外（`../reifu` など）のファイルは読まない（ヘッドレス実行では読み取りが拒否されてランが止まる）。
 
 ## 2. 前フェーズからの引き継ぎ
 
@@ -67,7 +67,7 @@
 4. **UI テスト（vitest）**
    * 段階から「次にやること」の表示を作る処理、reifu パネルの要約の組み立て。
 5. **手動確認（できる環境なら）**
-   * `../reifu` など reifu 導入済みのプロジェクトで status / sync の dry-run / link の検査を確かめる（適用はしない）。
+   * reifu 導入済みのこのリポジトリ自身で `reifu status . --json` / `reifu sync . --dry-run --json` / `reifu link . --check --json` を確かめる（適用はしない）。
 
 ## 5. 完了条件
 
@@ -76,7 +76,7 @@
 * 失敗時は AGENTS.md の 3 段階エスカレーション修復ループ（各段階 3 回、計 9 回まで）で直す。9 回で解決しなければ `BLOCKED_REPORT.md` に試した内容と根本原因をまとめて終了する。
 * テストのアサーションの緩和・削除・スキップで通したことにしない。
 * 一時ファイル・デバッグ出力を残さない。
-* 判明した設計判断・環境の制約（reifu の出力の想定外の点、`RunSummary.status` の値など）は `docs/design/` に反映し、`docs/specs/001_initial_mvp.md` の該当項目を `- [x]` にする。reifu 側に直すべき点があれば、`../reifu` は触らず引き継ぎ事項に書く。
+* 判明した設計判断・環境の制約（reifu の出力の想定外の点、`RunSummary.status` の値など）は `docs/design/` に反映し、`docs/specs/001_initial_mvp.md` の該当項目を `- [x]` にする。reifu 側に直すべき点があれば、reifu のリポジトリや `docs/reference/reifu_cli.md` は触らず引き継ぎ事項に書く。
 * コミットは実行環境が行うので、このフェーズでは自分でコミットしない。
 
 ## 6. 完了時の出力
