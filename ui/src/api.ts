@@ -206,6 +206,7 @@ export interface RunnerStatus {
   phases: string[];
   agents: AgentStatus[];
   latest_run: RunSummary | null;
+  pending_phases?: string[] | null;
 }
 
 export interface StatusReport {
@@ -367,6 +368,7 @@ export interface RunOptions {
   reviewer: string | null;
   no_review: boolean;
   resume: boolean;
+  skip_completed: boolean;
   allow_dirty: boolean;
   notify: boolean;
 }

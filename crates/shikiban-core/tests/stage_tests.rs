@@ -216,6 +216,7 @@ fn enforces_priority_order_when_multiple_conditions_overlap() {
         git_dirty: true,
         phases: vec![],
         agents: vec![],
+        pending_phases: Some(vec!["02_new".into()]),
         latest_run: Some(make_run(PhaseStatus::Failed, 0, 2)),
     });
 
@@ -281,9 +282,9 @@ fn enforces_priority_order_when_multiple_conditions_overlap() {
         Stage::DesignPending
     );
 
-    // phases を足すと uncommitted が done より優先
+    // 新しいフェーズがあっても uncommitted が ready より優先
     let mut with_phases = no_block.clone();
-    with_phases.runner.phases = vec!["01_foundation".to_string()];
+    with_phases.runner.phases = vec!["01_foundation".into(), "02_new".into()];
     assert_eq!(
         determine_stage(&StageInput {
             has_reifu_config: true,
@@ -304,4 +305,42 @@ fn enforces_priority_order_when_multiple_conditions_overlap() {
         }),
         None
     );
+}
+
+#[test]
+fn completed_run_is_ready_only_when_known_pending_phases_exist() {
+    for (pending_phases, expected) in [
+        (
+            Some(vec!["05_x_clipboard".into(), "06_new".into()]),
+            Stage::Ready,
+        ),
+        (Some(vec![]), Stage::Done),
+        (None, Stage::Done),
+    ] {
+        let status = make_status(RunnerStatus {
+            git_repo: true,
+            phases: vec![
+                "01_foundation".into(),
+                "05_x_clipboard".into(),
+                "06_new".into(),
+            ],
+            latest_run: Some(make_run(PhaseStatus::Completed, 1, 1)),
+            pending_phases,
+            ..Default::default()
+        });
+        let result = determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&status),
+            is_running: false,
+        })
+        .unwrap();
+        assert_eq!(result.stage, expected);
+        assert!(!result.resume_recommended);
+        if expected == Stage::Ready {
+            assert_eq!(result.action, NextActionKind::StartRun);
+            assert_eq!(result.description, "新しいフェーズ: 05_x_clipboard、06_new");
+        } else {
+            assert_eq!(result.action, NextActionKind::StartAddFeature);
+        }
+    }
 }

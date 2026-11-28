@@ -240,7 +240,7 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
                 "total": 2
             })),
         ),
-        "status_done" => (
+        "status_done" | "status_new_phases" => (
             false,
             false,
             false,
@@ -278,6 +278,10 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
             { "name": "codex", "available": true, "is_custom": false, "executable": r"C:\Tools\codex.exe" }
         ]
     });
+    if scenario == "status_new_phases" {
+        runner["phases"] = json!(["01_foundation", "02_launch", "03_new"]);
+        runner["pending_phases"] = json!(["03_new"]);
+    }
     if let Some(run) = latest_run {
         runner["latest_run"] = run;
     }
@@ -387,6 +391,13 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
     let reviewer = find_flag_value(args, "--reviewer").unwrap_or("");
     let no_review = has_flag(args, "--no-review");
     let dry_run = has_flag(args, "--dry-run");
+
+    if scenario == "run_skip_completed"
+        && (!has_flag(args, "--skip-completed") || has_flag(args, "--resume"))
+    {
+        eprintln!("expected --skip-completed without --resume");
+        return ExitCode::from(1);
+    }
 
     if scenario == "run_bad_json" {
         println!("invalid NDJSON");
@@ -537,6 +548,11 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             ExitCode::from(2)
         }
         _ => {
+            let (phase, phase_index, phase_total, log) = if scenario == "run_skip_completed" {
+                ("03_new", 3, 3, "implementing phase 03")
+            } else {
+                ("01_foundation", 1, 1, "implementing phase 01")
+            };
             emit_event(&json!({
                 "schema_version": 1,
                 "type": "run_started",
@@ -548,9 +564,9 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "phase_started",
                 "timestamp": "2026-11-28T09:00:01Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement",
                 "elapsed_ms": 0
             }));
@@ -558,9 +574,9 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "step_started",
                 "timestamp": "2026-11-28T09:00:01Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement",
                 "agent": implementer,
                 "elapsed_ms": 0
@@ -569,21 +585,21 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "log",
                 "timestamp": "2026-11-28T09:00:02Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement",
                 "agent": implementer,
-                "text": "implementing phase 01",
+                "text": log,
                 "elapsed_ms": 0
             }));
             emit_event(&json!({
                 "schema_version": 1,
                 "type": "heartbeat",
                 "timestamp": "2026-11-28T09:00:03Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement",
                 "agent": implementer,
                 "elapsed_ms": 2000
@@ -592,9 +608,9 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "commit",
                 "timestamp": "2026-11-28T09:00:04Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement_commit",
                 "commit": "abc1234",
                 "elapsed_ms": 0
@@ -603,9 +619,9 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "step_completed",
                 "timestamp": "2026-11-28T09:00:04Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "step": "implement",
                 "agent": implementer,
                 "commit": "abc1234",
@@ -615,9 +631,9 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "schema_version": 1,
                 "type": "phase_completed",
                 "timestamp": "2026-11-28T09:00:05Z",
-                "phase": "01_foundation",
-                "phase_index": 1,
-                "phase_total": 1,
+                "phase": phase,
+                "phase_index": phase_index,
+                "phase_total": phase_total,
                 "status": "completed",
                 "elapsed_ms": 4000
             }));

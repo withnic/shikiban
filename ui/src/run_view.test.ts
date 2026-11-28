@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentChoices, formatRunProgress } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -33,3 +33,54 @@ it("formats the active phase, step, agent and elapsed time", () => {
   })).toBe("フェーズ 2 / 2 · 02 · review_commit · claude · 3 秒");
 });
 
+
+describe("run phase selection", () => {
+  const latest = {
+    run_id: "last-run",
+    started_at: "",
+    updated_at: "",
+    status: "completed" as const,
+    completed: 4,
+    total: 4,
+  };
+  const pending = ["05_x_clipboard"];
+
+  it("defaults to resume after an interrupted, failed or blocked run", () => {
+    for (const status of ["implementing", "failed", "blocked"] as const) {
+      expect(defaultRunPhaseMode({
+        latest_run: { ...latest, status, completed: 3 },
+        pending_phases: pending,
+      })).toBe("resume");
+    }
+  });
+
+  it("defaults to skipping completed phases when new phases exist", () => {
+    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: pending })).toBe("skip_completed");
+  });
+
+  it("defaults to neither option on a first run or when a completed run has no known pending phases", () => {
+    expect(defaultRunPhaseMode({ latest_run: null, pending_phases: pending })).toBeNull();
+    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: [] })).toBeNull();
+    expect(defaultRunPhaseMode({ latest_run: latest })).toBeNull();
+    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: null })).toBeNull();
+  });
+
+  it("unchecks the other option on selection and permits leaving both unchecked", () => {
+    const resume = Object.assign(new EventTarget(), { checked: false });
+    const skipCompleted = Object.assign(new EventTarget(), { checked: false });
+    bindRunPhaseSelection(resume, skipCompleted, "skip_completed");
+    expect([resume.checked, skipCompleted.checked]).toEqual([false, true]);
+
+    resume.checked = true;
+    resume.dispatchEvent(new Event("change"));
+    expect([resume.checked, skipCompleted.checked]).toEqual([true, false]);
+
+    skipCompleted.checked = true;
+    skipCompleted.dispatchEvent(new Event("change"));
+    expect([resume.checked, skipCompleted.checked]).toEqual([false, true]);
+
+    skipCompleted.checked = false;
+    skipCompleted.dispatchEvent(new Event("change"));
+    expect([resume.checked, skipCompleted.checked]).toEqual([false, false]);
+  });
+});

@@ -125,7 +125,7 @@ shikiban/
 2. **結合テスト（`shikiban-infra`、Windows）**:
    * `store`: 一時ディレクトリでの読み書き、壊れたファイル、アトミック保存。
    * `fs`: 隠す名前・2,000 件上限・プロジェクト外へのジャンクション（`junction` クレートで作る）・ワークスペースフォルダーの列挙。
-   * `reifu_client`: `fake-reifu` を使い、`preset list` / `new` / `init`（dry-run を含む）/ `status` / `sync`（警告あり）/ `link --check`（Exit 3）/ `run --stream-json`（イベント列・stdin を閉じての中止・壊れた出力・非ゼロ終了・タイムアウト）を確かめる。
+   * `reifu_client`: `fake-reifu` を使い、`preset list` / `new` / `init`（dry-run を含む）/ `status` / `sync`（警告あり）/ `link --check`（Exit 3）/ `run --stream-json`（イベント列・完了済みフェーズのスキップ・stdin を閉じての中止・壊れた出力・非ゼロ終了・タイムアウト）を確かめる。
    * `git_client`: 一時ディレクトリで本物の `git` を使い、`init` → ファイル作成 → `status` → `add -A` → `commit` を確かめる（テスト内で `user.name` / `user.email` を環境変数で渡し、グローバル設定を変えない）。`git` がない環境ではテストを失敗させ、理由を出す。
    * `launch`: 起動計画の検証に加え、`console` 方式でテスト用のヘルパーを起動し、作業ディレクトリと引数が正しく渡ることを確かめる。
 3. **セキュリティテスト**: `..`・UNC・ジャンクションでの脱出、`.cmd` 経由の危険文字、`wt` の `;`、制御文字入りの設定、壊れた設定ファイルを上書きしないこと、UI から任意の最初の指示を渡せないこと、Git の危険なサブコマンドを組み立てられないこと。
@@ -174,3 +174,5 @@ shikiban/
 * `2026-11-29`: Phase 7 の既知の場所と GoLand のフォルダー名の解析は `shikiban-core::executables` に定義する。`shikiban-infra::exec` は設定の絶対パスを単独で確認し、コマンド名は `PATH`、仕様 003 §3.2 の固定候補の順で探す。環境変数とファイルシステムはテストで差し替えられる。GoLand は JetBrains 直下だけを列挙し、バージョンを数値列で比較する。
 * `2026-11-29`: Phase 7 の起動・設定の更新・「探し直す」の一括検出はバックグラウンドで実行し、最新の要求に対して `executables-detected` を送る。設定画面はイベントを購読してから初回の検索を要求する。起動イベントが購読より先に届く場合も一覧を表示できる。
 * `2026-11-29`: Phase 7 で検出されたパスを設定へ書くとツールを更新した際に古い絶対パスが優先されるため、絶対パスの指定はユーザーが行う。実行時は毎回解決する。インストール先の変化を次の操作で拾えるため、実行ファイル解決のキャッシュは持たない。設定の絶対パスに拡張子がなければ、そのパスに `PATHEXT` を足した名前だけを確かめる（PATH や既知の場所は探さない）。
+
+* `2026-11-29`: Phase 8 では reifu の `runner.pending_phases` を使って、完了済みのランに新しいフェーズが追加されたときの段階を判定する。IPC の `reifu_run_start(project, options)` は `options.skip_completed` を core に渡し、core が `--resume` との併用を拒否する。完了フェーズの引き継ぎは reifu が行う。`pending_phases` を返さない旧版 reifu では、最新ランだけで段階を判定する。

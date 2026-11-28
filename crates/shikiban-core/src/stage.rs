@@ -145,22 +145,26 @@ pub fn determine_stage(input: &StageInput<'_>) -> Option<StageInfo> {
     }
 
     // 7 & 8. ready / done
-    if let Some(latest) = &runner.latest_run {
-        if is_run_done(latest) {
-            return Some(StageInfo {
-                stage: Stage::Done,
-                label: "完了".to_string(),
-                description: "すべてのフェーズが完了しました。新しい機能を追加する場合は対話を始めてください。".to_string(),
-                action: NextActionKind::StartAddFeature,
-                action_label: "機能追加を始める".to_string(),
-                resume_recommended: false,
-            });
-        }
+    let new_phases = runner.pending_phases.as_deref().unwrap_or_default();
+    let latest_done = runner.latest_run.as_ref().is_some_and(is_run_done);
+    if latest_done && new_phases.is_empty() {
+        return Some(StageInfo {
+            stage: Stage::Done,
+            label: "完了".to_string(),
+            description:
+                "すべてのフェーズが完了しました。新しい機能を追加する場合は対話を始めてください。"
+                    .to_string(),
+            action: NextActionKind::StartAddFeature,
+            action_label: "機能追加を始める".to_string(),
+            resume_recommended: false,
+        });
     }
 
     let resume_recommended = runner.latest_run.as_ref().is_some_and(is_interrupted_run);
 
-    let description = if resume_recommended {
+    let description = if latest_done {
+        format!("新しいフェーズ: {}", new_phases.join("、"))
+    } else if resume_recommended {
         "中断されたランがあります。run を開始（--resume 既定）で続きから実行できます。".to_string()
     } else {
         "フェーズが揃っています。run を開始して実装とレビューを進めましょう。".to_string()

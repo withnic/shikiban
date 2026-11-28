@@ -66,6 +66,7 @@ impl Runs {
 #[tauri::command]
 pub async fn reifu_run_start(
     project: String,
+    // The IPC payload uses the core options, including skip_completed.
     mut options: RunOptions,
     app: AppHandle,
 ) -> CommandResult<()> {

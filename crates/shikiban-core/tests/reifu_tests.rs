@@ -80,6 +80,7 @@ fn builds_run_args_for_all_option_combinations() {
         reviewer: None,
         no_review: false,
         resume: false,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     };
@@ -118,6 +119,7 @@ fn builds_run_args_for_all_option_combinations() {
         reviewer: Some("codex_2-beta".to_string()),
         no_review: false,
         resume: true,
+        skip_completed: false,
         allow_dirty: true,
         notify: true,
     };
@@ -143,6 +145,7 @@ fn builds_run_args_for_all_option_combinations() {
         reviewer: None,
         no_review: true,
         resume: true,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     };
@@ -188,6 +191,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: None,
         no_review: false,
         resume: false,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     };
@@ -201,6 +205,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: Some("".to_string()),
         no_review: false,
         resume: false,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     };
@@ -214,6 +219,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: Some("codex".to_string()),
         no_review: true,
         resume: false,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     };
@@ -559,4 +565,52 @@ fn keeps_only_last_500_log_lines_and_ignores_future_events() {
     assert_eq!(progress.logs.len(), 500);
     assert_eq!(progress.logs.back().map(String::as_str), Some("tail"));
     assert_eq!(progress.logs.front().map(String::as_str), Some("1b"));
+}
+
+#[test]
+fn parses_pending_phases_with_legacy_status_compatibility() {
+    for (field, expected) in [
+        (
+            r#""pending_phases":["05_x_clipboard"]"#,
+            Some(vec!["05_x_clipboard".into()]),
+        ),
+        (r#""pending_phases":[]"#, Some(vec![])),
+        ("", None),
+    ] {
+        let payload = format!(r#"{{"root":"C:/demo","runner":{{{field}}}}}"#);
+        assert_eq!(
+            parse_status_report(&payload).unwrap().runner.pending_phases,
+            expected
+        );
+    }
+}
+
+#[test]
+fn builds_skip_completed_run_args_and_rejects_resume_conflict() {
+    let mut options = RunOptions {
+        implementer: "codex".into(),
+        reviewer: None,
+        no_review: false,
+        resume: false,
+        skip_completed: true,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &options).unwrap(),
+        [
+            "run",
+            SAMPLE_DIR,
+            "--implementer",
+            "codex",
+            "--skip-completed",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ],
+    );
+    options.resume = true;
+    assert_eq!(
+        args_run(SAMPLE_DIR, &options).unwrap_err().code,
+        ErrorCode::UnsafeArgument
+    );
 }

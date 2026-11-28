@@ -39,10 +39,10 @@ reifu に `run --skip-completed` と `status --json` の `runner.pending_phases`
 
 ## 4. 受け入れ基準
 
-- [ ] `StatusReport` の解析: `pending_phases` あり・空配列・なし（古い reifu）
-- [ ] 段階: 全完了 + `pending_phases` あり → `ready`、全完了 + 空 → `done`、全完了 + 不明 → `done`。他の行の優先順は変わらない（`stage` の単体テストに追加）
-- [ ] `run` の引数: `--skip-completed` の組み立て、`--resume` との同時指定の拒否
-- [ ] fake-reifu に `pending_phases` ありの `status` シナリオと、`--skip-completed` を受け取るシナリオを足し、結合テストで引数が渡ることを確かめる
-- [ ] UI: 開始ダイアログの既定値（3.3 の 3 通り）と、2 つの選択肢が排他になること（vitest）
-- [ ] `docs/design/02`（§2.3 reifu の出力・§4.2 段階）と `03` を更新している
+- [x] `StatusReport` の解析: `pending_phases` あり・空配列・なし（古い reifu）
+- [x] 段階: 全完了 + `pending_phases` あり → `ready`、全完了 + 空 → `done`、全完了 + 不明 → `done`。他の行の優先順は変わらない（`stage` の単体テストに追加）
+- [x] `run` の引数: `--skip-completed` の組み立て、`--resume` との同時指定の拒否
+- [x] fake-reifu に `pending_phases` ありの `status` シナリオと、`--skip-completed` を受け取るシナリオを足し、結合テストで引数が渡ることを確かめる
+- [x] UI: 開始ダイアログの既定値（3.3 の 3 通り）と、2 つの選択肢が排他になること（vitest）
+- [x] `docs/design/02`（§2.3 reifu の出力・§4.2 段階）と `03` を更新している
 - [ ] 手動確認: `e2e-a`（01〜04 完了・05 追加済み）で段階が「run 開始」になり、「新しいフェーズ: 05_x_clipboard」と出る。run を始めると 05 だけが実行され、終わると段階が「機能追加を始める」になる

@@ -249,6 +249,7 @@ fn remembers_run_roles_and_notify_without_persisting_per_run_permissions() {
         reviewer: Some("codex".into()),
         no_review: false,
         resume: true,
+        skip_completed: false,
         allow_dirty: true,
         notify: false,
     };

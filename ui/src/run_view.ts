@@ -1,4 +1,4 @@
-import { startRun, type AgentStatus, type RunDefaults, type RunUpdate } from "./api";
+import { startRun, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
 
@@ -26,16 +26,43 @@ function agentSelect(agents: readonly AgentStatus[], preferred: string): HTMLSel
   return select;
 }
 
+type RunPhaseMode = "resume" | "skip_completed";
+
+export function defaultRunPhaseMode(
+  { latest_run: latest, pending_phases: pending }: Pick<RunnerStatus, "latest_run" | "pending_phases">,
+): RunPhaseMode | null {
+  if (!latest) return null;
+  if (latest.status !== "completed") return "resume";
+  if (latest.total > 0 && latest.completed === latest.total && pending?.length) {
+    return "skip_completed";
+  }
+  return null;
+}
+
+export function bindRunPhaseSelection(
+  resume: Pick<HTMLInputElement, "checked" | "addEventListener">,
+  skipCompleted: Pick<HTMLInputElement, "checked" | "addEventListener">,
+  mode: RunPhaseMode | null,
+): void {
+  resume.checked = mode === "resume";
+  skipCompleted.checked = mode === "skip_completed";
+  resume.addEventListener("change", () => {
+    if (resume.checked) skipCompleted.checked = false;
+  });
+  skipCompleted.addEventListener("change", () => {
+    if (skipCompleted.checked) resume.checked = false;
+  });
+}
+
 export function showRunDialog(
   project: string,
-  agents: readonly AgentStatus[],
+  runner: RunnerStatus,
   defaults: RunDefaults,
-  resumeRecommended: boolean,
   onStarted: () => void,
 ): void {
   const dialog = openDialog("run 開始");
-  const implementer = agentSelect(agents, defaults.implementer);
-  const reviewer = agentSelect(agents, defaults.reviewer);
+  const implementer = agentSelect(runner.agents, defaults.implementer);
+  const reviewer = agentSelect(runner.agents, defaults.reviewer);
   const mode = document.createElement("select");
   mode.add(new Option("なし", "none"));
   mode.add(new Option("実装担当と同じ", "same"));
@@ -43,7 +70,9 @@ export function showRunDialog(
   mode.value = defaults.no_review ? "none"
     : !defaults.reviewer || defaults.reviewer === defaults.implementer ? "same" : "other";
 
-  const resume = checkbox(resumeRecommended);
+  const resume = checkbox(false);
+  const skipCompleted = checkbox(false);
+  bindRunPhaseSelection(resume, skipCompleted, defaultRunPhaseMode(runner));
   const allowDirty = checkbox(false);
   const confirmDirty = checkbox(false);
   const notify = checkbox(defaults.notify);
@@ -63,6 +92,7 @@ export function showRunDialog(
       reviewer: mode.value === "other" ? reviewer.value : null,
       no_review: mode.value === "none",
       resume: resume.checked,
+      skip_completed: skipCompleted.checked,
       allow_dirty: allowDirty.checked,
       notify: notify.checked,
     }).then(() => {
@@ -97,6 +127,9 @@ export function showRunDialog(
     dialogField("レビュー担当", mode),
     reviewerField,
     dialogField("前回の続きから再開（--resume）", resume),
+    ...(runner.pending_phases == null ? [] : [
+      dialogField("完了済みのフェーズを飛ばす（--skip-completed）", skipCompleted),
+    ]),
     dialogField("未コミットの変更を許可（--allow-dirty）", allowDirty),
     confirmation,
     dialogField("通知（--notify）", notify),

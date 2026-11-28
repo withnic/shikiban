@@ -166,10 +166,9 @@ function rerenderStageSlotOnly(): void {
         case "resume_run": {
           const status = reifuState.statusRes;
           if (status?.status) {
-            showRunDialog(project.path, status.status.runner.agents, runDefaults,
-              status.stage?.resume_recommended === true, () => {
-                void getConfig().then((response) => { runDefaults = response.run_defaults; }).catch(reportError);
-              });
+            showRunDialog(project.path, status.status.runner, runDefaults, () => {
+              void getConfig().then((response) => { runDefaults = response.run_defaults; }).catch(reportError);
+            });
           }
           break;
         }

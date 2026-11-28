@@ -66,6 +66,8 @@ pub struct RunOptions {
     #[serde(default)]
     pub resume: bool,
     #[serde(default)]
+    pub skip_completed: bool,
+    #[serde(default)]
     pub allow_dirty: bool,
     #[serde(default)]
     pub notify: bool,
@@ -299,10 +301,17 @@ pub fn args_link(dir: &str, action: LinkAction) -> Result<Vec<String>, UiError> 
     Ok(args)
 }
 
-/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume | --skip-completed] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
 pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError> {
     validate_local_absolute_path(dir)?;
     validate_agent_name(&options.implementer)?;
+
+    if options.resume && options.skip_completed {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            "--resume と --skip-completed は同時に指定できません",
+        ));
+    }
 
     let reviewer = options.reviewer.as_deref();
 
@@ -330,6 +339,9 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
 
     if options.resume {
         args.push("--resume".to_string());
+    }
+    if options.skip_completed {
+        args.push("--skip-completed".to_string());
     }
     if options.allow_dirty {
         args.push("--allow-dirty".to_string());
@@ -466,6 +478,8 @@ pub struct RunnerStatus {
     pub git_dirty: bool,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub phases: Vec<String>,
+    #[serde(default)]
+    pub pending_phases: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub agents: Vec<AgentStatus>,
     #[serde(default)]

@@ -119,7 +119,7 @@ enabled = true
 * 一覧の並びは `last_opened_at` の新しい順。ワークスペースフォルダーから見つけた未登録のものはその後ろに名前順で出し、選ぶと登録する。
 * 「New」の適用後は親フォルダーとプリセットを記憶する。「reifu を導入」の適用後はプリセットだけを更新する。reifu が成功し Git の初期化に失敗したときも、登録・選択と既定値の保存を行う。エージェントの既定値は選択を変更した時点で保存する。
 
-* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`--resume` は段階から毎回判断し、`--allow-dirty` は毎回オフで確認を求める。
+* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`--resume` と `--skip-completed` の既定値は最新ランと未完了フェーズから毎回判断し、`--allow-dirty` は毎回オフで確認を求める。
 
 ### 2.3 reifu の出力（読み取る型）
 
@@ -127,7 +127,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 
 * `preset list --json`: `{ name, source }` の配列
 * `new <dir> [--dry-run] --json` / `init <dir> [--dry-run] --json`: `SetupReport`（`command`, `root`, `preset`, `dry_run`, `files[]`, `links[]`, `changed_paths[]`, `warnings[]`）
-* `status <dir> --json`: `root`, `state_missing`, `has_issues`, `links[]`, `targets{}`, `runner{ blocked, git_repo, git_dirty, phases[], agents[{ name, available, is_custom, executable? }], latest_run?{ run_id, started_at, updated_at, status, completed, total } }`
+* `status <dir> --json`: `root`, `state_missing`, `has_issues`, `links[]`, `targets{}`, `runner{ blocked, git_repo, git_dirty, phases[], pending_phases?[], agents[{ name, available, is_custom, executable? }], latest_run?{ run_id, started_at, updated_at, status, completed, total } }`。`pending_phases` は最新チェックポイントで完了していない現在のフェーズの名前を昇順で返す。空配列は未完了フェーズなし、省略は旧版 reifu で不明を表す。
 * `sync <dir> [--dry-run] --json`: `SyncReport`（`dry_run`, `changed_paths[]`, `warnings[]`, `targets{}`）
 * `link <dir> [--check | --force] --json`: `LinkCommandReport`（`has_issues`, `links[]`）。`--check` の Exit 3 は「問題あり」として正常に読む
 * `run <dir> ... --stream-json`: `schema_version: 1` の `RunEvent`。`schema_version` が 1 以外なら読むのをやめ、ランを「非対応の形式」として中止する
@@ -183,8 +183,10 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `blocked` | `runner.blocked = true`、または `latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
 | `design_pending` | `runner.phases` が空 | 「Phase 0 開始」 |
 | `uncommitted` | `runner.git_dirty = true` | 「設計をコミット」（フェーズ以外の変更があっても同じボタン。一覧で確認できる） |
-| `ready` | `latest_run` がない、または `latest_run.status` が `completed` 以外（`pending` / `implementing` / `implemented` / `reviewing`）、または `latest_run.completed < latest_run.total`、または `latest_run.total = 0` | 「run 開始」（中断したランがあれば `--resume` を既定で選ぶ） |
-| `done` | `latest_run.status = completed` かつ `latest_run.total > 0` かつ `latest_run.completed = latest_run.total` | 「機能追加を始める」 |
+| `ready` | 上のどの行にも該当せず、最新ランが全完了していないか、`runner.pending_phases` が空でない | 「run 開始」。最新ランが全完了で未完了フェーズがあれば「新しいフェーズ: 05_x_clipboard」のように名前を表示する |
+| `done` | 最新ランが全完了し、`runner.pending_phases` が空または不明 | 「機能追加を始める」 |
+
+最新ランの全完了は `latest_run.status = completed`、`latest_run.total > 0`、`latest_run.completed = latest_run.total` のすべてを満たす状態とする。開始ダイアログでは最新ランの状態が `completed` 以外なら `--resume`、全完了で未完了フェーズがあれば `--skip-completed` を既定で選ぶ。最新ランがなければどちらも選ばない。二つの選択肢は排他とし、未完了フェーズが不明なら `--skip-completed` を表示しない。
 
 * `RunSummary.status`（= `PhaseStatus`）が取りうる値は `pending` / `implementing` / `implemented` / `reviewing` / `completed` / `failed` / `blocked`（`docs/reference/reifu_cli.md` §4 で確認済み）。未知の値が将来追加された場合は `other` として安全に読み、完了扱いにはしない。
 * 段階は、プロジェクトを選んだとき・更新ボタン・各操作の後・アプリのウィンドウが前面に戻ったときに取り直す。

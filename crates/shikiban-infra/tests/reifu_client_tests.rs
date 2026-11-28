@@ -370,6 +370,7 @@ fn run_options() -> shikiban_core::reifu::RunOptions {
         reviewer: Some("claude".into()),
         no_review: false,
         resume: true,
+        skip_completed: false,
         allow_dirty: false,
         notify: false,
     }
@@ -526,4 +527,59 @@ fn nonzero_run_exits_report_blocked_or_stderr() {
     assert_eq!(error.code, ErrorCode::ReifuFailed);
     assert!(error.message.contains("stderr-line-4000"));
     assert!(!error.message.contains("stderr-line-3980"));
+}
+
+#[test]
+fn starts_only_the_new_phase_with_skip_completed() {
+    use shikiban_core::reifu::RunEventType::{PhaseStarted, RunCompleted};
+    use shikiban_core::stage::{determine_stage, Stage, StageInput};
+
+    let tmp = tempdir().unwrap();
+    let project = tmp.path().to_str().unwrap();
+    let bin = fake_reifu_exe();
+    let status = client_with_scenario("status_new_phases", None)
+        .status(bin, project)
+        .unwrap();
+    assert_eq!(status.runner.pending_phases, Some(vec!["03_new".into()]));
+    let stage = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&status),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(stage.stage, Stage::Ready);
+    assert_eq!(stage.description, "新しいフェーズ: 03_new");
+
+    let args_file = tmp.path().join("args.json");
+    let client = client_with_scenario("run_skip_completed", Some(&args_file));
+    let options = shikiban_core::reifu::RunOptions {
+        resume: false,
+        skip_completed: true,
+        ..run_options()
+    };
+    let run = client.start_run(bin, project, &options).unwrap();
+    let mut events = Vec::new();
+    run.wait(Duration::from_secs(1), |event| events.push(event))
+        .unwrap();
+    let started: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type == PhaseStarted)
+        .map(|event| event.phase.as_deref().unwrap())
+        .collect();
+    assert_eq!(started, ["03_new"]);
+    assert_eq!(events.last().unwrap().event_type, RunCompleted);
+    assert_eq!(
+        read_recorded_args(&args_file),
+        [
+            "run",
+            project,
+            "--implementer",
+            "codex",
+            "--reviewer",
+            "claude",
+            "--skip-completed",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ],
+    );
 }
