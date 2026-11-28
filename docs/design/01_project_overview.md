@@ -59,9 +59,9 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
   * ネットワーク通信をしない（エージェントや reifu 自体の通信は除く）。テレメトリなし。
 * **配布・実行形態**: Tauri 2 のビルドで作る `shikiban.exe` と NSIS インストーラー。設定は `%APPDATA%\shikiban\config.toml`、状態は `%APPDATA%\shikiban\state.json`。
 * **完了条件（受け入れ基準）**: 詳細なチェックリストは `docs/specs/001_initial_mvp.md` を正本とする。
-  - [ ] 「New」から、reifu プロジェクトの作成と `git init` までが GUI だけでできる
-  - [ ] 「Phase 0 開始」で、選んだエージェントが Windows Terminal で起動し、コピペなしで Phase 0 の対話が始まる
-  - [ ] 「設計をコミット」と「run 開始」で全フェーズの実装が進み、進み具合と結果がアプリに表示される
-  - [ ] プロジェクトの段階と「次にやること」が表示される
-  - [ ] 設定ファイルでエージェントとエディターを足すと、コードを変えずに反映される
-  - [ ] `cargo fmt --check` / `cargo clippy -D warnings` / `cargo test` / UI の型チェックとテスト / `npm run tauri build` がすべて通る
+  - [x] 「New」から、reifu プロジェクトの作成と `git init` までが GUI だけでできる
+  - [x] 「Phase 0 開始」で、選んだエージェントが Windows Terminal で起動し、コピペなしで Phase 0 の対話が始まる
+  - [x] 「設計をコミット」と「run 開始」で全フェーズの実装が進み、進み具合と結果がアプリに表示される
+  - [x] プロジェクトの段階と「次にやること」が表示される
+  - [x] 設定ファイルでエージェントとエディターを足すと、コードを変えずに反映される
+  - [x] `cargo fmt --check` / `cargo clippy -D warnings` / `cargo test` / UI の型チェックとテスト / `npm run tauri build` がすべて通る
