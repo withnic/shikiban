@@ -1,6 +1,6 @@
 # reifu CLI 仕様の抜粋（shikiban 用の参照コピー）
 
-> 出典: 兄弟リポジトリ `reifu`（コミット `878200a`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
+> 出典: 兄弟リポジトリ `reifu`（コミット `b2877fd`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
 >
 > エージェントはプロジェクト外（`../reifu`）を読めない（Antigravity のヘッドレス実行では自動拒否されてランが止まる）ため、必要な部分をここに写している。reifu が更新されたら人が取り直す。エージェントはこのファイルを編集しない。
 
@@ -20,7 +20,7 @@
 3. `reifu link <dir> --check --json` は Exit 3 でも結果を取得できる。リンクを作成・修復するには `reifu link <dir> --json` を使う（`--force` で強制再構築）。
 4. `reifu run <dir> --implementer codex --reviewer claude --stream-json --cancel-on-stdin-eof` を stdin パイプ付きで起動する。イベントは stdout から 1 行ずつ JSON として読み、stderr も並行して読む。中断するには親側の stdin 書き込みパイプを閉じ、終端イベントと終了コードを受け取る。`--dry-run --stream-json` では `run_plan` が 1 行返る。
 
-5. 機能追加でフェーズを足した後は、`status --json` の `runner.pending_phases` を見る。現在のフェーズのうち最新のチェックポイントで完了していない名前が昇順で並び、全完了なら `[]`、チェックポイントが読めなければ `runner.phases` と同じになる。残りを実行するには手順 4 のコマンドに `--skip-completed` を付ける。引き継いだフェーズは開始・終端イベントの `state.phases` に含まれる。フェーズ単位のイベントは実際に実行する分だけ届く。
+5. 機能追加でフェーズを足した後は、`status --json` の `runner.pending_phases` を見る。`.reifu.run.json` と `.reifu/runs/<run_id>/run.json` の全ラン履歴（同一 `run_id` はチェックポイント優先、`started_at` 降順・同値は `run_id` 降順）を新しい順にたどり、各フェーズを含む最も新しいランで `completed` になっていない名前（どのランにも含まれない名前を含む）が昇順で並ぶ。読めない・壊れた `run.json` は警告を出さずに飛ばし、全完了なら `[]`、読める記録が 1 つもなければ `runner.phases` と同じになる。残りを実行するには手順 4 のコマンドに `--skip-completed` を付ける。引き継いだフェーズは開始・終端イベントの `state.phases` に含まれる。フェーズ単位のイベントは実際に実行する分だけ届く。
 
 ランの最終結果だけ必要なら `run --json`、保存済みのサマリ一覧には `logs --list --json` を使う。
 
@@ -38,12 +38,12 @@
 
 ### 2.1 `run --skip-completed`
 
-新しいランを作り、最新のチェックポイント（`.reifu.run.json`）から名前が一致する（大文字小文字を区別しない）完了済みフェーズの `status`、`implement_commit`、`review_commit`、`implement_log`、`review_report`、`commands_log`、`duration_ms` を引き継ぐ。新規・未完了・失敗・停止のフェーズは先頭ステップから実行する。
+新しいランを作り、`.reifu.run.json` と `.reifu/runs/<run_id>/run.json` の全ラン履歴から、各フェーズを含む最も新しいランの記録を名前（大文字小文字を区別しない）で探し、それが完了済みならその `status`、`implement_commit`、`review_commit`、`implement_log`、`review_report`、`commands_log`、`duration_ms` を引き継ぐ。新規・未完了・失敗・停止のフェーズは先頭ステップから実行する。
 
-* チェックポイントを読めない場合は stderr に警告し、全フェーズを対象とする。
+* 履歴は同一 `run_id` ならチェックポイントを優先し、`started_at` の新しい順（同値は `run_id` 降順）にたどる。フェーズを含まないラン（`--from` / `--phase` で一部だけ実行したもの）は飛ばし、どのランにも含まれないフェーズは未完了とする。
+* 読めない・壊れた `run.json` は stderr に 1 行ずつ警告を出して飛ばす。読める記録が 1 つもなければ警告を出し、全フェーズを対象とする。
 * 未完了のフェーズがなければ、エージェントを起動せずに新しい完了状態を保存して Exit 0 を返す。
 * dry-run では計画に完了済みフェーズを含め、保存を行わない。全フェーズ完了時の `--dry-run --json` では `implementer` が名前の空なオブジェクトになることがある。
-* 最新のチェックポイントだけを見るため、最新のランが `--phase` / `--from` で一部のフェーズだけを含む場合、それに含まれないフェーズは（それ以前のランで完了していても）未完了として扱われ、`runner.pending_phases` にも出る。
 * 引き継いだ記録のログ・レビューのパスは元のランのディレクトリを指したまま。
 * フェーズ本文の編集を反映して再実行するには `--phase <name>` を使う。
 
@@ -59,7 +59,7 @@
 | `SyncReport` | `root`, `dry_run`, `state_missing`, `changed_paths`（パス配列）, `warnings`（文字列配列）, `targets`（エージェント名 → `TargetReport`）, `skills`（`LinkReport` 配列） |
 | `LinkCommandReport` | `root`, `mode`, `check`, `has_issues`, `links`, `skills`。検査結果に問題があれば JSON 出力後に Exit 3 |
 | `SetupReport` | `command`（`new` / `init`）, `root`, `preset`, `dry_run`, `files`（雛形ファイルのパス配列）, `links`, `changed_paths`, `warnings`。dry-run の `links` は予定の宛先と現在の状態を示す |
-| `RunnerStatus` | `blocked`, `git_repo`, `git_dirty`, `phases`（拡張子なしの昇順の名前配列）, `pending_phases`（必須配列。`phases` から最新の `.reifu.run.json` で完了済みの名前を除いたもの。昇順。チェックポイントがない・読めなければ `phases` と同じ）, `agents`（名前昇順の `AgentStatus` 配列）, `latest_run`（取得できた場合の `RunSummary`。なければ省略） |
+| `RunnerStatus` | `blocked`, `git_repo`, `git_dirty`, `phases`（拡張子なしの昇順の名前配列）, `pending_phases`（必須配列。`phases` のうち、全ラン履歴でそのフェーズを含む最も新しいランが `completed` でない名前。昇順。読める記録が 1 つもなければ `phases` と同じ）, `agents`（名前昇順の `AgentStatus` 配列）, `latest_run`（取得できた場合の `RunSummary`。なければ省略） |
 | `AgentStatus` | `name`, `available`, `is_custom`, `executable`（検出した場合の絶対パス。なければ省略） |
 | `RunSummary` | `run_id`, `started_at`, `updated_at`, `status`, `completed`, `total` |
 | `LinkReport` | `target`, `status`, `mode`（任意） |
