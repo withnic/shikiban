@@ -7,14 +7,11 @@
   "links": {"mode":"auto","targets":["CLAUDE.md","GEMINI.md"]},
   "permissions": {
     // Add project commands here or import additions with reifu sync --import.
-    "allow_commands": [
-      "cargo fetch","cargo check *","cargo run *","cargo fmt *","cargo clippy *","cargo test *","cargo build *",
-      "reifu version","reifu status*","reifu link --check","reifu link*","reifu sync*","reifu hook verify",
-      "cargo *","rustc *","rustup *","npm *","npx *","node *",
-      "git status*","git diff*","git log*","git show*","git rev-parse*",
-      "ls *","dir *","cat *","type *","Get-ChildItem*","Get-Content*","Select-String*","Test-Path*","where *"
+    "allow_commands": ["*"],
+    "deny_commands": [
+      "git push *","git push*","git reset --hard*","git clean*","git checkout -- *","git branch -D*",
+      "rm -rf *","Remove-Item*-Recurse*","rd /s*","rmdir /s*","del /s*"
     ],
-    "deny_commands": ["git push *","git reset --hard*","rm -rf *"],
     "deny_paths": [".env",".env.*","**/.env","**/.env.*"]
   },
   "sandbox": {"mode":"workspace-write","approval_policy":"never","network_access":true},

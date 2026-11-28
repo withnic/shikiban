@@ -16,44 +16,20 @@
   },
   "tools": {
     "allowed": [
-      "run_shell_command(reifu version)",
-      "run_shell_command(reifu status*)",
-      "run_shell_command(reifu link --check)",
-      "run_shell_command(reifu hook verify)",
-      "run_shell_command(cargo fetch)",
-      "run_shell_command(cargo check *)",
-      "run_shell_command(cargo run *)",
-      "run_shell_command(cargo fmt *)",
-      "run_shell_command(cargo clippy *)",
-      "run_shell_command(cargo test *)",
-      "run_shell_command(cargo build *)",
-      "run_shell_command(reifu link*)",
-      "run_shell_command(reifu sync*)",
-      "run_shell_command(cargo *)",
-      "run_shell_command(rustc *)",
-      "run_shell_command(rustup *)",
-      "run_shell_command(npm *)",
-      "run_shell_command(npx *)",
-      "run_shell_command(node *)",
-      "run_shell_command(git status*)",
-      "run_shell_command(git diff*)",
-      "run_shell_command(git log*)",
-      "run_shell_command(git show*)",
-      "run_shell_command(git rev-parse*)",
-      "run_shell_command(ls *)",
-      "run_shell_command(dir *)",
-      "run_shell_command(cat *)",
-      "run_shell_command(type *)",
-      "run_shell_command(Get-ChildItem*)",
-      "run_shell_command(Get-Content*)",
-      "run_shell_command(Select-String*)",
-      "run_shell_command(Test-Path*)",
-      "run_shell_command(where *)"
+      "run_shell_command(*)"
     ],
     "exclude": [
       "run_shell_command(git push *)",
       "run_shell_command(git reset --hard*)",
-      "run_shell_command(rm -rf *)"
+      "run_shell_command(rm -rf *)",
+      "run_shell_command(git push*)",
+      "run_shell_command(git clean*)",
+      "run_shell_command(git checkout -- *)",
+      "run_shell_command(git branch -D*)",
+      "run_shell_command(Remove-Item*-Recurse*)",
+      "run_shell_command(rd /s*)",
+      "run_shell_command(rmdir /s*)",
+      "run_shell_command(del /s*)"
     ]
   }
 }

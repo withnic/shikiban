@@ -13,39 +13,7 @@
   },
   "permissions": {
     "allow": [
-      "Bash(reifu version)",
-      "Bash(reifu status*)",
-      "Bash(reifu link --check)",
-      "Bash(reifu hook verify)",
-      "Bash(cargo fetch)",
-      "Bash(cargo check *)",
-      "Bash(cargo run *)",
-      "Bash(cargo fmt *)",
-      "Bash(cargo clippy *)",
-      "Bash(cargo test *)",
-      "Bash(cargo build *)",
-      "Bash(reifu link*)",
-      "Bash(reifu sync*)",
-      "Bash(cargo *)",
-      "Bash(rustc *)",
-      "Bash(rustup *)",
-      "Bash(npm *)",
-      "Bash(npx *)",
-      "Bash(node *)",
-      "Bash(git status*)",
-      "Bash(git diff*)",
-      "Bash(git log*)",
-      "Bash(git show*)",
-      "Bash(git rev-parse*)",
-      "Bash(ls *)",
-      "Bash(dir *)",
-      "Bash(cat *)",
-      "Bash(type *)",
-      "Bash(Get-ChildItem*)",
-      "Bash(Get-Content*)",
-      "Bash(Select-String*)",
-      "Bash(Test-Path*)",
-      "Bash(where *)"
+      "Bash(*)"
     ],
     "deny": [
       "Bash(git push *)",
@@ -74,7 +42,15 @@
       "Edit(~/.gnupg/**)",
       "Edit(C:/Windows/**)",
       "Edit(C:/Program Files/**)",
-      "Edit(C:/Program Files (x86)/**)"
+      "Edit(C:/Program Files (x86)/**)",
+      "Bash(git push*)",
+      "Bash(git clean*)",
+      "Bash(git checkout -- *)",
+      "Bash(git branch -D*)",
+      "Bash(Remove-Item*-Recurse*)",
+      "Bash(rd /s*)",
+      "Bash(rmdir /s*)",
+      "Bash(del /s*)"
     ]
   }
 }
