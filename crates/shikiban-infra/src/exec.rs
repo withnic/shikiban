@@ -1,13 +1,16 @@
+use std::collections::HashMap;
 use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::path_policy::{has_control_chars, is_local_absolute_path, is_unc_path};
+use shikiban_core::path_policy::{
+    has_control_chars, is_local_absolute_path, is_unc_path, normalize_path_key,
+};
 
 /// 単発コマンド実行エラー時の stderr 末尾行数（02 §5.2）。
 pub const STDERR_TAIL_LINES: usize = 20;
@@ -323,4 +326,92 @@ pub fn stderr_tail(stderr: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = stderr.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
+}
+
+/// プロジェクト単位の排他実行対象（02 §4.3、Phase 5 の `Run` にも対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveOp {
+    SingleOp(&'static str),
+    Run,
+}
+
+impl ActiveOp {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SingleOp(name) => name,
+            Self::Run => "reifu run",
+        }
+    }
+}
+
+/// プロジェクト単位の同時実行制御（`status` を除く単発操作と `run` の重複を `busy` で防ぐ）。
+#[derive(Debug, Default)]
+pub struct ProjectBusyTracker {
+    active: Mutex<HashMap<String, ActiveOp>>,
+}
+
+/// プロジェクト操作ロックの RAII ガード。ドロップ時に自動解放する。
+#[derive(Debug)]
+pub struct BusyLease {
+    tracker: Arc<ProjectBusyTracker>,
+    key: String,
+}
+
+impl Drop for BusyLease {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.tracker.active.lock() {
+            map.remove(&self.key);
+        }
+    }
+}
+
+impl ProjectBusyTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// プロジェクトに対する排他ロックを取得する。すでに別操作が実行中なら `ErrorCode::Busy`。
+    pub fn try_acquire(
+        self: &Arc<Self>,
+        project_dir: &str,
+        op: ActiveOp,
+    ) -> Result<BusyLease, UiError> {
+        let key = normalize_path_key(project_dir);
+        let mut map = self.active.lock().map_err(|_| {
+            UiError::new(
+                ErrorCode::StorageFailed,
+                "操作状態ロックの取得に失敗しました",
+            )
+        })?;
+        if let Some(existing) = map.get(&key) {
+            return Err(UiError::new(
+                ErrorCode::Busy,
+                format!(
+                    "このプロジェクトでは別の操作（{}）を実行中です",
+                    existing.label()
+                ),
+            ));
+        }
+        map.insert(key.clone(), op);
+        Ok(BusyLease {
+            tracker: Arc::clone(self),
+            key,
+        })
+    }
+
+    pub fn active_op(&self, project_dir: &str) -> Option<ActiveOp> {
+        let key = normalize_path_key(project_dir);
+        self.active
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).copied())
+    }
+
+    pub fn is_busy(&self, project_dir: &str) -> bool {
+        self.active_op(project_dir).is_some()
+    }
+
+    pub fn is_running(&self, project_dir: &str) -> bool {
+        self.active_op(project_dir) == Some(ActiveOp::Run)
+    }
 }

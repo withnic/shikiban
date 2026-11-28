@@ -1,8 +1,11 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use shikiban_core::config::Config;
 use shikiban_core::state::AppState;
+use shikiban_infra::exec::ProjectBusyTracker;
 use shikiban_infra::fs::OsFsProbe;
+use shikiban_infra::git_client::GitClient;
+use shikiban_infra::reifu_client::ReifuClient;
 use shikiban_infra::store::{ConfigStore, StateStore};
 use tauri::Manager;
 
@@ -15,6 +18,8 @@ pub struct AppRuntime {
     pub state: AppState,
     pub config_store: ConfigStore,
     pub state_store: StateStore,
+    pub reifu_client: ReifuClient,
+    pub git_client: GitClient,
 }
 
 pub struct ManagedRuntime(pub Mutex<AppRuntime>);
@@ -45,6 +50,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let state_store = StateStore::new(&app_dir);
             let state_load = state_store.load();
 
+            let busy_tracker = Arc::new(ProjectBusyTracker::new());
+            let reifu_client = ReifuClient::with_busy_tracker(Arc::clone(&busy_tracker));
+            let git_client = GitClient::with_busy_tracker(busy_tracker);
+
             app.manage(ManagedRuntime(Mutex::new(AppRuntime {
                 config,
                 config_error,
@@ -52,6 +61,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 state: state_load.state,
                 config_store,
                 state_store,
+                reifu_client,
+                git_client,
             })));
 
             Ok(())
@@ -65,6 +76,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::launch_agent,
             commands::open_in_editor,
             commands::list_dir,
+            commands::get_project_status,
+            commands::reifu_sync,
+            commands::reifu_link,
         ])
         .run(tauri::generate_context!())?;
 

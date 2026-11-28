@@ -1,0 +1,307 @@
+use std::collections::BTreeMap;
+
+use shikiban_core::reifu::{PhaseStatus, RunSummary, RunnerStatus, StatusReport};
+use shikiban_core::stage::{determine_stage, NextActionKind, Stage, StageInput};
+
+fn make_status(runner: RunnerStatus) -> StatusReport {
+    StatusReport {
+        root: r"C:\projects\sample".to_string(),
+        env: Some("windows".to_string()),
+        state_missing: false,
+        has_issues: false,
+        links: vec![],
+        skills: vec![],
+        targets: BTreeMap::new(),
+        runner,
+    }
+}
+
+fn make_run(status: PhaseStatus, completed: u32, total: u32) -> RunSummary {
+    RunSummary {
+        run_id: "20261128T090000Z-test".to_string(),
+        started_at: "2026-11-28T09:00:00Z".to_string(),
+        updated_at: "2026-11-28T09:10:00Z".to_string(),
+        status,
+        completed,
+        total,
+    }
+}
+
+#[test]
+fn determines_every_stage_row_from_spec() {
+    // 1. not_reifu
+    let s = determine_stage(&StageInput {
+        has_reifu_config: false,
+        status: None,
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::NotReifu);
+    assert_eq!(s.action, NextActionKind::InitReifu);
+
+    // 2. no_git
+    let st_no_git = make_status(RunnerStatus {
+        git_repo: false,
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_no_git),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::NoGit);
+    assert_eq!(s.action, NextActionKind::GitInit);
+
+    // 3. running
+    let st_ok = make_status(RunnerStatus {
+        git_repo: true,
+        phases: vec!["01_foundation".to_string()],
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_ok),
+        is_running: true,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Running);
+    assert_eq!(s.action, NextActionKind::CancelRun);
+
+    // 4a. blocked via runner.blocked
+    let st_blocked_flag = make_status(RunnerStatus {
+        git_repo: true,
+        blocked: true,
+        phases: vec!["01_foundation".to_string()],
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_blocked_flag),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Blocked);
+    assert_eq!(s.action, NextActionKind::ResumeRun);
+    assert!(s.resume_recommended);
+
+    // 4b. blocked via latest_run.status = blocked / failed
+    for status_kind in [PhaseStatus::Blocked, PhaseStatus::Failed] {
+        let st_run_err = make_status(RunnerStatus {
+            git_repo: true,
+            phases: vec!["01_foundation".to_string()],
+            latest_run: Some(make_run(status_kind, 0, 1)),
+            ..Default::default()
+        });
+        let s = determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&st_run_err),
+            is_running: false,
+        })
+        .unwrap();
+        assert_eq!(s.stage, Stage::Blocked);
+        assert!(s.resume_recommended);
+    }
+
+    // 5. design_pending
+    let st_no_phases = make_status(RunnerStatus {
+        git_repo: true,
+        phases: vec![],
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_no_phases),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::DesignPending);
+    assert_eq!(s.action, NextActionKind::StartPhase0);
+
+    // 6. uncommitted
+    let st_dirty = make_status(RunnerStatus {
+        git_repo: true,
+        git_dirty: true,
+        phases: vec!["01_foundation".to_string()],
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_dirty),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Uncommitted);
+    assert_eq!(s.action, NextActionKind::CommitDesign);
+
+    // 7a. ready (no latest_run)
+    let st_ready_fresh = make_status(RunnerStatus {
+        git_repo: true,
+        phases: vec!["01_foundation".to_string(), "02_launch".to_string()],
+        latest_run: None,
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_ready_fresh),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Ready);
+    assert_eq!(s.action, NextActionKind::StartRun);
+    assert!(!s.resume_recommended);
+
+    // 7b. ready (interrupted run with in-progress PhaseStatus)
+    for in_prog in [
+        PhaseStatus::Pending,
+        PhaseStatus::Implementing,
+        PhaseStatus::Implemented,
+        PhaseStatus::Reviewing,
+    ] {
+        let st_partial = make_status(RunnerStatus {
+            git_repo: true,
+            phases: vec!["01_foundation".to_string(), "02_launch".to_string()],
+            latest_run: Some(make_run(in_prog, 1, 2)),
+            ..Default::default()
+        });
+        let s = determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&st_partial),
+            is_running: false,
+        })
+        .unwrap();
+        assert_eq!(s.stage, Stage::Ready);
+        assert!(s.resume_recommended);
+    }
+
+    // 7c. ready (latest_run has total == 0, status == pending -> NOT done)
+    let st_zero_total = make_status(RunnerStatus {
+        git_repo: true,
+        phases: vec!["01_foundation".to_string()],
+        latest_run: Some(make_run(PhaseStatus::Pending, 0, 0)),
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_zero_total),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Ready);
+    assert!(!s.resume_recommended);
+
+    // 8. done
+    let st_done = make_status(RunnerStatus {
+        git_repo: true,
+        phases: vec!["01_foundation".to_string(), "02_launch".to_string()],
+        latest_run: Some(make_run(PhaseStatus::Completed, 2, 2)),
+        ..Default::default()
+    });
+    let s = determine_stage(&StageInput {
+        has_reifu_config: true,
+        status: Some(&st_done),
+        is_running: false,
+    })
+    .unwrap();
+    assert_eq!(s.stage, Stage::Done);
+    assert_eq!(s.action, NextActionKind::StartAddFeature);
+    assert!(!s.resume_recommended);
+}
+
+#[test]
+fn enforces_priority_order_when_multiple_conditions_overlap() {
+    let all_flags = make_status(RunnerStatus {
+        blocked: true,
+        git_repo: false,
+        git_dirty: true,
+        phases: vec![],
+        agents: vec![],
+        latest_run: Some(make_run(PhaseStatus::Failed, 0, 2)),
+    });
+
+    // not_reifu > no_git > running > blocked > design_pending > uncommitted > ready > done
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: false,
+            status: Some(&all_flags),
+            is_running: true,
+        })
+        .unwrap()
+        .stage,
+        Stage::NotReifu
+    );
+
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&all_flags),
+            is_running: true,
+        })
+        .unwrap()
+        .stage,
+        Stage::NoGit
+    );
+
+    let mut with_git = all_flags.clone();
+    with_git.runner.git_repo = true;
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&with_git),
+            is_running: true,
+        })
+        .unwrap()
+        .stage,
+        Stage::Running
+    );
+
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&with_git),
+            is_running: false,
+        })
+        .unwrap()
+        .stage,
+        Stage::Blocked
+    );
+
+    // blocked を外すと design_pending が uncommitted より優先
+    let mut no_block = with_git.clone();
+    no_block.runner.blocked = false;
+    no_block.runner.latest_run = Some(make_run(PhaseStatus::Completed, 2, 2));
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&no_block),
+            is_running: false,
+        })
+        .unwrap()
+        .stage,
+        Stage::DesignPending
+    );
+
+    // phases を足すと uncommitted が done より優先
+    let mut with_phases = no_block.clone();
+    with_phases.runner.phases = vec!["01_foundation".to_string()];
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: Some(&with_phases),
+            is_running: false,
+        })
+        .unwrap()
+        .stage,
+        Stage::Uncommitted
+    );
+
+    // has_reifu_config = true かつ status = None かつ !is_running -> None
+    assert_eq!(
+        determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: None,
+            is_running: false,
+        }),
+        None
+    );
+}

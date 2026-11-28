@@ -1,0 +1,404 @@
+use shikiban_core::error::ErrorCode;
+use shikiban_core::reifu::{
+    args_init, args_link, args_new, args_preset_list, args_run, args_status, args_sync,
+    classify_exit_code, parse_link_report, parse_presets, parse_run_event_line, parse_setup_report,
+    parse_status_report, parse_sync_report, validate_agent_name, LinkAction, PhaseStatus,
+    ReifuCommandKind, ReifuExitOutcome, RunEventType, RunOptions, RUN_EVENT_SCHEMA_VERSION,
+};
+
+const SAMPLE_DIR: &str = r"C:\Users\me\projects\sample";
+
+#[test]
+fn builds_preset_new_init_status_sync_link_args() {
+    assert_eq!(args_preset_list(), vec!["preset", "list", "--json"]);
+
+    assert_eq!(
+        args_new(SAMPLE_DIR, "rust-cli", false).unwrap(),
+        vec!["new", SAMPLE_DIR, "--preset", "rust-cli", "--json"]
+    );
+    assert_eq!(
+        args_new(SAMPLE_DIR, "rust-cli", true).unwrap(),
+        vec![
+            "new",
+            SAMPLE_DIR,
+            "--preset",
+            "rust-cli",
+            "--dry-run",
+            "--json"
+        ]
+    );
+
+    assert_eq!(
+        args_init(SAMPLE_DIR, "go-cli", false).unwrap(),
+        vec!["init", SAMPLE_DIR, "--preset", "go-cli", "--json"]
+    );
+    assert_eq!(
+        args_init(SAMPLE_DIR, "go-cli", true).unwrap(),
+        vec![
+            "init",
+            SAMPLE_DIR,
+            "--preset",
+            "go-cli",
+            "--dry-run",
+            "--json"
+        ]
+    );
+
+    assert_eq!(
+        args_status(SAMPLE_DIR).unwrap(),
+        vec!["status", SAMPLE_DIR, "--json"]
+    );
+
+    assert_eq!(
+        args_sync(SAMPLE_DIR, false).unwrap(),
+        vec!["sync", SAMPLE_DIR, "--json"]
+    );
+    assert_eq!(
+        args_sync(SAMPLE_DIR, true).unwrap(),
+        vec!["sync", SAMPLE_DIR, "--dry-run", "--json"]
+    );
+
+    assert_eq!(
+        args_link(SAMPLE_DIR, LinkAction::Check).unwrap(),
+        vec!["link", SAMPLE_DIR, "--check", "--json"]
+    );
+    assert_eq!(
+        args_link(SAMPLE_DIR, LinkAction::Repair).unwrap(),
+        vec!["link", SAMPLE_DIR, "--json"]
+    );
+    assert_eq!(
+        args_link(SAMPLE_DIR, LinkAction::Force).unwrap(),
+        vec!["link", SAMPLE_DIR, "--force", "--json"]
+    );
+}
+
+#[test]
+fn builds_run_args_for_all_option_combinations() {
+    let minimal = RunOptions {
+        implementer: "codex".to_string(),
+        reviewer: None,
+        no_review: false,
+        resume: false,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &minimal).unwrap(),
+        vec![
+            "run",
+            SAMPLE_DIR,
+            "--implementer",
+            "codex",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ]
+    );
+
+    let with_reviewer_and_flags = RunOptions {
+        implementer: "claude".to_string(),
+        reviewer: Some("codex_2-beta".to_string()),
+        no_review: false,
+        resume: true,
+        allow_dirty: true,
+        notify: true,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &with_reviewer_and_flags).unwrap(),
+        vec![
+            "run",
+            SAMPLE_DIR,
+            "--implementer",
+            "claude",
+            "--reviewer",
+            "codex_2-beta",
+            "--resume",
+            "--allow-dirty",
+            "--notify",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ]
+    );
+
+    let no_review = RunOptions {
+        implementer: "agy".to_string(),
+        reviewer: None,
+        no_review: true,
+        resume: true,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &no_review).unwrap(),
+        vec![
+            "run",
+            SAMPLE_DIR,
+            "--implementer",
+            "agy",
+            "--no-review",
+            "--resume",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ]
+    );
+}
+
+#[test]
+fn rejects_invalid_agent_names_and_conflicting_run_options() {
+    assert!(validate_agent_name("a").is_ok());
+    assert!(validate_agent_name("A9_agent-01").is_ok());
+    assert!(validate_agent_name(&"a".repeat(64)).is_ok());
+
+    for invalid in [
+        "",
+        "-claude",
+        "_claude",
+        "claude code",
+        "claude;calc",
+        "claude&calc",
+        "claude.exe",
+        "日本語",
+        "claude\n",
+        &"a".repeat(65),
+    ] {
+        let err = validate_agent_name(invalid).expect_err("invalid agent name must fail");
+        assert_eq!(err.code, ErrorCode::NameInvalid, "input={invalid:?}");
+    }
+
+    let bad_impl = RunOptions {
+        implementer: "--evil".to_string(),
+        reviewer: None,
+        no_review: false,
+        resume: false,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &bad_impl).unwrap_err().code,
+        ErrorCode::NameInvalid
+    );
+
+    let bad_rev = RunOptions {
+        implementer: "claude".to_string(),
+        reviewer: Some("".to_string()),
+        no_review: false,
+        resume: false,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &bad_rev).unwrap_err().code,
+        ErrorCode::NameInvalid
+    );
+
+    let conflict = RunOptions {
+        implementer: "claude".to_string(),
+        reviewer: Some("codex".to_string()),
+        no_review: true,
+        resume: false,
+        allow_dirty: false,
+        notify: false,
+    };
+    assert_eq!(
+        args_run(SAMPLE_DIR, &conflict).unwrap_err().code,
+        ErrorCode::UnsafeArgument
+    );
+
+    // 不正パスと不正プリセット名も拒否
+    assert_eq!(
+        args_status(r"\\server\share").unwrap_err().code,
+        ErrorCode::PathInvalid
+    );
+    assert_eq!(
+        args_new(SAMPLE_DIR, "--evil", false).unwrap_err().code,
+        ErrorCode::NameInvalid
+    );
+}
+
+#[test]
+fn parses_status_report_from_reference_example_and_ignores_unknown_fields() {
+    let json = r#"{
+        "root": "C:\\abs\\path\\to\\project",
+        "env": "windows",
+        "state_missing": false,
+        "has_issues": false,
+        "future_field": { "nested": true },
+        "links": [{ "target": "CLAUDE.md", "status": "OK", "mode": "hard", "extra": 123 }],
+        "skills": [{ "target": ".claude/skills/my-skill", "status": "OK", "mode": "junction" }],
+        "targets": {
+            "claude": { "path": ".claude/settings.json", "status": "IN_SYNC" },
+            "codex": { "path": ".codex/config.toml", "status": "IN_SYNC" },
+            "gemini": { "path": ".gemini/settings.json", "status": "SKIPPED" }
+        },
+        "runner": {
+            "blocked": false,
+            "git_repo": true,
+            "git_dirty": false,
+            "phases": ["01_foundation", "02_launch_and_tree"],
+            "agents": [{ "name": "claude", "available": true, "is_custom": false, "executable": "C:\\path\\to\\claude.exe" }],
+            "latest_run": {
+                "run_id": "20261128T084719Z-2b1934b00ac63c8b",
+                "started_at": "2026-11-28T08:47:19Z",
+                "updated_at": "2026-11-28T09:31:20Z",
+                "status": "failed",
+                "completed": 2,
+                "total": 5,
+                "unknown_summary_field": "ignored"
+            },
+            "unknown_runner_field": 42
+        }
+    }"#;
+
+    let report = parse_status_report(json).expect("parse status report");
+    assert_eq!(report.root, r"C:\abs\path\to\project");
+    assert!(!report.state_missing);
+    assert!(!report.has_issues);
+    assert_eq!(report.links.len(), 1);
+    assert_eq!(report.skills.len(), 1);
+    assert_eq!(report.targets.len(), 3);
+    assert_eq!(report.targets["claude"].status, "IN_SYNC");
+    assert!(report.runner.git_repo);
+    assert!(!report.runner.git_dirty);
+    assert_eq!(report.runner.phases.len(), 2);
+    assert_eq!(report.runner.agents[0].name, "claude");
+    let latest = report.runner.latest_run.expect("latest_run");
+    assert_eq!(latest.status, PhaseStatus::Failed);
+    assert_eq!(latest.completed, 2);
+    assert_eq!(latest.total, 5);
+}
+
+#[test]
+fn parses_presets_setup_sync_link_reports() {
+    let presets = parse_presets(r#"[{"name":"rust-cli","source":"builtin","x":1}]"#).unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].name, "rust-cli");
+
+    let setup = parse_setup_report(
+        r#"{
+            "command": "new",
+            "root": "C:\\p",
+            "preset": "rust-cli",
+            "dry_run": true,
+            "files": [".reifu.jsonc"],
+            "links": [{"target":"CLAUDE.md","status":"MISSING"}],
+            "changed_paths": [".claude/settings.json"],
+            "warnings": ["hook changed"],
+            "extra": "ok"
+        }"#,
+    )
+    .unwrap();
+    assert!(setup.dry_run);
+    assert_eq!(setup.warnings, vec!["hook changed"]);
+
+    let sync = parse_sync_report(
+        r#"{
+            "root": "C:\\p",
+            "dry_run": true,
+            "state_missing": false,
+            "changed_paths": [".claude/settings.json"],
+            "warnings": ["verify_command changed"],
+            "targets": {"claude": {"path": ".claude/settings.json", "status": "DRIFTED"}},
+            "skills": null
+        }"#,
+    )
+    .unwrap();
+    assert!(sync.dry_run);
+    assert_eq!(sync.targets["claude"].status, "DRIFTED");
+    assert!(sync.skills.is_empty());
+
+    let link = parse_link_report(
+        r#"{
+            "root": "C:\\p",
+            "mode": "auto",
+            "check": true,
+            "has_issues": true,
+            "links": [{"target":"CLAUDE.md","status":"DIFFERENT","mode":"hard"}],
+            "skills": []
+        }"#,
+    )
+    .unwrap();
+    assert!(link.has_issues);
+    assert_eq!(link.links[0].status, "DIFFERENT");
+}
+
+#[test]
+fn parses_run_events_and_handles_unknown_types_and_bad_schema() {
+    let line = r#"{"schema_version":1,"type":"phase_failed","timestamp":"2026-11-28T09:00:00Z","phase":"01_foundation","phase_index":1,"phase_total":3,"status":"blocked","error":"stopped","denied_commands":["git push"],"elapsed_ms":1234,"extra_field":"ignored"}"#;
+    let ev = parse_run_event_line(line).expect("parse phase_failed");
+    assert_eq!(ev.schema_version, RUN_EVENT_SCHEMA_VERSION);
+    assert_eq!(ev.event_type, RunEventType::PhaseFailed);
+    assert_eq!(ev.status, Some(PhaseStatus::Blocked));
+    assert_eq!(ev.denied_commands, vec!["git push"]);
+
+    // 未知の type は Other になる
+    let unknown_type = r#"{"schema_version":1,"type":"future_event_kind","timestamp":"2026-11-28T09:00:00Z","elapsed_ms":0}"#;
+    let ev_other = parse_run_event_line(unknown_type).expect("parse unknown type");
+    assert_eq!(ev_other.event_type, RunEventType::Other);
+
+    // 未知の status も PhaseStatus::Other になる
+    let unknown_status = r#"{"schema_version":1,"type":"phase_completed","timestamp":"2026-11-28T09:00:00Z","status":"future_status","elapsed_ms":0}"#;
+    let ev_status = parse_run_event_line(unknown_status).expect("parse unknown status");
+    assert_eq!(ev_status.status, Some(PhaseStatus::Other));
+
+    // schema_version: 2 は reifu_bad_output
+    let v2 = r#"{"schema_version":2,"type":"run_started","timestamp":"2026-11-28T09:00:00Z","elapsed_ms":0}"#;
+    let err_v2 = parse_run_event_line(v2).expect_err("schema_version 2 must fail");
+    assert_eq!(err_v2.code, ErrorCode::ReifuBadOutput);
+
+    // 壊れた行・空行も reifu_bad_output
+    assert_eq!(
+        parse_run_event_line("{broken").unwrap_err().code,
+        ErrorCode::ReifuBadOutput
+    );
+    assert_eq!(
+        parse_run_event_line("   ").unwrap_err().code,
+        ErrorCode::ReifuBadOutput
+    );
+    assert_eq!(
+        parse_status_report("{broken").unwrap_err().code,
+        ErrorCode::ReifuBadOutput
+    );
+}
+
+#[test]
+fn classifies_exit_codes_according_to_reifu_spec() {
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Status, Some(0), "").unwrap(),
+        ReifuExitOutcome::Success
+    );
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Sync, Some(2), "").unwrap(),
+        ReifuExitOutcome::ResultNotice
+    );
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Run, Some(2), "").unwrap(),
+        ReifuExitOutcome::ResultNotice
+    );
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::LinkCheck, Some(3), "").unwrap(),
+        ReifuExitOutcome::LinkIssues
+    );
+
+    // 想定外の終了コードは reifu_failed
+    let err1 = classify_exit_code(ReifuCommandKind::Status, Some(1), "boom").unwrap_err();
+    assert_eq!(err1.code, ErrorCode::ReifuFailed);
+    assert!(err1.message.contains("boom"));
+
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Status, Some(2), "")
+            .unwrap_err()
+            .code,
+        ErrorCode::ReifuFailed
+    );
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::LinkApply, Some(3), "")
+            .unwrap_err()
+            .code,
+        ErrorCode::ReifuFailed
+    );
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Sync, None, "")
+            .unwrap_err()
+            .code,
+        ErrorCode::ReifuFailed
+    );
+}

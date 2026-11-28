@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/fake-reifu",
     "crates/shikiban-core",
     "crates/shikiban-infra",
     "src-tauri",

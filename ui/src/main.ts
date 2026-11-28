@@ -1,15 +1,20 @@
 import "./styles.css";
 import {
+  type AgentDef,
   type Config,
   type ProjectListItem,
   type ProjectListResponse,
+  type PromptKind,
   addProject,
   getConfig,
+  getProjectStatus,
   launchAgent,
   listDir,
   listProjects,
   openInEditor,
   pickProjectFolder,
+  reifuLink,
+  reifuSync,
   removeProject,
   selectProject,
 } from "./api";
@@ -21,6 +26,13 @@ import {
   normalizePathKey,
   renderProjectList,
 } from "./projects";
+import {
+  type ReifuStateStore,
+  buildStageViewModel,
+  getOrCreateProjectReifuState,
+  renderReifuPanel,
+  renderStageSlot,
+} from "./reifu_panel";
 import { formatError, showToast } from "./toast";
 import {
   type TreeStateStore,
@@ -56,10 +68,105 @@ let currentSelected: string | null = null;
 let latestListRequestId = 0;
 
 const treeStore: TreeStateStore = new Map();
+const reifuStore: ReifuStateStore = new Map();
 const contextMenu = new ContextMenuController();
 
 function getSelectedProject(): ProjectListItem | null {
   return findSelectedProject(currentProjects, currentSelected);
+}
+
+function getEffectiveSelectedAgent(): AgentDef | null {
+  if (currentConfig === null) {
+    return null;
+  }
+  const enabled = currentConfig.agents.filter((a) => a.enabled);
+  if (enabled.length === 0) {
+    return null;
+  }
+  if (selectedAgentId !== null) {
+    const found = enabled.find((a) => a.id === selectedAgentId);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return enabled[0] ?? null;
+}
+
+function rerenderStageSlotOnly(): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) {
+    return;
+  }
+  const stageSlot = document.getElementById("project-stage-slot");
+  if (stageSlot === null) {
+    return;
+  }
+  const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+  const vm = buildStageViewModel(
+    reifuState.statusRes,
+    getEffectiveSelectedAgent(),
+    reifuState.loadingStatus,
+  );
+  renderStageSlot(stageSlot, vm, {
+    onNextPromptAction: (promptKind) => {
+      const agent = getEffectiveSelectedAgent();
+      if (agent !== null) {
+        void handleLaunchAgent(agent.id, undefined, promptKind);
+      }
+    },
+    onRefreshStatus: () => {
+      void refreshProjectStatus(project.path, false);
+    },
+  });
+}
+
+function rerenderReifuPanelOnly(): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) {
+    return;
+  }
+  const reifuSlot = document.getElementById("project-reifu-slot");
+  if (reifuSlot === null) {
+    return;
+  }
+  const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+  renderReifuPanel(reifuSlot, reifuState, {
+    onRefreshStatus: () => {
+      void refreshProjectStatus(project.path, false);
+    },
+    onPreviewSync: () => {
+      void handlePreviewSync(project.path);
+    },
+    onApplySync: () => {
+      void handleApplySync(project.path);
+    },
+    onDismissSync: () => {
+      reifuState.syncPreview = null;
+      rerenderReifuPanelOnly();
+    },
+    onCheckLink: () => {
+      void handleCheckLink(project.path);
+    },
+    onRepairLink: () => {
+      void handleRepairLink(project.path);
+    },
+    onRequestForceLink: () => {
+      reifuState.confirmForceLink = true;
+      rerenderReifuPanelOnly();
+    },
+    onCancelForceLink: () => {
+      reifuState.confirmForceLink = false;
+      rerenderReifuPanelOnly();
+    },
+    onConfirmForceLink: () => {
+      void handleForceLink(project.path);
+    },
+    onDismissLink: () => {
+      reifuState.linkReport = null;
+      reifuState.confirmForceLink = false;
+      rerenderReifuPanelOnly();
+    },
+  });
 }
 
 function rerenderTreeOnly(): void {
@@ -96,6 +203,7 @@ function renderDetail(project: ProjectListItem | null): void {
     {
       onSelectAgent: (agentId) => {
         selectedAgentId = agentId;
+        rerenderStageSlotOnly();
       },
       onLaunchAgent: (agentId, dir) => {
         void handleLaunchAgent(agentId, dir);
@@ -120,9 +228,220 @@ function renderDetail(project: ProjectListItem | null): void {
   );
 
   if (project !== null && !project.missing && treeState !== null) {
+    rerenderStageSlotOnly();
+    rerenderReifuPanelOnly();
+    void refreshProjectStatus(project.path, true);
+
     const rootKey = normalizePathKey(project.path);
     if (!treeState.listings.has(rootKey) && !treeState.loading.has(rootKey)) {
       void loadDirForProject(project.path, project.path);
+    }
+  }
+}
+
+async function refreshProjectStatus(
+  projectPath: string,
+  silentError: boolean,
+  force = false,
+): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.loadingStatus && !force) {
+    return;
+  }
+  const reqGen = ++reifuState.statusGeneration;
+  reifuState.loadingStatus = true;
+  if (isCurrentProject(projectPath)) {
+    rerenderStageSlotOnly();
+    rerenderReifuPanelOnly();
+  }
+
+  try {
+    const res = await getProjectStatus();
+    if (reifuState.statusGeneration !== reqGen) {
+      return;
+    }
+    if (normalizePathKey(res.project) === normalizePathKey(projectPath)) {
+      reifuState.statusRes = res;
+      if (res.status_error !== null && !silentError) {
+        const formatted = formatError(res.status_error);
+        showToast(toastContainer, formatted.text, "error");
+      }
+    }
+  } catch (err) {
+    if (reifuState.statusGeneration !== reqGen) {
+      return;
+    }
+    if (!silentError) {
+      const formatted = formatError(err);
+      showToast(toastContainer, formatted.text, "error");
+    }
+  } finally {
+    if (reifuState.statusGeneration === reqGen) {
+      reifuState.loadingStatus = false;
+      if (isCurrentProject(projectPath)) {
+        rerenderStageSlotOnly();
+        rerenderReifuPanelOnly();
+      }
+    }
+  }
+}
+
+async function handlePreviewSync(projectPath: string): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.busyOp !== null) {
+    return;
+  }
+  reifuState.busyOp = "sync_preview";
+  if (isCurrentProject(projectPath)) {
+    rerenderReifuPanelOnly();
+  }
+  try {
+    const report = await reifuSync(false);
+    reifuState.syncPreview = report;
+    if (report.warnings.length > 0) {
+      showToast(
+        toastContainer,
+        `sync の確認で警告が ${report.warnings.length} 件あります`,
+        "warning",
+      );
+    }
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  } finally {
+    reifuState.busyOp = null;
+    if (isCurrentProject(projectPath)) {
+      rerenderReifuPanelOnly();
+    }
+  }
+}
+
+async function handleApplySync(projectPath: string): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.busyOp !== null) {
+    return;
+  }
+  reifuState.busyOp = "sync_apply";
+  if (isCurrentProject(projectPath)) {
+    rerenderReifuPanelOnly();
+  }
+  try {
+    const report = await reifuSync(true);
+    reifuState.syncPreview = null;
+    const summaryText =
+      report.warnings.length > 0
+        ? `sync を適用しました（変更 ${report.changed_paths.length} 件、警告 ${report.warnings.length} 件）`
+        : `sync を適用しました（変更 ${report.changed_paths.length} 件）`;
+    showToast(
+      toastContainer,
+      summaryText,
+      report.warnings.length > 0 ? "warning" : "info",
+    );
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  } finally {
+    reifuState.busyOp = null;
+    if (isCurrentProject(projectPath)) {
+      rerenderReifuPanelOnly();
+      void refreshProjectStatus(projectPath, true, true);
+    }
+  }
+}
+
+async function handleCheckLink(projectPath: string): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.busyOp !== null) {
+    return;
+  }
+  reifuState.busyOp = "link_check";
+  reifuState.confirmForceLink = false;
+  if (isCurrentProject(projectPath)) {
+    rerenderReifuPanelOnly();
+  }
+  try {
+    const report = await reifuLink("check");
+    reifuState.linkReport = report;
+    if (report.has_issues) {
+      showToast(
+        toastContainer,
+        "link 検査で問題が見つかりました。「修復」または「強制再構築」を実行してください",
+        "warning",
+      );
+    } else {
+      showToast(toastContainer, "link 検査: 問題は見つかりませんでした", "info");
+    }
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  } finally {
+    reifuState.busyOp = null;
+    if (isCurrentProject(projectPath)) {
+      rerenderReifuPanelOnly();
+    }
+  }
+}
+
+async function handleRepairLink(projectPath: string): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.busyOp !== null) {
+    return;
+  }
+  reifuState.busyOp = "link_repair";
+  reifuState.confirmForceLink = false;
+  if (isCurrentProject(projectPath)) {
+    rerenderReifuPanelOnly();
+  }
+  try {
+    const report = await reifuLink("repair");
+    reifuState.linkReport = report;
+    showToast(
+      toastContainer,
+      report.has_issues
+        ? "link を修復しましたが、一部の問題が残っています"
+        : "link を修復しました",
+      report.has_issues ? "warning" : "info",
+    );
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  } finally {
+    reifuState.busyOp = null;
+    if (isCurrentProject(projectPath)) {
+      rerenderReifuPanelOnly();
+      void refreshProjectStatus(projectPath, true, true);
+    }
+  }
+}
+
+async function handleForceLink(projectPath: string): Promise<void> {
+  const reifuState = getOrCreateProjectReifuState(reifuStore, projectPath);
+  if (reifuState.busyOp !== null) {
+    return;
+  }
+  reifuState.busyOp = "link_force";
+  if (isCurrentProject(projectPath)) {
+    rerenderReifuPanelOnly();
+  }
+  try {
+    const report = await reifuLink("force");
+    reifuState.linkReport = report;
+    reifuState.confirmForceLink = false;
+    showToast(
+      toastContainer,
+      report.has_issues
+        ? "link を強制再構築しましたが、一部の問題が残っています"
+        : "link を強制再構築しました",
+      report.has_issues ? "warning" : "info",
+    );
+  } catch (err) {
+    const formatted = formatError(err);
+    showToast(toastContainer, formatted.text, "error");
+  } finally {
+    reifuState.busyOp = null;
+    if (isCurrentProject(projectPath)) {
+      rerenderReifuPanelOnly();
+      void refreshProjectStatus(projectPath, true, true);
     }
   }
 }
@@ -208,15 +527,26 @@ function handleFolderContextMenu(dirPath: string, clientX: number, clientY: numb
   });
 }
 
-async function handleLaunchAgent(agentId: string, dir?: string): Promise<void> {
+async function handleLaunchAgent(
+  agentId: string,
+  dir?: string,
+  prompt?: PromptKind,
+): Promise<void> {
   try {
-    const res = await launchAgent(agentId, dir);
+    const res = await launchAgent(agentId, dir, prompt);
     selectedAgentId = agentId;
     const selectEl = document.getElementById("agent-select") as HTMLSelectElement | null;
     if (selectEl !== null && selectEl.value !== agentId) {
       selectEl.value = agentId;
     }
-    showToast(toastContainer, `${res.name} を起動しました`, "info");
+    rerenderStageSlotOnly();
+    const label =
+      prompt === "phase0"
+        ? `${res.name} で Phase 0 を開始しました`
+        : prompt === "add_feature"
+          ? `${res.name} で機能追加を開始しました`
+          : `${res.name} を起動しました`;
+    showToast(toastContainer, label, "info");
   } catch (err) {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
@@ -288,7 +618,9 @@ async function handleRemoveProject(path: string): Promise<void> {
   const reqId = ++latestListRequestId;
   try {
     const updated = await removeProject(path);
-    treeStore.delete(normalizePathKey(path));
+    const key = normalizePathKey(path);
+    treeStore.delete(key);
+    reifuStore.delete(key);
     if (reqId === latestListRequestId) {
       applyProjectList(updated);
     }
@@ -301,6 +633,13 @@ async function handleRemoveProject(path: string): Promise<void> {
 async function init(): Promise<void> {
   addProjectBtn.addEventListener("click", () => {
     void handleAddProject();
+  });
+
+  window.addEventListener("focus", () => {
+    const project = getSelectedProject();
+    if (project !== null && !project.missing) {
+      void refreshProjectStatus(project.path, true);
+    }
   });
 
   try {

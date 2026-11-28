@@ -86,6 +86,123 @@ export interface DirListing {
   truncated: number;
 }
 
+export type Stage =
+  | "not_reifu"
+  | "no_git"
+  | "running"
+  | "blocked"
+  | "design_pending"
+  | "uncommitted"
+  | "ready"
+  | "done";
+
+export type NextActionKind =
+  | "init_reifu"
+  | "git_init"
+  | "cancel_run"
+  | "resume_run"
+  | "start_phase0"
+  | "commit_design"
+  | "start_run"
+  | "start_add_feature";
+
+export type PhaseStatus =
+  | "pending"
+  | "implementing"
+  | "implemented"
+  | "reviewing"
+  | "completed"
+  | "failed"
+  | "blocked"
+  | "other";
+
+export type LinkAction = "check" | "repair" | "force";
+
+export interface LinkReport {
+  target: string;
+  status: string;
+  mode: string | null;
+}
+
+export interface TargetReport {
+  path: string;
+  status: string;
+}
+
+export interface AgentStatus {
+  name: string;
+  available: boolean;
+  is_custom: boolean;
+  executable: string | null;
+}
+
+export interface RunSummary {
+  run_id: string;
+  started_at: string;
+  updated_at: string;
+  status: PhaseStatus;
+  completed: number;
+  total: number;
+}
+
+export interface RunnerStatus {
+  blocked: boolean;
+  git_repo: boolean;
+  git_dirty: boolean;
+  phases: string[];
+  agents: AgentStatus[];
+  latest_run: RunSummary | null;
+}
+
+export interface StatusReport {
+  root: string;
+  env: string | null;
+  state_missing: boolean;
+  has_issues: boolean;
+  links: LinkReport[];
+  skills: LinkReport[];
+  targets: Record<string, TargetReport>;
+  runner: RunnerStatus;
+}
+
+export interface SyncReport {
+  root: string;
+  dry_run: boolean;
+  state_missing: boolean;
+  changed_paths: string[];
+  warnings: string[];
+  targets: Record<string, TargetReport>;
+  skills: LinkReport[];
+}
+
+export interface LinkCommandReport {
+  root: string;
+  mode: string;
+  check: boolean;
+  has_issues: boolean;
+  links: LinkReport[];
+  skills: LinkReport[];
+}
+
+export interface StageInfo {
+  stage: Stage;
+  label: string;
+  description: string;
+  action: NextActionKind;
+  action_label: string;
+  resume_recommended: boolean;
+}
+
+export interface ProjectStatusResponse {
+  project: string;
+  has_reifu_config: boolean;
+  reifu_available: boolean;
+  git_available: boolean;
+  status: StatusReport | null;
+  stage: StageInfo | null;
+  status_error: UiError | null;
+}
+
 export type ErrorCode =
   | "config_invalid"
   | "path_invalid"
@@ -169,4 +286,16 @@ export async function openInEditor(editorId: string): Promise<LaunchResult> {
 
 export async function listDir(dir: string): Promise<DirListing> {
   return invoke<DirListing>("list_dir", { dir });
+}
+
+export async function getProjectStatus(): Promise<ProjectStatusResponse> {
+  return invoke<ProjectStatusResponse>("get_project_status");
+}
+
+export async function reifuSync(apply: boolean): Promise<SyncReport> {
+  return invoke<SyncReport>("reifu_sync", { apply });
+}
+
+export async function reifuLink(mode: LinkAction): Promise<LinkCommandReport> {
+  return invoke<LinkCommandReport>("reifu_link", { mode });
 }

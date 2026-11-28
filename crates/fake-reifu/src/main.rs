@@ -1,0 +1,608 @@
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    if let Ok(path) = env::var("FAKE_REIFU_ARGS_FILE") {
+        if !path.is_empty() {
+            if let Ok(serialized) = serde_json::to_string_pretty(&args) {
+                let _ = fs::write(&path, serialized);
+            }
+        }
+    }
+
+    let scenario = env::var("FAKE_REIFU_SCENARIO").unwrap_or_else(|_| "ok".to_string());
+    let sleep_ms = env::var("FAKE_REIFU_SLEEP_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+
+    match scenario.as_str() {
+        "hang" => {
+            thread::sleep(Duration::from_millis(sleep_ms.unwrap_or(30_000)));
+            return ExitCode::SUCCESS;
+        }
+        "delay" => {
+            thread::sleep(Duration::from_millis(sleep_ms.unwrap_or(400)));
+        }
+        "bad_json" => {
+            println!("{{not valid json");
+            return ExitCode::SUCCESS;
+        }
+        "fail" | "exit_1" => {
+            eprintln!("error: simulated reifu failure");
+            eprintln!("detail: invalid configuration or I/O failure");
+            return ExitCode::from(1);
+        }
+        "heavy_stderr_fail" => {
+            write_heavy_stderr();
+            return ExitCode::from(1);
+        }
+        "heavy_stderr" => {
+            write_heavy_stderr();
+        }
+        _ => {}
+    }
+
+    let effective_scenario = match scenario.as_str() {
+        "delay" | "heavy_stderr" => "ok",
+        other => other,
+    };
+
+    let Some(subcmd) = args.first().map(String::as_str) else {
+        eprintln!("usage: fake-reifu <preset|new|init|status|sync|link|run> ...");
+        return ExitCode::from(1);
+    };
+
+    match subcmd {
+        "preset" => handle_preset(&args),
+        "new" => handle_setup("new", &args, effective_scenario),
+        "init" => handle_setup("init", &args, effective_scenario),
+        "status" => handle_status(&args, effective_scenario),
+        "sync" => handle_sync(&args, effective_scenario),
+        "link" => handle_link(&args, effective_scenario),
+        "run" => handle_run(&args, effective_scenario, sleep_ms),
+        other => {
+            eprintln!("unknown subcommand: {other}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn write_heavy_stderr() {
+    let mut err = io::BufWriter::new(io::stderr());
+    for i in 1..=4000 {
+        let _ = writeln!(
+            err,
+            "stderr-line-{i:04}: diagnostic payload padding to exceed pipe buffer sizes safely"
+        );
+    }
+    let _ = err.flush();
+}
+
+fn find_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn target_dir(args: &[String]) -> String {
+    args.get(1)
+        .filter(|s| !s.starts_with('-'))
+        .cloned()
+        .unwrap_or_else(|| r"C:\projects\sample".to_string())
+}
+
+fn handle_preset(args: &[String]) -> ExitCode {
+    if args.get(1).map(String::as_str) != Some("list") {
+        eprintln!("expected `preset list`");
+        return ExitCode::from(1);
+    }
+    let presets = json!([
+        { "name": "rust-cli", "source": "builtin" },
+        { "name": "go-cli", "source": "builtin" },
+        { "name": "ts-app", "source": "user" }
+    ]);
+    println!("{presets}");
+    ExitCode::SUCCESS
+}
+
+fn handle_setup(command: &str, args: &[String], scenario: &str) -> ExitCode {
+    let root = target_dir(args);
+    let preset = find_flag_value(args, "--preset").unwrap_or("rust-cli");
+    let dry_run = has_flag(args, "--dry-run");
+    let warnings = if scenario == "warnings" {
+        vec![
+            "既存の .claude/settings.json のフック設定が更新されます",
+            "手動で編集された項目があります",
+        ]
+    } else {
+        Vec::new()
+    };
+
+    let report = json!({
+        "command": command,
+        "root": root,
+        "preset": preset,
+        "dry_run": dry_run,
+        "files": [
+            ".reifu.jsonc",
+            "AGENTS.md",
+            "docs/design/01_project_overview.md",
+            "prompts/phase0.md"
+        ],
+        "links": [
+            { "target": "CLAUDE.md", "status": if dry_run { "MISSING" } else { "OK" }, "mode": "hard" },
+            { "target": "GEMINI.md", "status": if dry_run { "MISSING" } else { "OK" }, "mode": "hard" }
+        ],
+        "changed_paths": [
+            ".claude/settings.json",
+            ".codex/config.toml",
+            ".gemini/settings.json"
+        ],
+        "warnings": warnings
+    });
+    println!("{report}");
+    ExitCode::SUCCESS
+}
+
+fn handle_status(args: &[String], scenario: &str) -> ExitCode {
+    let root = target_dir(args);
+    let (state_missing, has_issues, blocked, git_repo, git_dirty, phases, latest_run): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        Vec<&str>,
+        Option<Value>,
+    ) = match scenario {
+        "status_not_reifu" => (true, false, false, true, false, vec![], None),
+        "status_no_git" => (false, false, false, false, false, vec![], None),
+        "status_design_pending" => (false, false, false, true, false, vec![], None),
+        "status_uncommitted" => (false, false, false, true, true, vec!["01_foundation"], None),
+        "status_ready" => (
+            false,
+            false,
+            false,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            None,
+        ),
+        "status_ready_partial" => (
+            false,
+            false,
+            false,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            Some(json!({
+                "run_id": "20261128T080000Z-partial",
+                "started_at": "2026-11-28T08:00:00Z",
+                "updated_at": "2026-11-28T08:15:00Z",
+                "status": "implementing",
+                "completed": 1,
+                "total": 2
+            })),
+        ),
+        "status_blocked" => (
+            false,
+            false,
+            true,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            Some(json!({
+                "run_id": "20261128T080000Z-blocked",
+                "started_at": "2026-11-28T08:00:00Z",
+                "updated_at": "2026-11-28T08:20:00Z",
+                "status": "blocked",
+                "completed": 1,
+                "total": 2
+            })),
+        ),
+        "status_failed" => (
+            false,
+            false,
+            false,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            Some(json!({
+                "run_id": "20261128T080000Z-failed",
+                "started_at": "2026-11-28T08:00:00Z",
+                "updated_at": "2026-11-28T08:25:00Z",
+                "status": "failed",
+                "completed": 1,
+                "total": 2
+            })),
+        ),
+        "status_done" => (
+            false,
+            false,
+            false,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            Some(json!({
+                "run_id": "20261128T080000Z-done",
+                "started_at": "2026-11-28T08:00:00Z",
+                "updated_at": "2026-11-28T08:40:00Z",
+                "status": "completed",
+                "completed": 2,
+                "total": 2
+            })),
+        ),
+        "warnings" => (false, true, false, true, false, vec!["01_foundation"], None),
+        _ => (
+            false,
+            false,
+            false,
+            true,
+            false,
+            vec!["01_foundation", "02_launch"],
+            None,
+        ),
+    };
+
+    let mut runner = json!({
+        "blocked": blocked,
+        "git_repo": git_repo,
+        "git_dirty": git_dirty,
+        "phases": phases,
+        "agents": [
+            { "name": "claude", "available": true, "is_custom": false, "executable": r"C:\Tools\claude.exe" },
+            { "name": "codex", "available": true, "is_custom": false, "executable": r"C:\Tools\codex.exe" }
+        ]
+    });
+    if let Some(run) = latest_run {
+        runner["latest_run"] = run;
+    }
+
+    let claude_target_status = if scenario == "warnings" {
+        "DRIFTED"
+    } else {
+        "IN_SYNC"
+    };
+
+    let report = json!({
+        "root": root,
+        "env": "windows",
+        "state_missing": state_missing,
+        "has_issues": has_issues,
+        "links": [
+            { "target": "CLAUDE.md", "status": "OK", "mode": "hard" },
+            { "target": "GEMINI.md", "status": "OK", "mode": "hard" }
+        ],
+        "targets": {
+            "claude": { "path": ".claude/settings.json", "status": claude_target_status },
+            "codex": { "path": ".codex/config.toml", "status": "IN_SYNC" },
+            "gemini": { "path": ".gemini/settings.json", "status": "SKIPPED" }
+        },
+        "runner": runner
+    });
+
+    println!("{report}");
+    ExitCode::SUCCESS
+}
+
+fn handle_sync(args: &[String], scenario: &str) -> ExitCode {
+    let root = target_dir(args);
+    let dry_run = has_flag(args, "--dry-run");
+
+    let (changed_paths, warnings, claude_status, exit_code) = match scenario {
+        "warnings" => (
+            vec![".claude/settings.json", ".codex/config.toml"],
+            vec![
+                "hooks.verify_command が変更されます: cargo test -> reifu hook verify",
+                "claude の設定が手動変更されています（DRIFTED）",
+            ],
+            "MASTER_UPDATED",
+            0u8,
+        ),
+        "sync_drift" => (
+            vec![".claude/settings.json"],
+            vec!["外部変更（DRIFTED）が検出されました"],
+            "DRIFTED",
+            2u8,
+        ),
+        _ => (vec![".claude/settings.json"], vec![], "IN_SYNC", 0u8),
+    };
+
+    let report = json!({
+        "root": root,
+        "dry_run": dry_run,
+        "state_missing": false,
+        "changed_paths": changed_paths,
+        "warnings": warnings,
+        "targets": {
+            "claude": { "path": ".claude/settings.json", "status": claude_status },
+            "codex": { "path": ".codex/config.toml", "status": "IN_SYNC" }
+        },
+        "skills": []
+    });
+    println!("{report}");
+    ExitCode::from(exit_code)
+}
+
+fn handle_link(args: &[String], scenario: &str) -> ExitCode {
+    let root = target_dir(args);
+    let check = has_flag(args, "--check");
+    let force = has_flag(args, "--force");
+
+    let (has_issues, claude_status, gemini_status, exit_code) =
+        if scenario == "link_issues" && check {
+            (true, "DIFFERENT", "MISSING", 3u8)
+        } else {
+            (false, "OK", "OK", 0u8)
+        };
+
+    let mode = if force { "hard" } else { "auto" };
+
+    let report = json!({
+        "root": root,
+        "mode": mode,
+        "check": check,
+        "has_issues": has_issues,
+        "links": [
+            { "target": "CLAUDE.md", "status": claude_status, "mode": "hard" },
+            { "target": "GEMINI.md", "status": gemini_status, "mode": "hard" }
+        ],
+        "skills": []
+    });
+    println!("{report}");
+    ExitCode::from(exit_code)
+}
+
+fn emit_event(val: &Value) {
+    println!("{val}");
+    let _ = io::stdout().flush();
+}
+
+fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCode {
+    let implementer = find_flag_value(args, "--implementer").unwrap_or("codex");
+    let reviewer = find_flag_value(args, "--reviewer").unwrap_or("");
+    let no_review = has_flag(args, "--no-review");
+    let dry_run = has_flag(args, "--dry-run");
+
+    if scenario == "schema_v2" {
+        emit_event(&json!({
+            "schema_version": 2,
+            "type": "run_started",
+            "timestamp": "2026-11-28T09:00:00Z",
+            "run_id": "20261128T090000Z-v2",
+            "elapsed_ms": 0
+        }));
+        return ExitCode::SUCCESS;
+    }
+
+    if dry_run {
+        emit_event(&json!({
+            "schema_version": 1,
+            "type": "run_plan",
+            "timestamp": "2026-11-28T09:00:00Z",
+            "elapsed_ms": 0,
+            "plan": {
+                "implementer": { "name": implementer, "argv": [implementer], "is_custom": false },
+                "state": {
+                    "version": 1,
+                    "run_id": "dry-run",
+                    "started_at": "2026-11-28T09:00:00Z",
+                    "updated_at": "2026-11-28T09:00:00Z",
+                    "implementer": implementer,
+                    "reviewer": reviewer,
+                    "no_review": no_review,
+                    "no_commit": false,
+                    "run_dir": ".reifu/runs/dry-run",
+                    "phases": []
+                }
+            }
+        }));
+        return ExitCode::SUCCESS;
+    }
+
+    let run_id = "20261128T090000Z-fake";
+
+    match scenario {
+        "run_blocked" => {
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_started",
+                "timestamp": "2026-11-28T09:00:00Z",
+                "run_id": run_id,
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "phase_started",
+                "timestamp": "2026-11-28T09:00:01Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 2,
+                "step": "implement",
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "phase_failed",
+                "timestamp": "2026-11-28T09:00:10Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 2,
+                "status": "blocked",
+                "error": "BLOCKED_REPORT.md was generated",
+                "elapsed_ms": 9000
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_failed",
+                "timestamp": "2026-11-28T09:00:10Z",
+                "run_id": run_id,
+                "status": "blocked",
+                "error": "BLOCKED_REPORT.md was generated",
+                "elapsed_ms": 0
+            }));
+            ExitCode::from(2)
+        }
+        "run_cancel_on_eof" => {
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_started",
+                "timestamp": "2026-11-28T09:00:00Z",
+                "run_id": run_id,
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "phase_started",
+                "timestamp": "2026-11-28T09:00:01Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "step_started",
+                "timestamp": "2026-11-28T09:00:01Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "agent": implementer,
+                "elapsed_ms": 0
+            }));
+            // Wait until stdin hits EOF
+            let mut buf = Vec::new();
+            let _ = io::stdin().read_to_end(&mut buf);
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_failed",
+                "timestamp": "2026-11-28T09:00:05Z",
+                "run_id": run_id,
+                "status": "failed",
+                "error": "context canceled",
+                "elapsed_ms": 0
+            }));
+            ExitCode::from(2)
+        }
+        "run_hang_on_eof" => {
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_started",
+                "timestamp": "2026-11-28T09:00:00Z",
+                "run_id": run_id,
+                "elapsed_ms": 0
+            }));
+            thread::sleep(Duration::from_millis(sleep_ms.unwrap_or(30_000)));
+            ExitCode::from(2)
+        }
+        _ => {
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_started",
+                "timestamp": "2026-11-28T09:00:00Z",
+                "run_id": run_id,
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "phase_started",
+                "timestamp": "2026-11-28T09:00:01Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "step_started",
+                "timestamp": "2026-11-28T09:00:01Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "agent": implementer,
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "log",
+                "timestamp": "2026-11-28T09:00:02Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "agent": implementer,
+                "text": "implementing phase 01",
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "heartbeat",
+                "timestamp": "2026-11-28T09:00:03Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "agent": implementer,
+                "elapsed_ms": 2000
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "commit",
+                "timestamp": "2026-11-28T09:00:04Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement_commit",
+                "commit": "abc1234",
+                "elapsed_ms": 0
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "step_completed",
+                "timestamp": "2026-11-28T09:00:04Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "step": "implement",
+                "agent": implementer,
+                "commit": "abc1234",
+                "elapsed_ms": 3000
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "phase_completed",
+                "timestamp": "2026-11-28T09:00:05Z",
+                "phase": "01_foundation",
+                "phase_index": 1,
+                "phase_total": 1,
+                "status": "completed",
+                "elapsed_ms": 4000
+            }));
+            emit_event(&json!({
+                "schema_version": 1,
+                "type": "run_completed",
+                "timestamp": "2026-11-28T09:00:05Z",
+                "run_id": run_id,
+                "status": "completed",
+                "elapsed_ms": 0
+            }));
+            ExitCode::SUCCESS
+        }
+    }
+}

@@ -1,0 +1,584 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::error::{ErrorCode, UiError};
+use crate::path_policy::{has_control_chars, validate_local_absolute_path};
+
+/// 対応する `RunEvent` の `schema_version`（02 §2.3）。
+pub const RUN_EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// エージェント名の最大長（`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`）。
+pub const MAX_AGENT_NAME_LEN: usize = 64;
+
+/// `reifu link` の操作種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkAction {
+    Check,
+    Repair,
+    Force,
+}
+
+/// `reifu run` のオプション。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOptions {
+    pub implementer: String,
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    #[serde(default)]
+    pub no_review: bool,
+    #[serde(default)]
+    pub resume: bool,
+    #[serde(default)]
+    pub allow_dirty: bool,
+    #[serde(default)]
+    pub notify: bool,
+}
+
+/// 終了コード判定用のサブコマンド種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReifuCommandKind {
+    PresetList,
+    New,
+    Init,
+    Status,
+    Sync,
+    LinkCheck,
+    LinkApply,
+    Run,
+}
+
+/// reifu の終了コードの正常系の分類（エラー以外の結果）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReifuExitOutcome {
+    /// Exit 0: 正常終了。
+    Success,
+    /// Exit 2: 結果としてのドリフト・衝突・安全停止（`sync` / `run`）。
+    ResultNotice,
+    /// Exit 3: `link --check` でのリンク整合性エラー（問題あり）。
+    LinkIssues,
+}
+
+/// エージェント名を reifu の規則（`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`）で検証する。
+pub fn validate_agent_name(name: &str) -> Result<(), UiError> {
+    if name.is_empty() || name.len() > MAX_AGENT_NAME_LEN {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("エージェント名 '{name}' は 1〜{MAX_AGENT_NAME_LEN} 文字で指定してください"),
+        ));
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("エージェント名 '{name}' の先頭は英数字にしてください"),
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("エージェント名 '{name}' に使用できる文字は英数字と _ - のみです"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_preset_name(preset: &str) -> Result<(), UiError> {
+    if preset.is_empty()
+        || preset.len() > 64
+        || preset.starts_with('-')
+        || has_control_chars(preset)
+        || preset.chars().any(char::is_whitespace)
+    {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("プリセット名 '{preset}' が不正です"),
+        ));
+    }
+    Ok(())
+}
+
+/// `reifu preset list --json` の引数を組み立てる。
+pub fn args_preset_list() -> Vec<String> {
+    vec![
+        "preset".to_string(),
+        "list".to_string(),
+        "--json".to_string(),
+    ]
+}
+
+/// `reifu new <dir> --preset <p> [--dry-run] --json` の引数を組み立てる。
+pub fn args_new(dir: &str, preset: &str, dry_run: bool) -> Result<Vec<String>, UiError> {
+    args_setup("new", dir, preset, dry_run)
+}
+
+/// `reifu init <dir> --preset <p> [--dry-run] --json` の引数を組み立てる。
+pub fn args_init(dir: &str, preset: &str, dry_run: bool) -> Result<Vec<String>, UiError> {
+    args_setup("init", dir, preset, dry_run)
+}
+
+fn args_setup(
+    subcmd: &str,
+    dir: &str,
+    preset: &str,
+    dry_run: bool,
+) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    validate_preset_name(preset)?;
+    let mut args = vec![
+        subcmd.to_string(),
+        dir.to_string(),
+        "--preset".to_string(),
+        preset.to_string(),
+    ];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    args.push("--json".to_string());
+    Ok(args)
+}
+
+/// `reifu status <dir> --json` の引数を組み立てる。
+pub fn args_status(dir: &str) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    Ok(vec![
+        "status".to_string(),
+        dir.to_string(),
+        "--json".to_string(),
+    ])
+}
+
+/// `reifu sync <dir> [--dry-run] --json` の引数を組み立てる。
+pub fn args_sync(dir: &str, dry_run: bool) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    let mut args = vec!["sync".to_string(), dir.to_string()];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    args.push("--json".to_string());
+    Ok(args)
+}
+
+/// `reifu link <dir> [--check | --force] --json` の引数を組み立てる。
+pub fn args_link(dir: &str, action: LinkAction) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    let mut args = vec!["link".to_string(), dir.to_string()];
+    match action {
+        LinkAction::Check => args.push("--check".to_string()),
+        LinkAction::Repair => {}
+        LinkAction::Force => args.push("--force".to_string()),
+    }
+    args.push("--json".to_string());
+    Ok(args)
+}
+
+/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    validate_agent_name(&options.implementer)?;
+
+    let reviewer = options.reviewer.as_deref();
+
+    if options.no_review && reviewer.is_some() {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            "--reviewer と --no-review は同時に指定できません",
+        ));
+    }
+
+    let mut args = vec![
+        "run".to_string(),
+        dir.to_string(),
+        "--implementer".to_string(),
+        options.implementer.clone(),
+    ];
+
+    if options.no_review {
+        args.push("--no-review".to_string());
+    } else if let Some(rev) = reviewer {
+        validate_agent_name(rev)?;
+        args.push("--reviewer".to_string());
+        args.push(rev.to_string());
+    }
+
+    if options.resume {
+        args.push("--resume".to_string());
+    }
+    if options.allow_dirty {
+        args.push("--allow-dirty".to_string());
+    }
+    if options.notify {
+        args.push("--notify".to_string());
+    }
+
+    args.push("--stream-json".to_string());
+    args.push("--cancel-on-stdin-eof".to_string());
+    Ok(args)
+}
+
+/// reifu の終了コードを意味づける（`reifu_cli.md` §1、02 §5.2）。
+pub fn classify_exit_code(
+    kind: ReifuCommandKind,
+    exit_code: Option<i32>,
+    stderr_tail: &str,
+) -> Result<ReifuExitOutcome, UiError> {
+    match exit_code {
+        Some(0) => Ok(ReifuExitOutcome::Success),
+        Some(2) if matches!(kind, ReifuCommandKind::Sync | ReifuCommandKind::Run) => {
+            Ok(ReifuExitOutcome::ResultNotice)
+        }
+        Some(3) if kind == ReifuCommandKind::LinkCheck => Ok(ReifuExitOutcome::LinkIssues),
+        code => {
+            let code_label = code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "不明".to_string());
+            let tail = stderr_tail.trim();
+            let message = if tail.is_empty() {
+                format!("reifu が終了コード {code_label} で失敗しました")
+            } else {
+                format!("reifu が終了コード {code_label} で失敗しました:\n{tail}")
+            };
+            Err(UiError::new(ErrorCode::ReifuFailed, message))
+        }
+    }
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// `reifu preset list --json` の要素。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub source: String,
+}
+
+/// リンク 1 件のレポート。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkReport {
+    pub target: String,
+    pub status: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+/// 各エージェント設定の同期状態レポート。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetReport {
+    pub path: String,
+    pub status: String,
+}
+
+/// `reifu new` / `reifu init` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupReport {
+    pub command: String,
+    pub root: String,
+    pub preset: String,
+    pub dry_run: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub files: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub links: Vec<LinkReport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub changed_paths: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub warnings: Vec<String>,
+}
+
+/// `RunSummary.status` および `RunEvent.status` のフェーズ状態（`reifu_cli.md` §4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseStatus {
+    Pending,
+    Implementing,
+    Implemented,
+    Reviewing,
+    Completed,
+    Failed,
+    Blocked,
+    #[serde(other)]
+    Other,
+}
+
+/// `RunnerStatus.agents` の要素。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStatus {
+    pub name: String,
+    pub available: bool,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub executable: Option<String>,
+}
+
+/// 最新ランのサマリ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub run_id: String,
+    pub started_at: String,
+    pub updated_at: String,
+    pub status: PhaseStatus,
+    pub completed: u32,
+    pub total: u32,
+}
+
+/// `StatusReport.runner`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerStatus {
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub git_repo: bool,
+    #[serde(default)]
+    pub git_dirty: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub phases: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub agents: Vec<AgentStatus>,
+    #[serde(default)]
+    pub latest_run: Option<RunSummary>,
+}
+
+/// `reifu status <dir> --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    pub root: String,
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub state_missing: bool,
+    #[serde(default)]
+    pub has_issues: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub links: Vec<LinkReport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub skills: Vec<LinkReport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub targets: BTreeMap<String, TargetReport>,
+    pub runner: RunnerStatus,
+}
+
+/// `reifu sync <dir> [--dry-run] --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncReport {
+    #[serde(default)]
+    pub root: String,
+    pub dry_run: bool,
+    #[serde(default)]
+    pub state_missing: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub changed_paths: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub warnings: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub targets: BTreeMap<String, TargetReport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub skills: Vec<LinkReport>,
+}
+
+/// `reifu link <dir> [--check | --force] --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCommandReport {
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub check: bool,
+    pub has_issues: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub links: Vec<LinkReport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub skills: Vec<LinkReport>,
+}
+
+/// `RunEvent.type`（未知の種別は `Other`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEventType {
+    RunPlan,
+    RunStarted,
+    PhaseStarted,
+    StepStarted,
+    Log,
+    Heartbeat,
+    Commit,
+    StepCompleted,
+    PhaseCompleted,
+    PhaseFailed,
+    RunCompleted,
+    RunFailed,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseRunRecord {
+    pub file: String,
+    pub name: String,
+    pub status: PhaseStatus,
+    #[serde(default)]
+    pub implement_agent: Option<String>,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub review_base: Option<String>,
+    #[serde(default)]
+    pub commit_base: Option<String>,
+    #[serde(default)]
+    pub implement_commit: Option<String>,
+    #[serde(default)]
+    pub review_commit: Option<String>,
+    #[serde(default)]
+    pub implement_log: String,
+    #[serde(default)]
+    pub review_report: String,
+    #[serde(default)]
+    pub commands_log: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub denied_commands: Vec<String>,
+    #[serde(default)]
+    pub duration_ms: i64,
+    #[serde(default)]
+    pub implement_diff: Option<String>,
+    #[serde(default)]
+    pub resume_step: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunState {
+    pub version: u32,
+    pub run_id: String,
+    pub started_at: String,
+    pub updated_at: String,
+    pub implementer: String,
+    #[serde(default)]
+    pub reviewer: String,
+    #[serde(default)]
+    pub no_review: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+    #[serde(default)]
+    pub notify: Option<String>,
+    #[serde(default)]
+    pub run_dir: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub phases: Vec<PhaseRunRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunPlan {
+    pub implementer: AgentCommand,
+    #[serde(default)]
+    pub reviewer: Option<AgentCommand>,
+    pub state: RunState,
+}
+
+/// `reifu run --stream-json` の 1 行（NDJSON）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEvent {
+    pub schema_version: u32,
+    #[serde(rename = "type")]
+    pub event_type: RunEventType,
+    pub timestamp: String,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub phase_index: Option<u32>,
+    #[serde(default)]
+    pub phase_total: Option<u32>,
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: i64,
+    #[serde(default)]
+    pub status: Option<PhaseStatus>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub denied_commands: Vec<String>,
+    #[serde(default)]
+    pub plan: Option<RunPlan>,
+    #[serde(default)]
+    pub state: Option<RunState>,
+}
+
+fn bad_output(context: &str, err: impl std::fmt::Display) -> UiError {
+    UiError::new(
+        ErrorCode::ReifuBadOutput,
+        format!("reifu の出力（{context}）を解析できませんでした: {err}"),
+    )
+}
+
+pub fn parse_presets(json: &str) -> Result<Vec<Preset>, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("preset list", err))
+}
+
+pub fn parse_setup_report(json: &str) -> Result<SetupReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("setup", err))
+}
+
+pub fn parse_status_report(json: &str) -> Result<StatusReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("status", err))
+}
+
+pub fn parse_sync_report(json: &str) -> Result<SyncReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("sync", err))
+}
+
+pub fn parse_link_report(json: &str) -> Result<LinkCommandReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("link", err))
+}
+
+/// `reifu run --stream-json` の 1 行を解析し、`schema_version == 1` を検証する。
+pub fn parse_run_event_line(line: &str) -> Result<RunEvent, UiError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err(bad_output("run event", "空行です"));
+    }
+    let event: RunEvent =
+        serde_json::from_str(trimmed).map_err(|err| bad_output("run event", err))?;
+    if event.schema_version != RUN_EVENT_SCHEMA_VERSION {
+        return Err(UiError::new(
+            ErrorCode::ReifuBadOutput,
+            format!(
+                "非対応の schema_version です（期待: {RUN_EVENT_SCHEMA_VERSION}、実際: {}）",
+                event.schema_version
+            ),
+        ));
+    }
+    Ok(event)
+}

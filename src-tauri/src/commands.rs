@@ -7,12 +7,16 @@ use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, Promp
 use shikiban_core::path_policy::{
     resolve_project_dir, resolve_within_root, validate_local_absolute_path, FsProbe,
 };
+use shikiban_core::reifu::{LinkAction, LinkCommandReport, StatusReport, SyncReport};
+use shikiban_core::stage::{determine_stage, StageInfo, StageInput};
 use shikiban_core::state::{build_project_list, ProjectListItem};
 use shikiban_infra::exec::resolve_executable;
 use shikiban_infra::fs::{
     discover_workspace_projects, list_dir as infra_list_dir, DirListing, OsFsProbe,
 };
+use shikiban_infra::git_client::GitClient;
 use shikiban_infra::launch::OsLauncher;
+use shikiban_infra::reifu_client::ReifuClient;
 use tauri::State;
 
 use crate::app::{AppRuntime, ManagedRuntime};
@@ -38,6 +42,17 @@ pub struct LaunchResult {
     pub name: String,
     pub cwd: String,
     pub mode: LaunchMode,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectStatusResponse {
+    pub project: String,
+    pub has_reifu_config: bool,
+    pub reifu_available: bool,
+    pub git_available: bool,
+    pub status: Option<StatusReport>,
+    pub stage: Option<StageInfo>,
+    pub status_error: Option<UiError>,
 }
 
 #[tauri::command]
@@ -155,6 +170,95 @@ pub fn list_dir(dir: String, runtime: State<'_, ManagedRuntime>) -> CommandResul
     };
 
     infra_list_dir(&selected, &dir, &hidden)
+}
+
+#[tauri::command]
+pub async fn get_project_status(
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<ProjectStatusResponse> {
+    let (selected, reifu_path, git_path, reifu_client, git_client) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let selected = require_selected_project(&guard)?;
+        (
+            selected,
+            guard.config.general.reifu_path.clone(),
+            guard.config.general.git_path.clone(),
+            guard.reifu_client.clone(),
+            guard.git_client.clone(),
+        )
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_get_project_status(
+            &selected,
+            &reifu_path,
+            &git_path,
+            &OsFsProbe,
+            &reifu_client,
+            &git_client,
+        )
+    })
+    .await
+    .map_err(|err| {
+        UiError::new(
+            ErrorCode::LaunchFailed,
+            format!("状態取得タスクの実行に失敗しました: {err}"),
+        )
+    })?
+}
+
+#[tauri::command]
+pub async fn reifu_sync(
+    apply: bool,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<SyncReport> {
+    let (selected, reifu_path, reifu_client) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let selected = require_selected_project(&guard)?;
+        (
+            selected,
+            guard.config.general.reifu_path.clone(),
+            guard.reifu_client.clone(),
+        )
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_reifu_sync(&selected, &reifu_path, apply, &OsFsProbe, &reifu_client)
+    })
+    .await
+    .map_err(|err| {
+        UiError::new(
+            ErrorCode::LaunchFailed,
+            format!("reifu sync タスクの実行に失敗しました: {err}"),
+        )
+    })?
+}
+
+#[tauri::command]
+pub async fn reifu_link(
+    mode: LinkAction,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<LinkCommandReport> {
+    let (selected, reifu_path, reifu_client) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let selected = require_selected_project(&guard)?;
+        (
+            selected,
+            guard.config.general.reifu_path.clone(),
+            guard.reifu_client.clone(),
+        )
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_reifu_link(&selected, &reifu_path, mode, &OsFsProbe, &reifu_client)
+    })
+    .await
+    .map_err(|err| {
+        UiError::new(
+            ErrorCode::LaunchFailed,
+            format!("reifu link タスクの実行に失敗しました: {err}"),
+        )
+    })?
 }
 
 struct AgentLaunchSnapshot {
@@ -296,6 +400,130 @@ fn execute_editor_launch(
     })
 }
 
+fn has_reifu_config_file(project_root: &str, probe: &dyn FsProbe) -> bool {
+    let trimmed = project_root.trim_end_matches(['\\', '/']);
+    let config_path = format!(r"{trimmed}\.reifu.jsonc");
+    probe.is_file(&config_path)
+}
+
+fn execute_get_project_status(
+    selected: &str,
+    reifu_path: &str,
+    git_path: &str,
+    probe: &dyn FsProbe,
+    reifu_client: &ReifuClient,
+    git_client: &GitClient,
+) -> CommandResult<ProjectStatusResponse> {
+    let project_root = resolve_project_dir(selected, probe)?;
+    let has_reifu_config = has_reifu_config_file(&project_root, probe);
+    let reifu_available = reifu_client.is_available(reifu_path);
+    let git_available = git_client.is_available(git_path);
+    let is_running = reifu_client.is_project_running(&project_root);
+
+    if !has_reifu_config {
+        let stage = determine_stage(&StageInput {
+            has_reifu_config: false,
+            status: None,
+            is_running,
+        });
+        return Ok(ProjectStatusResponse {
+            project: project_root,
+            has_reifu_config: false,
+            reifu_available,
+            git_available,
+            status: None,
+            stage,
+            status_error: None,
+        });
+    }
+
+    if !reifu_available {
+        let stage = determine_stage(&StageInput {
+            has_reifu_config: true,
+            status: None,
+            is_running,
+        });
+        return Ok(ProjectStatusResponse {
+            project: project_root,
+            has_reifu_config: true,
+            reifu_available: false,
+            git_available,
+            status: None,
+            stage,
+            status_error: None,
+        });
+    }
+
+    match reifu_client.status(reifu_path, &project_root) {
+        Ok(report) => {
+            let stage = determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: Some(&report),
+                is_running,
+            });
+            Ok(ProjectStatusResponse {
+                project: project_root,
+                has_reifu_config: true,
+                reifu_available: true,
+                git_available,
+                status: Some(report),
+                stage,
+                status_error: None,
+            })
+        }
+        Err(err) => {
+            let stage = determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: None,
+                is_running,
+            });
+            Ok(ProjectStatusResponse {
+                project: project_root,
+                has_reifu_config: true,
+                reifu_available: true,
+                git_available,
+                status: None,
+                stage,
+                status_error: Some(err),
+            })
+        }
+    }
+}
+
+fn execute_reifu_sync(
+    selected: &str,
+    reifu_path: &str,
+    apply: bool,
+    probe: &dyn FsProbe,
+    reifu_client: &ReifuClient,
+) -> CommandResult<SyncReport> {
+    let project_root = resolve_project_dir(selected, probe)?;
+    if !has_reifu_config_file(&project_root, probe) {
+        return Err(UiError::new(
+            ErrorCode::ReifuFailed,
+            "このプロジェクトには .reifu.jsonc がありません",
+        ));
+    }
+    reifu_client.sync(reifu_path, &project_root, !apply)
+}
+
+fn execute_reifu_link(
+    selected: &str,
+    reifu_path: &str,
+    mode: LinkAction,
+    probe: &dyn FsProbe,
+    reifu_client: &ReifuClient,
+) -> CommandResult<LinkCommandReport> {
+    let project_root = resolve_project_dir(selected, probe)?;
+    if !has_reifu_config_file(&project_root, probe) {
+        return Err(UiError::new(
+            ErrorCode::ReifuFailed,
+            "このプロジェクトには .reifu.jsonc がありません",
+        ));
+    }
+    reifu_client.link(reifu_path, &project_root, mode)
+}
+
 fn add_project_in_runtime(
     runtime: &mut AppRuntime,
     canonical_path: &str,
@@ -434,6 +662,8 @@ mod tests {
             state: AppState::default(),
             config_store: ConfigStore::new(store_dir),
             state_store: StateStore::new(store_dir),
+            reifu_client: ReifuClient::new(),
+            git_client: GitClient::new(),
         }
     }
 
@@ -728,5 +958,93 @@ mod tests {
                 "malicious prompt must be rejected: {malicious}"
             );
         }
+    }
+
+    #[test]
+    fn get_project_status_handles_not_reifu_and_missing_reifu_binary() {
+        let project_dir = tempdir().expect("project dir");
+        let proj_path =
+            resolve_project_dir(project_dir.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let missing_bin = r"C:\shikiban_missing_tools\reifu.exe";
+        let missing_git = r"C:\shikiban_missing_tools\git.exe";
+
+        // .reifu.jsonc なし -> not_reifu かつ reifu_available/git_available を返す
+        let res = execute_get_project_status(
+            &proj_path,
+            missing_bin,
+            missing_git,
+            &OsFsProbe,
+            &ReifuClient::new(),
+            &GitClient::new(),
+        )
+        .expect("status without .reifu.jsonc succeeds");
+        assert!(!res.has_reifu_config);
+        assert!(!res.reifu_available);
+        assert!(!res.git_available);
+        assert!(res.status.is_none());
+        assert_eq!(
+            res.stage.as_ref().map(|s| s.stage),
+            Some(shikiban_core::stage::Stage::NotReifu)
+        );
+
+        // .reifu.jsonc あり かつ reifu 未導入 -> reifu_available = false, stage = None
+        fs::write(project_dir.path().join(".reifu.jsonc"), "{}").unwrap();
+        let res2 = execute_get_project_status(
+            &proj_path,
+            missing_bin,
+            missing_git,
+            &OsFsProbe,
+            &ReifuClient::new(),
+            &GitClient::new(),
+        )
+        .expect("status with missing reifu returns availability flags");
+        assert!(res2.has_reifu_config);
+        assert!(!res2.reifu_available);
+        assert!(res2.status.is_none());
+        assert!(res2.stage.is_none());
+        assert!(res2.status_error.is_none());
+    }
+
+    #[test]
+    fn reifu_sync_and_link_reject_project_without_reifu_config_and_validate_link_mode() {
+        let project_dir = tempdir().expect("project dir");
+        let proj_path =
+            resolve_project_dir(project_dir.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let missing_bin = r"C:\shikiban_missing_tools\reifu.exe";
+
+        let sync_err = execute_reifu_sync(
+            &proj_path,
+            missing_bin,
+            false,
+            &OsFsProbe,
+            &ReifuClient::new(),
+        )
+        .expect_err("sync without .reifu.jsonc must fail");
+        assert_eq!(sync_err.code, ErrorCode::ReifuFailed);
+
+        let link_err = execute_reifu_link(
+            &proj_path,
+            missing_bin,
+            LinkAction::Check,
+            &OsFsProbe,
+            &ReifuClient::new(),
+        )
+        .expect_err("link without .reifu.jsonc must fail");
+        assert_eq!(link_err.code, ErrorCode::ReifuFailed);
+
+        // LinkAction IPC ペイロードの検証
+        assert_eq!(
+            serde_json::from_str::<LinkAction>(r#""check""#).unwrap(),
+            LinkAction::Check
+        );
+        assert_eq!(
+            serde_json::from_str::<LinkAction>(r#""repair""#).unwrap(),
+            LinkAction::Repair
+        );
+        assert_eq!(
+            serde_json::from_str::<LinkAction>(r#""force""#).unwrap(),
+            LinkAction::Force
+        );
+        assert!(serde_json::from_str::<LinkAction>(r#""delete""#).is_err());
     }
 }

@@ -10,7 +10,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 
 ### 2.1 プロジェクト骨格・品質ゲート
 
-- [ ] Cargo workspace（`crates/shikiban-core`・`crates/shikiban-infra`・`crates/fake-reifu`・`src-tauri`）と、ルートの `package.json`（Vite・TypeScript・vitest・`@tauri-apps/cli`）がある（Phase 1 で `fake-reifu` 以外を作成済み）
+- [x] Cargo workspace（`crates/shikiban-core`・`crates/shikiban-infra`・`crates/fake-reifu`・`src-tauri`）と、ルートの `package.json`（Vite・TypeScript・vitest・`@tauri-apps/cli`）がある
 - [x] `shikiban-core` がファイル IO・プロセス起動・`tauri` に依存していない（`cargo tree` で確かめられる）
 - [x] `.reifu.jsonc` の `workflow.verify_steps` に fmt / clippy / test / typecheck / UI テストが入り、`reifu hook verify` が通る
 - [x] `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace`・`npm run typecheck`・`npm test`・`npm run tauri build` がすべて通る
@@ -41,33 +41,33 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 
 ### 2.5 段階と対話の開始
 
-- [ ] 02 §4.2 の規則でプロジェクトの段階と「次にやること」のボタンが表示される
-- [ ] 「Phase 0 開始」で、選んだエージェントが Windows Terminal の新規タブで、プロジェクトを作業ディレクトリとし、最初の指示（`[prompts].phase0`）を受け取った対話モードで起動する
-- [ ] 「機能追加を始める」で同じように `[prompts].add_feature` を渡して起動する
+- [x] 02 §4.2 の規則でプロジェクトの段階と「次にやること」のボタンが表示される
+- [x] 「Phase 0 開始」で、選んだエージェントが Windows Terminal の新規タブで、プロジェクトを作業ディレクトリとし、最初の指示（`[prompts].phase0`）を受け取った対話モードで起動する
+- [x] 「機能追加を始める」で同じように `[prompts].add_feature` を渡して起動する
 - [x] 「エージェントを起動」で最初の指示なしで起動できる
-- [ ] `prompt_args` のないエージェントでは「Phase 0 開始」「機能追加を始める」が無効で、理由が表示される
+- [x] `prompt_args` のないエージェントでは「Phase 0 開始」「機能追加を始める」が無効で、理由が表示される
 - [x] `wt.exe` がなければ新しいコンソールウィンドウで起動する（`launcher = "console"` でも同じ）
 - [x] `.cmd` / `.bat` のエージェントも起動でき、危険文字を含む引数は `unsafe_argument` で拒否する
 - [x] 実行ファイルが見つからなければ、名前入りの `command_not_found` を表示する
-- [ ] ウィンドウが前面に戻ったときに段階が取り直される
+- [x] ウィンドウが前面に戻ったときに段階が取り直される
 
 ### 2.6 設計のコミット
 
 - [ ] 「設計をコミット」でコミット対象の一覧（`git status --porcelain`）とコミットメッセージ（既定: `docs: add design and phases`）が表示され、「コミット」で `git add -A` と `git commit` が実行される
 - [ ] Git の `user.name` / `user.email` が未設定などでコミットに失敗したら、Git のエラーが表示される
-- [ ] コミットメッセージは `git.exe` に配列で直接渡され、シェルを通らない
+- [x] コミットメッセージは `git.exe` に配列で直接渡され、シェルを通らない
 
 ### 2.7 reifu 連携
 
-- [ ] reifu が見つからなければ reifu を使う操作が無効になり、案内が出る
-- [ ] `status --json` のリンク・同期・フェーズ・Git・最新ランの状態が表示される
-- [ ] `sync` は `--dry-run --json` の変更点と警告を表示し、「適用」を押したときだけ適用する
-- [ ] `link --check --json`（Exit 3 を含む）の結果を表示し、「修復」（`link --json`）と、確認付きの「強制再構築」（`link --force --json`）ができる
+- [x] reifu が見つからなければ reifu を使う操作が無効になり、案内が出る
+- [x] `status --json` のリンク・同期・フェーズ・Git・最新ランの状態が表示される
+- [x] `sync` は `--dry-run --json` の変更点と警告を表示し、「適用」を押したときだけ適用する
+- [x] `link --check --json`（Exit 3 を含む）の結果を表示し、「修復」（`link --json`）と、確認付きの「強制再構築」（`link --force --json`）ができる
 - [ ] 「run 開始」で、実装担当・レビュー担当（なし / 同じ / 別）・`--resume`・`--allow-dirty`（確認付き）・`--notify` を選んで `--stream-json --cancel-on-stdin-eof` で起動でき、前回の選択が既定値として入る
 - [ ] フェーズ i / N・ステップ・経過時間・ハートビート・ログの末尾（最大 500 行）・終端の結果が表示される
 - [ ] 「中止」で stdin を閉じ、10 秒で終わらなければ強制終了する
 - [ ] 別のプロジェクトに切り替えてもランは続き、戻ると進み具合が表示される
-- [ ] 同じプロジェクトで操作が重なると `busy` になり、単発の操作はタイムアウトする
+- [x] 同じプロジェクトで操作が重なると `busy` になり、単発の操作はタイムアウトする
 - [ ] 実行中のランがある状態でウィンドウを閉じようとすると確認が出る
 
 ### 2.8 エディター・ツリー
@@ -86,7 +86,7 @@ reifu の開発フロー（プロジェクト作成 → Phase 0 の対話 → �
 - [x] `..`・UNC・ジャンクションでプロジェクトの外に出るパスを拒否する（テストあり）
 - [x] 子プロセスはシェルを通さず起動し、`wt.exe` に渡す `;` はエスケープされる（テストあり）
 - [x] UI から任意の最初の指示を渡せない（IPC は種類だけを受け取る。テストあり）
-- [ ] Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` だけ（テストあり）
+- [x] Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` だけ（テストあり）
 - [x] フロントエンドの capability は `core:default` と `dialog:allow-open` だけで、CSP が `default-src 'self'` になっている
 - [ ] shikiban 自身が書き込むのは `%APPDATA%\shikiban\` だけ
 

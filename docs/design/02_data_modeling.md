@@ -176,10 +176,10 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `blocked` | `runner.blocked = true`、または `latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
 | `design_pending` | `runner.phases` が空 | 「Phase 0 開始」 |
 | `uncommitted` | `runner.git_dirty = true` | 「設計をコミット」（フェーズ以外の変更があっても同じボタン。一覧で確認できる） |
-| `ready` | `latest_run` がない、または `latest_run.completed < latest_run.total` | 「run 開始」（中断したランがあれば `--resume` を既定で選ぶ） |
-| `done` | `latest_run.status = completed` かつ `completed = total` | 「機能追加を始める」 |
+| `ready` | `latest_run` がない、または `latest_run.status` が `completed` 以外（`pending` / `implementing` / `implemented` / `reviewing`）、または `latest_run.completed < latest_run.total`、または `latest_run.total = 0` | 「run 開始」（中断したランがあれば `--resume` を既定で選ぶ） |
+| `done` | `latest_run.status = completed` かつ `latest_run.total > 0` かつ `latest_run.completed = latest_run.total` | 「機能追加を始める」 |
 
-* `RunSummary.status` が取りうる値は reifu の実装を正とし、reifu クライアントを実装するフェーズで確かめて本表を直す。
+* `RunSummary.status`（= `PhaseStatus`）が取りうる値は `pending` / `implementing` / `implemented` / `reviewing` / `completed` / `failed` / `blocked`（`docs/reference/reifu_cli.md` §4 で確認済み）。未知の値が将来追加された場合は `other` として安全に読み、完了扱いにはしない。
 * 段階は、プロジェクトを選んだとき・更新ボタン・各操作の後・アプリのウィンドウが前面に戻ったときに取り直す。
 
 ### 4.3 reifu 操作・Git 操作
