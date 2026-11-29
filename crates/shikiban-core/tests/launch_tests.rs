@@ -266,7 +266,7 @@ fn plan_agent_wraps_cmd_and_bat_and_allows_default_prompts() {
 fn plan_agent_escapes_semicolons_in_wt_and_handles_trailing_backslash_and_spaces() {
     let prompts = Prompts {
         phase0: "Read prompts/phase0.md; then summarize".to_string(),
-        add_feature: Prompts::default().add_feature,
+        ..Prompts::default()
     };
     let agent = AgentDef {
         id: "semi".to_string(),
@@ -359,7 +359,7 @@ fn cmd_rejects_all_unsafe_chars_while_exe_allows_them() {
         // 1. プロンプト内の危険文字
         let prompts = Prompts {
             phase0: format!("hello{ch}world"),
-            add_feature: Prompts::default().add_feature,
+            ..Prompts::default()
         };
         let err = plan_agent(
             &gemini_agent(),

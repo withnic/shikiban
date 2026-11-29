@@ -221,3 +221,30 @@ type PhaseRunRecord struct {
 	Error           string   `json:"error,omitempty"`
 }
 ```
+
+## ネットワーク設定・ログ・秘密情報の検査（reifu 010・011）
+
+`reifu scan --unpushed --json` は、検出で Exit 2 になる場合も単一オブジェクトを返す。
+
+```json
+{
+  "target": "unpushed",
+  "range": "origin/main..HEAD",
+  "commits": 4,
+  "findings": [
+    {"rule":"home-path","severity":"error","path":"docs/x.md","line":12,"commit":"b1108f0","masked":"C:\\Users\\<ユーザー名>"}
+  ],
+  "errors": 1,
+  "warnings": 0
+}
+```
+
+`target` は `worktree` / `unpushed` / `range`。作業ツリーでは `range` と各検出の `commit` を省略し、`commits` は `0`。`findings` は空でも `[]`。`line` は追加行のみ、`path` はファイルに対応する検出のみ。範囲の `commit` は短縮 SHA。Exit 0 は検出なしまたは警告のみ、Exit 2 はエラーあり（`--strict` では警告ありも対象）、Exit 1 は Git や範囲の解決などの失敗で、診断は stderr に出る。
+
+`sandbox network` の `--json` は `{"network_access":true,"changed":true,"synced":true}` を返す。照会と変更不要時は `changed` と `synced` がともに `false` で Exit 0。正本の読み取り・検証エラーは Exit 1 で stdout は空。書き込み後に同期がドリフト・衝突で止まった場合は正本の変更を保持し、`changed: true` と `synced: false` を返す。終了コード（ドリフト・衝突は Exit 2）と stderr は通常の同期と同じ。キーを足すときは、直前のメンバーの字下げ（なければ閉じ括弧の字下げ＋1 段）と、その行の改行（LF / CRLF）に合わせる。照会は読み取りだけなのでホームディレクトリでも行えるが、変更はほかの書き込み系コマンドと同じくホームディレクトリ直下を拒否する。
+
+`status --json` には正本が存在する場合に `"sandbox": {"mode":"workspace-write","network_access":true}` が含まれる。`network_access` の省略時は `false`。正本が存在しない場合は `sandbox` を省略する。
+
+`secret_scan_failed` はフェーズ識別情報、`step`（`implement_commit` / `review_commit`）、`errors`、`warnings`、`rule_counts`（ルール ID → 件数）。検出値・ファイル名は含まない。続く `phase_failed` は `status: "failed"`。
+
+`reifu logs <dir> --json` は最新のラン記録を返す。フェーズ本文は `reifu logs <dir> --run <id> --phase <name>`、レビューは同じ引数に `--review` を付けて取得する。

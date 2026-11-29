@@ -99,6 +99,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::commit_preview,
             commands::commit_apply,
             commands::set_default_agent,
+            crate::run_checks::reifu_investigate,
+            crate::run_checks::reifu_scan_unpushed,
             crate::runs::reifu_run_start,
             crate::runs::reifu_run_cancel,
             crate::runs::reifu_cancel_and_exit,

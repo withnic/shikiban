@@ -64,6 +64,9 @@ fn main() -> ExitCode {
         "preset" => handle_preset(&args),
         "new" => handle_setup("new", &args, effective_scenario),
         "init" => handle_setup("init", &args, effective_scenario),
+        "sandbox" => handle_network(&args, effective_scenario),
+        "scan" => handle_scan(&args, effective_scenario),
+        "logs" => handle_logs(&args, effective_scenario),
         "status" => handle_status(&args, effective_scenario),
         "sync" => handle_sync(&args, effective_scenario),
         "link" => handle_link(&args, effective_scenario),
@@ -292,7 +295,7 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
         "IN_SYNC"
     };
 
-    let report = json!({
+    let mut report = json!({
         "root": root,
         "env": "windows",
         "state_missing": state_missing,
@@ -309,7 +312,106 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
         "runner": runner
     });
 
+    if matches!(
+        scenario,
+        "network_off" | "network_on" | "network_drift" | "recovery"
+    ) {
+        let synced = std::path::Path::new(&root)
+            .join(".fake-network-on")
+            .is_file();
+        report["sandbox"] = json!({"mode": "workspace-write", "network_access": scenario == "network_on" || synced});
+    }
     println!("{report}");
+    ExitCode::SUCCESS
+}
+
+fn handle_network(args: &[String], scenario: &str) -> ExitCode {
+    if args.get(1).map(String::as_str) != Some("network")
+        || args.get(2).map(String::as_str) != Some("on")
+        || !has_flag(args, "--json")
+    {
+        eprintln!("expected sandbox network on <dir> --json");
+        return ExitCode::from(1);
+    }
+    if scenario == "network_drift" {
+        println!(
+            "{}",
+            json!({"network_access": true, "changed": true, "synced": false})
+        );
+        eprintln!("sync conflict");
+        return ExitCode::from(2);
+    }
+    if matches!(scenario, "network_off" | "recovery") {
+        fs::write(std::path::Path::new(&args[3]).join(".fake-network-on"), "").unwrap();
+    }
+    let changed = scenario != "network_on";
+    println!(
+        "{}",
+        json!({"network_access": true, "changed": changed, "synced": changed})
+    );
+    ExitCode::SUCCESS
+}
+
+fn handle_scan(args: &[String], scenario: &str) -> ExitCode {
+    if !has_flag(args, "--json") || scenario == "scan_error" {
+        eprintln!("cannot find an upstream or default branch");
+        return ExitCode::from(1);
+    }
+    let unpushed = has_flag(args, "--unpushed");
+    let found = matches!(
+        scenario,
+        "scan_found" | "secret_failure" | "run_secret_scan"
+    );
+    let mut report = json!({
+        "target": if unpushed { "unpushed" } else { "worktree" },
+        "commits": if unpushed { 4 } else { 0 },
+        "errors": u8::from(found), "warnings": 0, "findings": []
+    });
+    if unpushed {
+        report["range"] = json!("origin/main..HEAD");
+    }
+    if found {
+        let mut finding = json!({
+            "rule": "email", "severity": "error", "path": "docs/example.md", "line": 12,
+            "masked": "<email>", "value": "synthetic-unmasked-value"
+        });
+        if unpushed {
+            finding["commit"] = json!("b1108f0");
+        }
+        report["findings"] = json!([finding]);
+    }
+    println!("{report}");
+    ExitCode::from(if found { 2 } else { 0 })
+}
+
+fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
+    if has_flag(args, "--json") {
+        let error = (scenario == "secret_failure").then_some(
+            "秘密情報か個人情報が見つかったので、コミットしていません（1 error, 0 warning）",
+        );
+        println!(
+            "{}",
+            json!({
+                "version": 1, "run_id": "demo-run", "started_at": "", "updated_at": "",
+                "implementer": "codex", "reviewer": "claude",
+                "phases": [
+                    {"name": "01_foundation", "file": "prompts/phases/01_foundation.md", "status": "completed"},
+                    {"name": "02_launch", "file": "prompts/phases/02_launch.md",
+                     "status": if scenario == "recovery" { "blocked" } else { "failed" }, "error": error}
+                ]
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    if find_flag_value(args, "--phase") != Some("02_launch")
+        || find_flag_value(args, "--run") != Some("demo-run")
+    {
+        eprintln!("unexpected log selector");
+        return ExitCode::from(1);
+    }
+    if let Ok(log) = env::var("FAKE_REIFU_PHASE_LOG") {
+        println!("{log}");
+    }
     ExitCode::SUCCESS
 }
 
@@ -392,6 +494,17 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
     let no_review = has_flag(args, "--no-review");
     let dry_run = has_flag(args, "--dry-run");
 
+    if scenario == "recovery" || env::var_os("FAKE_REIFU_REQUIRE_NETWORK").is_some() {
+        let root = target_dir(args);
+        let root = std::path::Path::new(&root);
+        if !root.join(".fake-network-on").is_file()
+            || (scenario == "recovery"
+                && (!has_flag(args, "--resume") || root.join("BLOCKED_REPORT.md").exists()))
+        {
+            eprintln!("expected network on before run and cleared report before resume");
+            return ExitCode::from(1);
+        }
+    }
     if scenario == "run_skip_completed"
         && (!has_flag(args, "--skip-completed") || has_flag(args, "--resume"))
     {
@@ -453,6 +566,27 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
     let run_id = "20261128T090000Z-fake";
 
     match scenario {
+        "run_secret_scan" => {
+            for (kind, extra) in [
+                (
+                    "secret_scan_failed",
+                    json!({"step": "implement_commit", "errors": 1, "warnings": 0, "rule_counts": {"email": 1}}),
+                ),
+                ("phase_failed", json!({"status": "failed"})),
+                ("run_failed", json!({"status": "failed"})),
+            ] {
+                let mut event = json!({
+                    "schema_version": 1, "timestamp": "2026-11-28T09:00:10Z",
+                    "run_id": "demo-run", "type": kind, "phase": "02_launch"
+                });
+                event
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                emit_event(&event);
+            }
+            ExitCode::from(2)
+        }
         "run_blocked" => {
             emit_event(&json!({
                 "schema_version": 1,
@@ -550,6 +684,8 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
         _ => {
             let (phase, phase_index, phase_total, log) = if scenario == "run_skip_completed" {
                 ("03_new", 3, 3, "implementing phase 03")
+            } else if scenario == "recovery" {
+                ("02_launch", 2, 2, "implementing phase 02")
             } else {
                 ("01_foundation", 1, 1, "implementing phase 01")
             };

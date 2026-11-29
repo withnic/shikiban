@@ -1,3 +1,4 @@
+import { presetLabel } from "./projects";
 import type { AgentDef, Config, EditorDef, ProjectListItem } from "./api";
 import { type ProjectTreeState, renderFileTree } from "./tree";
 
@@ -68,7 +69,15 @@ export function renderProjectView(
   path.className = "project-detail-path";
   path.textContent = project.path;
 
-  header.append(title, path);
+  header.append(title);
+  const preset = presetLabel(project.preset);
+  if (preset) {
+    const kind = document.createElement("span");
+    kind.className = "badge";
+    kind.textContent = preset;
+    header.append(kind);
+  }
+  header.append(path);
   container.appendChild(header);
 
   if (project.missing) {

@@ -1,4 +1,5 @@
-import { startRun, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
+import { startWithNetworkCheck } from "./run_checks";
+import { type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
 
@@ -86,7 +87,7 @@ export function showRunDialog(
     starting = true;
     update();
     message.textContent = "";
-    void startRun(project, {
+    const options = {
       implementer: implementer.value,
       reviewer: mode.value === "other" ? reviewer.value : null,
       no_review: mode.value === "none",
@@ -94,10 +95,12 @@ export function showRunDialog(
       skip_completed: skipCompleted.checked,
       allow_dirty: allowDirty.checked,
       notify: notify.checked,
-    }).then(() => {
+    };
+    void (async () => {
+      if (!await startWithNetworkCheck(project, options)) return;
       dialog.close();
       onStarted();
-    }).catch((err: unknown) => {
+    })().catch((err: unknown) => {
       message.textContent = formatError(err).text;
     }).finally(() => {
       starting = false;

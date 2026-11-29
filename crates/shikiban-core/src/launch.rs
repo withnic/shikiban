@@ -11,6 +11,7 @@ use crate::path_policy::{has_control_chars, is_within_root, validate_local_absol
 pub enum PromptKind {
     Phase0,
     AddFeature,
+    Investigate,
 }
 
 impl PromptKind {
@@ -19,6 +20,7 @@ impl PromptKind {
         match self {
             Self::Phase0 => &prompts.phase0,
             Self::AddFeature => &prompts.add_feature,
+            Self::Investigate => &prompts.investigate,
         }
     }
 }

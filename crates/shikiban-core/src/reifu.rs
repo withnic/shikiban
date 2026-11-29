@@ -83,6 +83,9 @@ pub enum ReifuCommandKind {
     Sync,
     LinkCheck,
     LinkApply,
+    Scan,
+    Network,
+    Logs,
     Run,
 }
 
@@ -363,7 +366,12 @@ pub fn classify_exit_code(
 ) -> Result<ReifuExitOutcome, UiError> {
     match exit_code {
         Some(0) => Ok(ReifuExitOutcome::Success),
-        Some(2) if matches!(kind, ReifuCommandKind::Sync | ReifuCommandKind::Run) => {
+        Some(2)
+            if matches!(
+                kind,
+                ReifuCommandKind::Sync | ReifuCommandKind::Run | ReifuCommandKind::Scan
+            ) =>
+        {
             Ok(ReifuExitOutcome::ResultNotice)
         }
         Some(3) if kind == ReifuCommandKind::LinkCheck => Ok(ReifuExitOutcome::LinkIssues),
@@ -503,6 +511,7 @@ pub struct StatusReport {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub targets: BTreeMap<String, TargetReport>,
     pub runner: RunnerStatus,
+    pub sandbox: Option<SandboxStatus>,
 }
 
 /// `reifu sync <dir> [--dry-run] --json` のレスポンス。
@@ -553,6 +562,7 @@ pub enum RunEventType {
     StepCompleted,
     PhaseCompleted,
     PhaseFailed,
+    SecretScanFailed,
     RunCompleted,
     RunFailed,
     #[serde(other)]
@@ -734,6 +744,7 @@ pub enum RunResult {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RunProgress {
     pub phases: Vec<(String, PhaseStatus)>,
+    pub secret_scan: Option<SecretScanFailure>,
     pub phase: Option<String>,
     pub phase_index: u32,
     pub phase_total: u32,
@@ -748,10 +759,28 @@ pub struct RunProgress {
     reviewer: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretScanFailure {
+    pub run_id: String,
+    pub phase: String,
+}
+
 impl RunProgress {
     pub fn apply(&mut self, event: &RunEvent) {
         use RunEventType::*;
         if event.event_type == Other || self.result.is_some() {
+            return;
+        }
+        if event.event_type == SecretScanFailed {
+            self.secret_scan =
+                event
+                    .run_id
+                    .as_ref()
+                    .zip(event.phase.as_ref())
+                    .map(|(run_id, phase)| SecretScanFailure {
+                        run_id: run_id.clone(),
+                        phase: phase.clone(),
+                    });
             return;
         }
         if let Some(state) = event
@@ -869,4 +898,77 @@ impl RunProgress {
             _ => None,
         };
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxStatus {
+    #[serde(default)]
+    pub network_access: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkChange {
+    pub network_access: bool,
+    pub changed: bool,
+    pub synced: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ScanReport {
+    pub range: Option<String>,
+    pub commits: u32,
+    pub findings: Vec<ScanFinding>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ScanFinding {
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub commit: Option<String>,
+    pub rule: String,
+    pub masked: String,
+    pub severity: String,
+}
+
+pub fn parse_scan_report(json: &str) -> Result<ScanReport, UiError> {
+    serde_json::from_str(json).map_err(|_| bad_output("scan", "invalid JSON report"))
+}
+
+pub fn parse_network_change(json: &str) -> Result<NetworkChange, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("sandbox network", err))
+}
+
+pub fn parse_run_state(json: &str) -> Result<RunState, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("logs", err))
+}
+
+pub fn network_prompt_needed(preset: Option<&str>, status: &StatusReport) -> bool {
+    matches!(
+        preset,
+        Some("go-cli" | "rust-cli" | "ts-web" | "ts-electron")
+    ) && status
+        .sandbox
+        .as_ref()
+        .is_some_and(|sandbox| !sandbox.network_access)
+}
+
+pub fn has_network_failure(sandbox: Option<&SandboxStatus>, text: &str) -> bool {
+    if !sandbox.is_some_and(|sandbox| !sandbox.network_access) {
+        return false;
+    }
+    let text = text.to_ascii_lowercase();
+    [
+        "eacces",
+        "enotfound",
+        "econnrefused",
+        "etimedout",
+        "eai_again",
+        "getaddrinfo",
+        "network is unreachable",
+        "failed to fetch",
+        "could not resolve host",
+        "dial tcp",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
 }

@@ -1,0 +1,634 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use shikiban_core::error::{ErrorCode, UiError};
+use shikiban_core::reifu::{
+    has_network_failure, PhaseStatus, RunOptions, ScanReport, SecretScanFailure,
+};
+use shikiban_infra::reifu_client::{ReifuClient, RunningReifu};
+use tauri::{AppHandle, Manager};
+
+use crate::app::ManagedRuntime;
+use crate::commands::{run_blocking, selected_project_target};
+use crate::error::{lock_error, CommandResult};
+
+pub(crate) fn project_preset(root: &str) -> Option<String> {
+    let path = Path::new(root).join(".reifu.jsonc");
+    let target = path.canonicalize().ok()?;
+    if !target.starts_with(Path::new(root).canonicalize().ok()?) || !target.is_file() {
+        return None;
+    }
+    let input = std::fs::read_to_string(target).ok()?;
+    parse_preset(&input)
+}
+
+fn parse_preset(input: &str) -> Option<String> {
+    // Keep string literals intact while removing JSONC comments and trailing commas.
+    let mut bytes = input
+        .trim_start_matches('\u{feff}')
+        .as_bytes()
+        .iter()
+        .copied()
+        .peekable();
+    let mut output = Vec::new();
+    let mut comma = None;
+    while let Some(byte) = bytes.next() {
+        match (byte, bytes.peek()) {
+            (b'"', _) => {
+                comma = None;
+                output.push(byte);
+                while let Some(byte) = bytes.next() {
+                    output.push(byte);
+                    if byte == b'"' {
+                        break;
+                    }
+                    if byte == b'\\' {
+                        output.push(bytes.next()?);
+                    }
+                }
+            }
+            (b'/', Some(b'/')) => {
+                for byte in bytes.by_ref() {
+                    if byte == b'\n' {
+                        output.push(byte);
+                        break;
+                    }
+                }
+            }
+            (b'/', Some(b'*')) => {
+                bytes.next();
+                loop {
+                    if bytes.next()? == b'*' && bytes.peek() == Some(&b'/') {
+                        bytes.next();
+                        output.push(b' ');
+                        break;
+                    }
+                }
+            }
+            (b',', _) => {
+                comma = Some(output.len());
+                output.push(byte);
+            }
+            (b'}' | b']', _) => {
+                if let Some(index) = comma.take() {
+                    output[index] = b' ';
+                }
+                output.push(byte);
+            }
+            _ => {
+                if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+                    comma = None;
+                }
+                output.push(byte);
+            }
+        }
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output).ok()?;
+    let preset = value.get("project")?.get("preset")?.as_str()?;
+    (!preset.is_empty()).then(|| preset.chars().take(64).collect())
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct RunRecovery {
+    run_id: String,
+    phase: String,
+    report: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "cause", rename_all = "snake_case")]
+pub(crate) enum Investigation {
+    Network {
+        recovery: RunRecovery,
+    },
+    Secrets {
+        phase: String,
+        scan: ScanReport,
+    },
+    Unknown {
+        phase: Option<String>,
+        report: Option<String>,
+    },
+}
+
+fn blocked_report(root: &str) -> CommandResult<Option<String>> {
+    let path = Path::new(root).join("BLOCKED_REPORT.md");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => std::fs::read_to_string(path)
+            .map(Some)
+            .map_err(report_error),
+        Ok(_) => Err(report_error("通常のファイルを指定してください")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(report_error(err)),
+    }
+}
+
+fn report_error(err: impl std::fmt::Display) -> UiError {
+    UiError::new(ErrorCode::ReifuFailed, format!("BLOCKED_REPORT.md: {err}"))
+}
+
+fn clear_blocked_report(root: &str, recovery: &RunRecovery) -> CommandResult<()> {
+    if blocked_report(root)? != recovery.report {
+        return Err(report_error(
+            "内容が変わりました。もう一度「原因を調べる」を押してください",
+        ));
+    }
+    if recovery.report.is_some() {
+        std::fs::remove_file(Path::new(root).join("BLOCKED_REPORT.md")).map_err(report_error)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_blocked_report(root: &str, recovery: &RunRecovery) -> CommandResult<()> {
+    if let Some(report) = &recovery.report {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(Path::new(root).join("BLOCKED_REPORT.md"))
+            .map_err(report_error)?;
+        std::io::Write::write_all(&mut file, report.as_bytes()).map_err(report_error)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn recovery_options(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    recovery: &RunRecovery,
+) -> CommandResult<RunOptions> {
+    let run = client.latest_run(executable, root)?;
+    if run.run_id != recovery.run_id
+        || run
+            .phases
+            .iter()
+            .find(|phase| phase.status != PhaseStatus::Completed)
+            .is_none_or(|phase| phase.name != recovery.phase)
+        || blocked_report(root)? != recovery.report
+    {
+        return Err(report_error(
+            "ランの状態が変わりました。もう一度「原因を調べる」を押してください",
+        ));
+    }
+    Ok(RunOptions {
+        implementer: run.implementer,
+        reviewer: (!run.reviewer.is_empty()).then_some(run.reviewer),
+        no_review: false,
+        resume: true,
+        skip_completed: false,
+        allow_dirty: true,
+        notify: false, // reifu restores the checkpoint notification mode
+    })
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NetworkChoice {
+    Enable,
+    KeepDisabled,
+}
+
+pub(crate) fn start_checked_run(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    options: &RunOptions,
+    network: Option<NetworkChoice>,
+    dismissed: bool,
+    recovery: Option<&RunRecovery>,
+) -> CommandResult<Option<RunningReifu>> {
+    use shikiban_core::reifu::{args_run, network_prompt_needed};
+
+    let mut options = options.clone();
+    if options.resume {
+        // reifu restores the previous review mode when resuming.
+        options.no_review = false;
+    }
+    if !options.no_review && options.reviewer.is_none() {
+        options.reviewer = Some(options.implementer.clone());
+    }
+    args_run(root, &options)?;
+
+    if recovery.is_none() && network.is_none() {
+        let status = client.status(executable, root)?;
+        if !dismissed && network_prompt_needed(project_preset(root).as_deref(), &status) {
+            return Ok(None);
+        }
+    }
+    if recovery.is_some() || matches!(network, Some(NetworkChoice::Enable)) {
+        client.enable_network(executable, root)?;
+        // The explicit enable confirmation includes running with the resulting worktree changes.
+        options.allow_dirty = true;
+    }
+    if let Some(recovery) = recovery {
+        clear_blocked_report(root, recovery)?;
+    }
+    match client.start_run(executable, root, &options) {
+        Ok(run) => Ok(Some(run)),
+        Err(err) => {
+            if let Some(recovery) = recovery {
+                restore_blocked_report(root, recovery)?;
+            }
+            Err(err)
+        }
+    }
+}
+
+fn inspect(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    secret_scan: Option<&SecretScanFailure>,
+) -> CommandResult<Investigation> {
+    let status = client.status(executable, root)?;
+    let report = blocked_report(root)?;
+    let run = match client.latest_run(executable, root) {
+        Ok(run) => run,
+        Err(_) => {
+            return Ok(Investigation::Unknown {
+                phase: None,
+                report,
+            });
+        }
+    };
+    let Some(phase) = run
+        .phases
+        .iter()
+        .find(|phase| phase.status != PhaseStatus::Completed)
+    else {
+        return Ok(Investigation::Unknown {
+            phase: None,
+            report,
+        });
+    };
+    if phase.status == PhaseStatus::Failed
+        && (secret_scan
+            .is_some_and(|reason| reason.run_id == run.run_id && reason.phase == phase.name)
+            || phase.error.as_deref().is_some_and(|error| {
+                error.starts_with("秘密情報か個人情報が見つかったので、コミットしていません（")
+            }))
+    {
+        return Ok(Investigation::Secrets {
+            phase: phase.name.clone(),
+            scan: client.scan(executable, root, false)?,
+        });
+    }
+
+    if report.is_some() || matches!(phase.status, PhaseStatus::Failed | PhaseStatus::Blocked) {
+        let sandbox = status.sandbox.as_ref();
+        let from_report = report
+            .as_deref()
+            .is_some_and(|text| has_network_failure(sandbox, text));
+        let from_logs = !from_report
+            && sandbox.is_some_and(|s| !s.network_access)
+            && [false, true].into_iter().any(|review| {
+                client
+                    .phase_log(executable, root, &run.run_id, &phase.name, review)
+                    .is_ok_and(|log| has_network_failure(sandbox, &log))
+            });
+        if from_report || from_logs {
+            return Ok(Investigation::Network {
+                recovery: RunRecovery {
+                    run_id: run.run_id,
+                    phase: phase.name.clone(),
+                    report,
+                },
+            });
+        }
+    }
+    Ok(Investigation::Unknown {
+        phase: Some(phase.name.clone()),
+        report,
+    })
+}
+
+fn target(app: &AppHandle, project: &str) -> CommandResult<(ReifuClient, String, String)> {
+    let state = app.state::<ManagedRuntime>();
+    let runtime = state.0.lock().map_err(|_| lock_error())?;
+    let root = selected_project_target(&runtime, project)?;
+    Ok((
+        runtime.reifu_client.clone(),
+        runtime.config.general.reifu_path.clone(),
+        root,
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn reifu_investigate(
+    project: String,
+    secret_scan: Option<SecretScanFailure>,
+    app: AppHandle,
+) -> CommandResult<Investigation> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        inspect(&client, &path, &root, secret_scan.as_ref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn reifu_scan_unpushed(
+    project: String,
+    app: AppHandle,
+) -> CommandResult<ScanReport> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        client.scan(&path, &root, true)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::tests::fake_reifu_executable;
+    use shikiban_infra::reifu_client::RUN_CANCEL_GRACE;
+
+    fn client(scenario: &str, vars: &[(&str, &str)]) -> ReifuClient {
+        let mut env = vec![("FAKE_REIFU_SCENARIO".into(), scenario.into())];
+        env.extend(
+            vars.iter()
+                .map(|(name, value)| (name.to_string(), value.to_string())),
+        );
+        ReifuClient::new().with_extra_env(env)
+    }
+
+    fn options() -> RunOptions {
+        RunOptions {
+            implementer: "codex".into(),
+            reviewer: None,
+            no_review: false,
+            resume: false,
+            skip_completed: false,
+            allow_dirty: false,
+            notify: false,
+        }
+    }
+
+    #[test]
+    fn project_kind_parses_jsonc_and_limits_unknown_names() {
+        for preset in [
+            "minimal",
+            "go-cli",
+            "rust-cli",
+            "ts-web",
+            "ts-electron",
+            "custom//example",
+        ] {
+            let jsonc = format!(
+                r#"{{"project": /* preset */ {{"preset":"{preset}",}}, // rest
+            }}"#
+            );
+            assert_eq!(parse_preset(&jsonc).as_deref(), Some(preset));
+        }
+        assert_eq!(
+            parse_preset(&format!(
+                r#"{{"project":{{"preset":"{}"}}}}"#,
+                "種".repeat(65)
+            )),
+            Some("種".repeat(64))
+        );
+        for unreadable in [
+            "{",
+            "{}",
+            r#"{"project":{"preset":4}}"#,
+            r#"{"project":{"preset":""}}"#,
+        ] {
+            assert_eq!(parse_preset(unreadable), None);
+        }
+    }
+
+    #[test]
+    fn start_checks_network_and_respects_all_three_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let args = dir.path().join("args.json");
+        let config = dir.path().join(".reifu.jsonc");
+        let bin = fake_reifu_executable();
+        let opts = options();
+        let off = client(
+            "network_off",
+            &[("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap())],
+        );
+
+        for preset in ["go-cli", "rust-cli", "ts-web", "ts-electron"] {
+            std::fs::write(&config, format!(r#"{{"project":{{"preset":"{preset}"}}}}"#)).unwrap();
+            assert!(start_checked_run(&off, bin, root, &opts, None, false, None)
+                .unwrap()
+                .is_none());
+            // Cancel leaves the status query as the only command.
+            let recorded = std::fs::read_to_string(&args).unwrap();
+            let recorded: Vec<String> = serde_json::from_str(&recorded).unwrap();
+            assert_eq!(recorded, ["status", root, "--json"]);
+        }
+
+        let kept = start_checked_run(
+            &off,
+            bin,
+            root,
+            &opts,
+            Some(NetworkChoice::KeepDisabled),
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        kept.wait(RUN_CANCEL_GRACE, |_| {}).unwrap();
+        assert!(!dir.path().join(".fake-network-on").exists());
+        start_checked_run(&off, bin, root, &opts, None, true, None)
+            .unwrap()
+            .unwrap()
+            .wait(RUN_CANCEL_GRACE, |_| {})
+            .unwrap();
+
+        for (preset, scenario) in [
+            ("minimal", "network_off"),
+            ("custom", "network_off"),
+            ("rust-cli", "network_on"),
+            ("rust-cli", "ok"),
+        ] {
+            std::fs::write(&config, format!(r#"{{"project":{{"preset":"{preset}"}}}}"#)).unwrap();
+            start_checked_run(&client(scenario, &[]), bin, root, &opts, None, false, None)
+                .unwrap()
+                .unwrap()
+                .wait(RUN_CANCEL_GRACE, |_| {})
+                .unwrap();
+        }
+
+        let drift = client(
+            "network_drift",
+            &[("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap())],
+        );
+        let err = start_checked_run(
+            &drift,
+            bin,
+            root,
+            &opts,
+            Some(NetworkChoice::Enable),
+            false,
+            None,
+        )
+        .err()
+        .expect("sync failure");
+        assert!(err.message.contains("sync conflict"));
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        assert_eq!(recorded, ["sandbox", "network", "on", root, "--json"]);
+
+        let enable = client("network_off", &[("FAKE_REIFU_REQUIRE_NETWORK", "1")]);
+        start_checked_run(
+            &enable,
+            bin,
+            root,
+            &opts,
+            Some(NetworkChoice::Enable),
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .wait(RUN_CANCEL_GRACE, |_| {})
+        .unwrap();
+        assert!(dir.path().join(".fake-network-on").exists());
+    }
+
+    #[test]
+    fn detects_each_network_log_pattern_only_when_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        for pattern in [
+            "EACCES",
+            "ENOTFOUND",
+            "ECONNREFUSED",
+            "ETIMEDOUT",
+            "EAI_AGAIN",
+            "GETADDRINFO",
+            "NETWORK IS UNREACHABLE",
+            "FAILED TO FETCH",
+            "Could not resolve HOST",
+            "DIAL TCP",
+        ] {
+            let vars = [("FAKE_REIFU_PHASE_LOG", pattern)];
+            assert!(
+                matches!(inspect(&client("network_off", &vars), bin, root, None).unwrap(),
+                Investigation::Network { recovery } if recovery.phase == "02_launch" && recovery.report.is_none()),
+                "{pattern}"
+            );
+            assert!(
+                matches!(
+                    inspect(&client("network_on", &vars), bin, root, None).unwrap(),
+                    Investigation::Unknown { .. }
+                ),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn network_recovery_changes_setting_then_clears_confirmed_report_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let path = dir.path().join("BLOCKED_REPORT.md");
+        let report = "npm failed with eAcCeS";
+        std::fs::write(&path, report).unwrap();
+        let bin = fake_reifu_executable();
+        let client = client("recovery", &[]);
+        let Investigation::Network { recovery } = inspect(&client, bin, root, None).unwrap() else {
+            panic!("expected network investigation");
+        };
+        assert_eq!(recovery.report.as_deref(), Some(report));
+        assert_eq!(recovery.phase, "02_launch");
+
+        std::fs::write(&path, "new report").unwrap();
+        assert!(recovery_options(&client, bin, root, &recovery).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new report");
+        std::fs::write(&path, report).unwrap();
+
+        let options = recovery_options(&client, bin, root, &recovery).unwrap();
+        let run = start_checked_run(&client, bin, root, &options, None, false, Some(&recovery))
+            .unwrap()
+            .unwrap();
+        let mut phases = Vec::new();
+        run.wait(RUN_CANCEL_GRACE, |event| {
+            if event.event_type == shikiban_core::reifu::RunEventType::PhaseStarted {
+                phases.extend(event.phase);
+            }
+        })
+        .unwrap();
+        assert_eq!(phases, ["02_launch"]);
+        assert!(dir.path().join(".fake-network-on").exists());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn stream_secret_scan_failure_is_correlated_to_the_stopped_phase() {
+        use shikiban_core::reifu::{RunProgress, RunResult};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let client = client("run_secret_scan", &[]);
+        let mut progress = RunProgress::default();
+        client
+            .start_run(bin, root, &options())
+            .unwrap()
+            .wait(RUN_CANCEL_GRACE, |event| progress.apply(&event))
+            .unwrap();
+        assert_eq!(progress.result, Some(RunResult::Failed));
+        let reason = progress.secret_scan.as_ref().unwrap();
+        assert_eq!(reason.run_id, "demo-run");
+        assert_eq!(reason.phase, "02_launch");
+        assert!(matches!(inspect(&client, bin, root, Some(reason)).unwrap(),
+            Investigation::Secrets { phase, scan } if phase == "02_launch" && scan.findings.len() == 1));
+        let stale = SecretScanFailure {
+            run_id: "another-run".into(),
+            phase: reason.phase.clone(),
+        };
+        assert!(matches!(
+            inspect(&client, bin, root, Some(&stale)).unwrap(),
+            Investigation::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn secret_failure_scans_worktree_and_publication_scan_exposes_only_masked_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let Investigation::Secrets { phase, scan } =
+            inspect(&client("secret_failure", &[]), bin, root, None).unwrap()
+        else {
+            panic!("expected secret investigation");
+        };
+        assert_eq!(phase, "02_launch");
+        assert_eq!(scan.range, None);
+        assert_eq!(scan.findings[0].commit, None);
+        assert_eq!(scan.findings[0].masked, "<email>");
+
+        let args = dir.path().join("args.json");
+        let scan = client(
+            "scan_found",
+            &[("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap())],
+        )
+        .scan(bin, root, true)
+        .unwrap();
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(args).unwrap()).unwrap();
+        assert_eq!(recorded, ["scan", root, "--json", "--unpushed"]);
+        assert_eq!(scan.range.as_deref(), Some("origin/main..HEAD"));
+        assert_eq!(scan.findings[0].commit.as_deref(), Some("b1108f0"));
+        assert_eq!(scan.findings[0].masked, "<email>");
+        assert!(!serde_json::to_string(&scan)
+            .unwrap()
+            .contains("synthetic-unmasked-value"));
+        assert!(client("ok", &[])
+            .scan(bin, root, true)
+            .unwrap()
+            .findings
+            .is_empty());
+        let err = client("scan_error", &[]).scan(bin, root, true).unwrap_err();
+        assert!(err
+            .message
+            .contains("cannot find an upstream or default branch"));
+    }
+}

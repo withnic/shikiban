@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type LauncherKind = "windows_terminal" | "console";
-export type PromptKind = "phase0" | "add_feature";
+export type PromptKind = "phase0" | "add_feature" | "investigate";
 export type LaunchMode = "windows_terminal" | "console" | "detached_gui";
 
 export interface GeneralConfig {
@@ -20,6 +20,7 @@ export interface TreeConfig {
 export interface PromptsConfig {
   phase0: string;
   add_feature: string;
+  investigate: string;
 }
 
 export interface AgentDef {
@@ -111,6 +112,7 @@ export const commitApply = (project: string, message: string) => invoke<void>("c
 export const setDefaultAgent = (agentId: string) => invoke<void>("set_default_agent", { agentId });
 
 export interface ProjectListItem {
+  preset?: string;
   path: string;
   name: string;
   registered: boolean;
@@ -330,6 +332,7 @@ export async function launchAgent(
   agentId: string,
   dir?: string,
   prompt?: PromptKind,
+  investigationProject?: string,
 ): Promise<LaunchResult> {
   const payload: Record<string, unknown> = { agentId };
   if (dir !== undefined) {
@@ -338,6 +341,7 @@ export async function launchAgent(
   if (prompt !== undefined) {
     payload["prompt"] = prompt;
   }
+  if (investigationProject !== undefined) payload["investigationProject"] = investigationProject;
   return invoke<LaunchResult>("launch_agent", payload);
 }
 
@@ -391,6 +395,7 @@ export interface RunUpdate {
     elapsed_ms: number;
     last_heartbeat: string | null;
     logs: string[];
+    secret_scan?: SecretScanFailure | null;
     result: "planned" | "completed" | "blocked" | "failed" | "canceled" | "timed_out" | null;
     error: string | null;
   };
@@ -403,7 +408,43 @@ export interface SettingsInput {
   enabled_editors: string[];
 }
 
-export const startRun = (project: string, options: RunOptions) => invoke<void>("reifu_run_start", { project, options });
+export interface SecretScanFailure {
+  run_id: string;
+  phase: string;
+}
+
+export interface RunRecovery {
+  run_id: string;
+  phase: string;
+  report: string | null;
+}
+
+export interface ScanReport {
+  range: string | null;
+  commits: number;
+  findings: {
+    path: string | null;
+    line: number | null;
+    commit: string | null;
+    rule: string;
+    masked: string;
+    severity: string;
+  }[];
+}
+
+export type Investigation =
+  | { cause: "network"; recovery: RunRecovery }
+  | { cause: "secrets"; phase: string; scan: ScanReport }
+  | { cause: "unknown"; phase: string | null; report: string | null };
+
+export const startRun = (project: string, options?: RunOptions, network?: "enable" | "keep_disabled", recovery?: RunRecovery) =>
+  invoke<"started" | "confirm_network">("reifu_run_start", { project, options, network, recovery });
+
+export const investigateRun = (project: string, secretScan?: SecretScanFailure | null) =>
+  invoke<Investigation>("reifu_investigate", { project, secretScan });
+
+export const scanUnpushed = (project: string) =>
+  invoke<ScanReport>("reifu_scan_unpushed", { project });
 export const cancelRun = (project: string) => invoke<void>("reifu_run_cancel", { project });
 export const cancelRunsAndExit = () => invoke<void>("reifu_cancel_and_exit");
 export const saveConfig = (settings: SettingsInput) => invoke<ConfigResponse>("save_config", { settings });

@@ -1207,3 +1207,14 @@ body {
 .setup-preset-warning p {
   margin: 0;
 }
+
+.scan-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.scan-table th,
+.scan-table td {
+  padding: 0.35rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

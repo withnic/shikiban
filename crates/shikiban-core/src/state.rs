@@ -180,6 +180,8 @@ impl AppState {
 /// UI のプロジェクト一覧に表示する 1 行分のデータ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectListItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub path: String,
     pub name: String,
     pub registered: bool,
@@ -235,6 +237,7 @@ pub fn build_project_list(
             let missing =
                 validate_local_absolute_path(&entry.path).is_err() || !probe.is_dir(&entry.path);
             ProjectListItem {
+                preset: None,
                 path: entry.path.clone(),
                 name: path_display_name(&entry.path),
                 registered: true,
@@ -256,6 +259,7 @@ pub fn build_project_list(
         let key = normalize_path_key(path);
         if seen_workspace.insert(key) {
             workspace_items.push(ProjectListItem {
+                preset: None,
                 path: path.clone(),
                 name: path_display_name(path),
                 registered: false,

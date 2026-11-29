@@ -3,6 +3,7 @@ import type { ProjectListItem } from "./api";
 export interface ProjectRowViewModel {
   path: string;
   name: string;
+  preset?: string;
   registered: boolean;
   missing: boolean;
   isSelected: boolean;
@@ -43,6 +44,7 @@ export function buildProjectRows(
     return {
       path: project.path,
       name: project.name,
+      ...(project.preset ? { preset: project.preset } : {}),
       registered: project.registered,
       missing: project.missing,
       isSelected,
@@ -100,6 +102,13 @@ export function renderProjectList(
     nameEl.className = "project-name";
     nameEl.textContent = row.name;
     titleRow.appendChild(nameEl);
+    const preset = presetLabel(row.preset);
+    if (preset) {
+      const kind = document.createElement("span");
+      kind.className = "badge";
+      kind.textContent = preset;
+      titleRow.appendChild(kind);
+    }
 
     if (row.badgeText !== null && row.badgeKind !== null) {
       const badge = document.createElement("span");
@@ -129,5 +138,16 @@ export function renderProjectList(
     }
 
     listEl.appendChild(li);
+  }
+}
+
+export function presetLabel(preset: string | undefined): string {
+  switch (preset) {
+    case "minimal": return "Minimal";
+    case "go-cli": return "Go CLI";
+    case "rust-cli": return "Rust CLI";
+    case "ts-web": return "TypeScript Web";
+    case "ts-electron": return "TypeScript Electron";
+    default: return preset ? Array.from(preset).slice(0, 64).join("") : "";
   }
 }

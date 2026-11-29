@@ -61,7 +61,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 * `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
@@ -198,3 +198,8 @@ shikiban/
 * `2026-11-29` Phase 13。winget の中止後に残るインストーラーを、Windows の Tool Help API が返す実行ファイル名で判定する。winget の終了コードやログからは残ったプロセスの稼働を判断できないため。shikiban の直下の `winget.exe` は除き、一覧の取得に失敗した場合は導入を進める。
 * `2026-11-29` Phase 13。ワークスペースと New の親はいずれもプロジェクトを並べるフォルダーなので、設定を New の候補に使う。前回の作成場所も候補に残す。追加は明示のチェックと New の成功を条件とし、設定保存のエラーは作成結果に添えて返す。
 * `2026-11-29` Phase 13 のレビュー。winget で入れた Codex への「npm で入れ直します」の案内（008 §3.1）は出さない。winget の一覧を確かめるには外部コマンド（`winget list`）が要り、確認のたびに数秒以上かかりうるため。「入れる」を押した時点で、裏のインストーラーのために全件を見送り、始める項目がないときは、待ち行列を完了扱いにする（`finished`）。そうしないと、まとめて入れるときの案内が残り続けるため。
+
+* `2026-11-29`（仕様 009 §3.1〜§3.4）: 依存ダウンロードが必要な既存プロジェクトでネットワークが無効だと、npm・cargo・go の取得時にランが止まる。開始時に reifu の状態を読み、利用者の選択を受けて `sandbox network on` で設定と同期を行う。同期に失敗したらランを開始しない。設定変更が作業ツリーに残るので、許可時には未コミットの変更を含めて始めることを画面に示す。
+* `2026-11-29`（仕様 009 §3.2）: shikiban はネットワーク無効時の既知のログ文字列と reifu の秘密情報検出を判定する。一般の原因調査は、プロジェクトを作業ディレクトリとする既定エージェントに依頼する。再開時には表示した報告書の内容と最新ランのフェーズを再確認し、同期が成功してから報告書を削除する。
+* `2026-11-29`（仕様 009 §3.3）: 一覧の種類は各プロジェクトの JSONC から直接読む。一覧を更新するたびにプロジェクトごとの reifu プロセスを起動するコストを避ける。
+* `2026-11-29`（仕様 009 §3.4）: `reifu_scan_unpushed(project)` は選択中のプロジェクトに対し reifu の検査結果を返す。終了コード 2 を検出ありとして扱い、UI には伏せた値を渡す。

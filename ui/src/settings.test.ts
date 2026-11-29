@@ -112,7 +112,7 @@ it("includes a Setup button in settings that closes settings and opens setup", (
         version: 1,
         general: { reifu_path: "", git_path: "", launcher: "windows_terminal", workspace_dirs: [] },
         tree: { hidden: [".git"] },
-        prompts: { phase0: "p0", add_feature: "af" },
+        prompts: { phase0: "p0", add_feature: "af", investigate: "investigate" },
         agents: [],
         editors: [],
       },

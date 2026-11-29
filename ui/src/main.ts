@@ -1,3 +1,4 @@
+import { canInvestigate, showInvestigation, showPublishCheck } from "./run_checks";
 import "./styles.css";
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { renderRunView, showRunDialog } from "./run_view";
@@ -203,6 +204,27 @@ function rerenderStageSlotOnly(): void {
       }
     },
   });
+  const status = reifuState.statusRes;
+  if (status?.has_reifu_config === true && status.reifu_available) {
+    const actions = document.createElement("div");
+    actions.className = "action-group";
+    actions.append(dialogButton("公開前のチェック", () => showPublishCheck(project.path)));
+    const key = normalizePathKey(project.path);
+    const progress = runUpdates.get(key)?.progress;
+    if (!runningProjects.has(key) && canInvestigate(status.stage?.stage, progress?.result)) {
+      actions.append(dialogButton("原因を調べる", () => {
+        const agent = getEffectiveSelectedAgent();
+        const launch = agent && agent.prompt_args.length > 0
+          ? async () => {
+            const result = await launchAgent(agent.id, undefined, "investigate", project.path);
+            showToast(toastContainer, result.name + " で調査を開始しました", "info");
+          }
+          : null;
+        showInvestigation(project.path, progress?.secret_scan, launch, () => refreshAfterWrite(project.path));
+      }));
+    }
+    stageSlot.append(actions);
+  }
 }
 
 function refreshAfterWrite(project: string): void {

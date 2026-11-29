@@ -63,6 +63,7 @@ impl Default for Tree {
 pub struct Prompts {
     pub phase0: String,
     pub add_feature: String,
+    pub investigate: String,
 }
 
 impl Default for Prompts {
@@ -71,6 +72,7 @@ impl Default for Prompts {
             phase0: "Read prompts/phase0.md and follow the instructions in it.".to_string(),
             add_feature: "Read prompts/add_feature.md and follow the instructions in it."
                 .to_string(),
+            investigate: "BLOCKED_REPORT.md（あれば）、reifu logs で見られる最新のランのそのフェーズのログとレビュー、.reifu.jsonc、そのフェーズのプロンプト（prompts/phases/）を読み、止まった原因と直し方を日本語で報告してください。ファイルは変更しないでください。".to_string(),
         }
     }
 }
@@ -228,6 +230,7 @@ struct RawTree {
 struct RawPrompts {
     phase0: Option<String>,
     add_feature: Option<String>,
+    investigate: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -294,6 +297,10 @@ pub fn parse_config(text: &str, probe: &dyn FsProbe) -> Result<Config, ConfigErr
             .prompts
             .add_feature
             .unwrap_or(defaults.prompts.add_feature),
+        investigate: raw
+            .prompts
+            .investigate
+            .unwrap_or(defaults.prompts.investigate),
     };
 
     let user_agents: Vec<AgentDef> = raw
@@ -528,6 +535,7 @@ fn validate_tree(tree: &Tree) -> Result<(), ConfigError> {
 fn validate_prompts(prompts: &Prompts) -> Result<(), ConfigError> {
     validate_prompt_text(&prompts.phase0, "prompts.phase0")?;
     validate_prompt_text(&prompts.add_feature, "prompts.add_feature")?;
+    validate_prompt_text(&prompts.investigate, "prompts.investigate")?;
     Ok(())
 }
 

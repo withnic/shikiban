@@ -234,6 +234,89 @@ impl ReifuClient {
         parse_link_report(&out.stdout)
     }
 
+    pub fn enable_network(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Network,
+            ["sandbox", "network", "on", dir, "--json"]
+                .map(str::to_owned)
+                .into(),
+            self.timeouts.standard,
+            Some(dir),
+            "reifu sandbox network",
+        )?;
+        let result = shikiban_core::reifu::parse_network_change(&out.stdout)?;
+        if !result.network_access || (result.changed && !result.synced) {
+            return Err(UiError::new(
+                ErrorCode::ReifuFailed,
+                "ネットワーク設定を同期できませんでした",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn scan(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        unpushed: bool,
+    ) -> Result<shikiban_core::reifu::ScanReport, UiError> {
+        let mut args: Vec<_> = ["scan", dir, "--json"].map(str::to_owned).into();
+        if unpushed {
+            args.push("--unpushed".to_owned());
+        }
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Scan,
+            args,
+            self.timeouts.standard,
+            Some(dir),
+            "reifu scan",
+        )?;
+        shikiban_core::reifu::parse_scan_report(&out.stdout)
+    }
+
+    pub fn latest_run(
+        &self,
+        configured_path: &str,
+        dir: &str,
+    ) -> Result<shikiban_core::reifu::RunState, UiError> {
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Logs,
+            ["logs", dir, "--json"].map(str::to_owned).into(),
+            self.timeouts.standard,
+            None,
+            "reifu logs",
+        )?;
+        shikiban_core::reifu::parse_run_state(&out.stdout)
+    }
+
+    pub fn phase_log(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        run: &str,
+        phase: &str,
+        review: bool,
+    ) -> Result<String, UiError> {
+        let mut args: Vec<_> = ["logs", dir, "--run", run, "--phase", phase]
+            .map(str::to_owned)
+            .into();
+        if review {
+            args.push("--review".to_owned());
+        }
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Logs,
+            args,
+            self.timeouts.standard,
+            None,
+            "reifu logs",
+        )?;
+        Ok(out.stdout)
+    }
+
     fn run_once(
         &self,
         configured_path: &str,

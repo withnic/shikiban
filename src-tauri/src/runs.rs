@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -13,11 +13,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::app::ManagedRuntime;
 use crate::commands::{require_selected_project, run_blocking, selected_project_target};
 use crate::error::{lock_error, CommandResult};
+use crate::run_checks::{
+    recovery_options, restore_blocked_report, start_checked_run, NetworkChoice, RunRecovery,
+};
 
 #[derive(Default)]
 struct RunRegistry {
     active: HashMap<String, RunCancel>,
     closing: bool,
+    network_dismissed: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -63,13 +67,22 @@ impl Runs {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStart {
+    ConfirmNetwork,
+    Started,
+}
+
 #[tauri::command]
 pub async fn reifu_run_start(
     project: String,
     // The IPC payload uses the core options, including skip_completed.
-    mut options: RunOptions,
+    options: Option<RunOptions>,
+    network: Option<NetworkChoice>,
+    recovery: Option<RunRecovery>,
     app: AppHandle,
-) -> CommandResult<()> {
+) -> CommandResult<RunStart> {
     run_blocking(move || {
         let runtime = app.state::<ManagedRuntime>();
         let mut runtime = runtime.0.lock().map_err(|_| lock_error())?;
@@ -81,9 +94,6 @@ pub async fn reifu_run_start(
                 ErrorCode::PathInvalid,
                 ".reifu.jsonc が見つかりません",
             ));
-        }
-        if !options.no_review && options.reviewer.is_none() {
-            options.reviewer = Some(options.implementer.clone());
         }
         let runs = app.state::<Runs>().inner().clone();
         let (lock, _) = &*runs.0;
@@ -98,12 +108,37 @@ pub async fn reifu_run_start(
                 "このプロジェクトではランを実行中です",
             ));
         }
-        let run =
-            runtime
-                .reifu_client
-                .start_run(&runtime.config.general.reifu_path, &root, &options)?;
+
+        let options = if let Some(recovery) = &recovery {
+            recovery_options(
+                &runtime.reifu_client,
+                &runtime.config.general.reifu_path,
+                &root,
+                recovery,
+            )?
+        } else {
+            options
+                .ok_or_else(|| UiError::new(ErrorCode::UnsafeArgument, "ランの設定がありません"))?
+        };
+        let Some(run) = start_checked_run(
+            &runtime.reifu_client,
+            &runtime.config.general.reifu_path,
+            &root,
+            &options,
+            network,
+            registry.network_dismissed.contains(&key),
+            recovery.as_ref(),
+        )?
+        else {
+            return Ok(RunStart::ConfirmNetwork);
+        };
+        if matches!(network, Some(NetworkChoice::KeepDisabled)) {
+            registry.network_dismissed.insert(key.clone());
+        }
         let mut state = runtime.state.clone();
-        state.run_defaults.remember(&options);
+        if recovery.is_none() {
+            state.run_defaults.remember(&options);
+        }
         let save_warning = match runtime.state_store.save(&state) {
             Ok(()) => {
                 runtime.state = state;
@@ -133,7 +168,9 @@ pub async fn reifu_run_start(
         }
         std::thread::spawn(move || {
             let mut last_emit = Instant::now();
+            let mut began = false;
             let outcome = run.wait(RUN_CANCEL_GRACE, |event| {
+                began |= event.event_type == shikiban_core::reifu::RunEventType::RunStarted;
                 let is_log = event.event_type == shikiban_core::reifu::RunEventType::Log;
                 progress.apply(&event);
                 if !is_log || last_emit.elapsed().as_millis() >= 75 {
@@ -165,6 +202,15 @@ pub async fn reifu_run_start(
             }
             let (lock, changed) = &*runs.0;
             let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
+            if !began && progress.result != Some(RunResult::Completed) {
+                if let Some(recovery) = &recovery {
+                    if let Err(err) = restore_blocked_report(&root, recovery) {
+                        let message = progress.error.get_or_insert_with(String::new);
+                        message.push('\n');
+                        message.push_str(&err.message);
+                    }
+                }
+            }
             registry.active.remove(&key);
             let _ = app.emit(
                 "reifu-run-event",
@@ -176,7 +222,7 @@ pub async fn reifu_run_start(
             );
             changed.notify_all();
         });
-        Ok(())
+        Ok(RunStart::Started)
     })
     .await
 }

@@ -136,38 +136,63 @@ pub fn select_project(
 }
 
 #[tauri::command]
-pub fn launch_agent(
+pub async fn launch_agent(
     agent_id: String,
     dir: Option<String>,
     prompt: Option<PromptKind>,
-    runtime: State<'_, ManagedRuntime>,
+    investigation_project: Option<String>,
+    app: AppHandle,
 ) -> CommandResult<LaunchResult> {
-    let snapshot = {
-        let guard = runtime.0.lock().map_err(|_| lock_error())?;
-        prepare_agent_launch_snapshot(&guard, &agent_id)?
-    };
+    run_blocking(move || {
+        use tauri::Manager;
+        let runtime = app.state::<ManagedRuntime>();
+        let (mut snapshot, investigation) = {
+            let guard = runtime.0.lock().map_err(|_| lock_error())?;
+            let snapshot = prepare_agent_launch_snapshot(&guard, &agent_id)?;
+            let investigation = if prompt == Some(PromptKind::Investigate) {
+                let project = investigation_project.as_deref().ok_or_else(|| {
+                    UiError::new(
+                        ErrorCode::PathInvalid,
+                        "調べるプロジェクトを指定してください",
+                    )
+                })?;
+                Some((
+                    guard.reifu_client.clone(),
+                    guard.config.general.reifu_path.clone(),
+                    selected_project_target(&guard, project)?,
+                ))
+            } else {
+                None
+            };
+            (snapshot, investigation)
+        };
+        if let Some((client, path, root)) = investigation {
+            append_investigation_phase(&mut snapshot.prompts, &client, &path, &root);
+        }
 
-    let result = execute_agent_launch(
-        &snapshot,
-        dir.as_deref(),
-        prompt,
-        &OsFsProbe,
-        &resolve_executable,
-        &OsLauncher,
-    )?;
+        let result = execute_agent_launch(
+            &snapshot,
+            dir.as_deref(),
+            prompt,
+            &OsFsProbe,
+            &resolve_executable,
+            &OsLauncher,
+        )?;
 
-    // 起動成功時に既定エージェントを記憶する（保存失敗は起動結果を妨げない）。
-    if let Ok(mut guard) = runtime.0.lock() {
-        if guard.state.new_defaults.agent != agent_id {
-            let mut next_state = guard.state.clone();
-            next_state.new_defaults.agent = agent_id;
-            if guard.state_store.save(&next_state).is_ok() {
-                guard.state = next_state;
+        // 起動成功時に既定エージェントを記憶する（保存失敗は起動結果を妨げない）。
+        if let Ok(mut guard) = runtime.0.lock() {
+            if guard.state.new_defaults.agent != agent_id {
+                let mut next_state = guard.state.clone();
+                next_state.new_defaults.agent = agent_id;
+                if guard.state_store.save(&next_state).is_ok() {
+                    guard.state = next_state;
+                }
             }
         }
-    }
 
-    Ok(result)
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -346,6 +371,24 @@ fn prepare_editor_launch_snapshot(
             )
         })?;
     Ok(EditorLaunchSnapshot { selected, editor })
+}
+
+fn append_investigation_phase(
+    prompts: &mut Prompts,
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+) {
+    if let Ok(run) = client.latest_run(executable, root) {
+        if let Some(phase) = run
+            .phases
+            .iter()
+            .find(|phase| phase.status != shikiban_core::reifu::PhaseStatus::Completed)
+        {
+            prompts.investigate.push_str(" 対象フェーズ：");
+            prompts.investigate.push_str(&phase.name);
+        }
+    }
 }
 
 fn execute_agent_launch(
@@ -943,7 +986,10 @@ fn select_project_in_runtime(
 
 fn build_list_response(runtime: &AppRuntime) -> ProjectListResponse {
     let workspace_paths = discover_workspace_projects(&runtime.config.general.workspace_dirs);
-    let projects = build_project_list(&runtime.state, &workspace_paths, &OsFsProbe);
+    let mut projects = build_project_list(&runtime.state, &workspace_paths, &OsFsProbe);
+    for project in projects.iter_mut().filter(|project| !project.missing) {
+        project.preset = crate::run_checks::project_preset(&project.path);
+    }
     ProjectListResponse {
         projects,
         selected: runtime.state.selected.clone(),
@@ -984,7 +1030,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::fs;
 
@@ -1035,9 +1081,9 @@ mod tests {
         }
     }
 
-    fn fake_setup_client(args_file: &std::path::Path) -> (ReifuClient, &'static str) {
+    pub(crate) fn fake_reifu_executable() -> &'static str {
         static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let exe = EXE.get_or_init(|| {
+        EXE.get_or_init(|| {
             let output = std::process::Command::new(env!("CARGO"))
                 .args(["build", "-p", "fake-reifu", "--message-format=json"])
                 .output()
@@ -1058,7 +1104,10 @@ mod tests {
                     }
                 })
                 .expect("fake-reifu executable")
-        });
+        })
+    }
+
+    fn fake_setup_client(args_file: &std::path::Path) -> (ReifuClient, &'static str) {
         let client = ReifuClient::new().with_extra_env(vec![
             ("FAKE_REIFU_SCENARIO".into(), "setup_files".into()),
             (
@@ -1066,7 +1115,7 @@ mod tests {
                 args_file.to_str().unwrap().into(),
             ),
         ]);
-        (client, exe)
+        (client, fake_reifu_executable())
     }
 
     fn setup_request(parent: &str, name: &str) -> SetupRequest {
@@ -1612,6 +1661,44 @@ mod tests {
         let list_err = require_selected_project(&runtime)
             .expect_err("must reject list_dir when no project selected");
         assert_eq!(list_err.code, ErrorCode::PathInvalid);
+    }
+
+    #[test]
+    fn investigate_launch_uses_the_configured_prompt_in_the_project() {
+        let store = tempdir().unwrap();
+        let project = tempdir().unwrap();
+        let root = resolve_project_dir(project.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let mut runtime = test_runtime(store.path());
+        add_project_in_runtime(&mut runtime, &root, "2026-11-29T00:00:00Z").unwrap();
+        runtime.config = shikiban_core::config::parse_config(
+            "[prompts]\ninvestigate = '設定した調査の指示'",
+            &OsFsProbe,
+        )
+        .unwrap();
+        let mut snapshot = prepare_agent_launch_snapshot(&runtime, "codex").unwrap();
+        append_investigation_phase(
+            &mut snapshot.prompts,
+            &ReifuClient::new(),
+            fake_reifu_executable(),
+            &root,
+        );
+        let launcher = RecordingLauncher::new(false);
+        execute_agent_launch(
+            &snapshot,
+            None,
+            Some(PromptKind::Investigate),
+            &OsFsProbe,
+            &|_| Ok(r"C:\Tools\codex.exe".to_string()),
+            &launcher,
+        )
+        .unwrap();
+        let plans = launcher.launched.borrow();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].cwd, root);
+        assert_eq!(
+            plans[0].args.last().map(String::as_str),
+            Some("設定した調査の指示 対象フェーズ：02_launch")
+        );
     }
 
     #[test]
