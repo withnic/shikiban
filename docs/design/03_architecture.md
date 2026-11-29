@@ -50,7 +50,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
-|  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト） |
+|  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト）、`processes`（Windows API のプロセス一覧と裏で続くインストーラーの検出） |
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認、起動時バックグラウンド検出（実行ファイル・セットアップ） |
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
@@ -194,3 +194,6 @@ shikiban/
 * `2026-11-29` Phase 12。導入は `SetupManager` が所有する待ち行列で 1 件ずつ実行する。複数のインストーラーが共有する PATH・レジストリの更新や権限確認の競合を避け、直前の導入結果と PATH の取り直しを次の項目に引き継ぐため。追加、取り消し、中止、次の項目への遷移は同じロックで同期する。UI は改訂番号付きの `setup-state` と `setup-log` を購読し、開き直すときは `setup_get_status` も参照する。
 * `2026-11-29` Phase 12。winget の非対話実行ではダウンロード中や初回のパッケージ一覧更新中に出力が途切れ、表示もバージョンや言語で変わりうる。出力から割合を推定せず、開始時刻からの経過時間と最後のログを表示する。経過時間はログの到着と独立して更新する。
 * `2026-11-29` Phase 12 のレビュー。待ち行列の処理が最初に入れたときの設定を使い続け、あとから足した項目の導入・導入後の確認（エージェントの有効・無効など）と実行ファイルの一括検出が、途中で変えた設定を反映しないことが分かった。項目を始めるたびに今の設定を読み直す。読めないときは直前の設定で続け、実行中の印を残さない。
+* `2026-11-29` Phase 13。Surface で winget 版 Codex に `codex` コマンドがなく、npm 版で `codex.cmd` を検出できた。セットアップでは固定引数 `install -g @openai/codex` を `npm.cmd` に渡す。PowerShell の実行ポリシーに依存せず、既存の PATH と `%APPDATA%\npm\codex.cmd` の解決を使える。
+* `2026-11-29` Phase 13。winget の中止後に残るインストーラーを、Windows の Tool Help API が返す実行ファイル名で判定する。winget の終了コードやログからは残ったプロセスの稼働を判断できないため。shikiban の直下の `winget.exe` は除き、一覧の取得に失敗した場合は導入を進める。
+* `2026-11-29` Phase 13。ワークスペースと New の親はいずれもプロジェクトを並べるフォルダーなので、設定を New の候補に使う。前回の作成場所も候補に残す。追加は明示のチェックと New の成功を条件とし、設定保存のエラーは作成結果に添えて返す。

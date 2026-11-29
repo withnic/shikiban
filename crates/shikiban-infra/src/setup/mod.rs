@@ -1,3 +1,4 @@
+mod processes;
 pub mod registry;
 pub mod reifu_download;
 pub mod runner;
@@ -12,7 +13,7 @@ use shikiban_core::config::Config;
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::path_policy::is_local_absolute_path;
 use shikiban_core::setup::{
-    build_git_config_get_args, build_git_config_set_args, build_npm_install_gemini_args,
+    build_git_config_get_args, build_git_config_set_args, build_npm_install_args,
     build_rustup_toolchain_args, build_vswhere_args, build_winget_install_args, evaluate_setup,
     has_missing_required, is_winget_success_exit_code, required_items_for_preset, setup_item_spec,
     validate_git_user_email, validate_git_user_name, AgentProbe, GitConfigKey, GitIdentityProbe,
@@ -26,6 +27,7 @@ use crate::exec::{
     resolve_executable_with, resolve_required_exe_with, stderr_tail, ExecRequest, STDERR_TAIL_LINES,
 };
 
+pub use processes::ProcessEntry;
 pub use registry::{
     append_dir_to_user_path, refresh_process_path, OsSetupEnv, PathRegistry, RegPathKind,
     RegPathValue, SetupEnv, WinPathRegistry,
@@ -78,6 +80,7 @@ pub struct SetupService {
     registry: Arc<dyn PathRegistry>,
     http: Arc<dyn HttpClient>,
     runner: Arc<dyn SetupCommandRunner>,
+    list_processes: Box<dyn Fn() -> Option<Vec<ProcessEntry>> + Send + Sync>,
     active: Mutex<Option<ActiveInstall>>,
     install_timeout: Duration,
     reifu_timeout: Duration,
@@ -99,6 +102,7 @@ impl SetupService {
             Arc::new(UreqHttpClient),
             Arc::new(OsSetupCommandRunner),
         )
+        .with_process_list(processes::list_processes)
     }
 
     pub fn with_deps(
@@ -112,12 +116,30 @@ impl SetupService {
             registry,
             http,
             runner,
+            list_processes: Box::new(|| None),
             active: Mutex::new(None),
             install_timeout: Duration::from_secs(DEFAULT_INSTALL_TIMEOUT_SECS),
             reifu_timeout: Duration::from_secs(REIFU_DOWNLOAD_TIMEOUT_SECS),
             arch: ReifuArch::current(),
             extra_env: Vec::new(),
         }
+    }
+
+    pub fn with_process_list(
+        mut self,
+        list: impl Fn() -> Option<Vec<ProcessEntry>> + Send + Sync + 'static,
+    ) -> Self {
+        self.list_processes = Box::new(list);
+        self
+    }
+
+    pub fn background_installer_notice(&self) -> Option<String> {
+        let entries = (self.list_processes)()?;
+        let process = processes::background_installer(&entries, std::process::id())?;
+        Some(format!(
+            "前の導入が裏で続いています（{}）。終わってから『再確認』してください",
+            process.name
+        ))
     }
 
     pub fn with_install_timeout(mut self, timeout: Duration) -> Self {
@@ -205,7 +227,7 @@ impl SetupService {
         let go_path = self.resolve_program("go.exe");
         let node = NodeProbe {
             node_path: self.resolve_program("node.exe"),
-            npm_path: self.resolve_program("npm"),
+            npm_path: self.resolve_program("npm.cmd"),
         };
         let wt_path = self.resolve_program("wt.exe");
 
@@ -252,7 +274,7 @@ impl SetupService {
                 SetupItemId::Go => self.resolve_program("go.exe").is_some(),
                 SetupItemId::NodeJs => {
                     self.resolve_program("node.exe").is_some()
-                        && self.resolve_program("npm").is_some()
+                        && self.resolve_program("npm.cmd").is_some()
                 }
                 _ => true,
             };
@@ -340,7 +362,7 @@ impl SetupService {
                 InstallMethod::Winget(package) => {
                     self.run_winget_package(package, self.install_timeout, &cancel, on_log)
                 }
-                InstallMethod::NpmGlobal { .. } => self.run_npm_gemini(&cancel, on_log),
+                InstallMethod::NpmGlobal { package } => self.run_npm(package, &cancel, on_log),
                 InstallMethod::ReifuRelease => self.run_reifu_install(&cancel, on_log),
                 InstallMethod::RustToolchain => self.run_rust_install(&cancel, on_log),
                 InstallMethod::GitIdentityForm => unreachable!(),
@@ -471,14 +493,19 @@ impl SetupService {
         }
     }
 
-    fn run_npm_gemini(&self, cancel: &AtomicBool, on_log: &mut dyn FnMut(&str)) -> StepRunResult {
-        let Some(npm_exe) = self.resolve_program("npm") else {
+    fn run_npm(
+        &self,
+        package: &'static str,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> StepRunResult {
+        let Some(npm_exe) = self.resolve_program("npm.cmd") else {
             return StepRunResult::Failed(UiError::new(
                 ErrorCode::CommandNotFound,
                 NPM_UNAVAILABLE_REASON,
             ));
         };
-        let args = build_npm_install_gemini_args();
+        let args = build_npm_install_args(package);
         let req = StreamingRequest {
             program: npm_exe,
             args,
@@ -493,9 +520,7 @@ impl SetupService {
                     .unwrap_or_else(|| "不明".to_string());
                 StepRunResult::Failed(UiError::new(
                     ErrorCode::SetupFailed,
-                    format!(
-                        "npm による Gemini CLI の導入が失敗しました（終了コード {code_label}）"
-                    ),
+                    format!("npm による {package} の導入が失敗しました（終了コード {code_label}）"),
                 ))
             }
             Ok(StreamingOutcome::Cancelled) => StepRunResult::Cancelled,

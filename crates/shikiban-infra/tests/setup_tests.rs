@@ -1438,6 +1438,69 @@ fn streaming_runner_handles_timeout_pre_cancel_and_batch_npm_install() {
 }
 
 #[test]
+fn codex_uses_npm_cmd_and_reports_when_the_installed_command_is_missing() {
+    use SetupItemId::AgentCodex;
+
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    let pf = PathBuf::from(env.get_var("ProgramFiles").unwrap());
+    let appdata = PathBuf::from(env.get_var("APPDATA").unwrap());
+    let npm_dir = pf.join("nodejs");
+    let install_shim = Arc::new(AtomicBool::new(false));
+    let write_shim = Arc::clone(&install_shim);
+    let runner = Arc::new(FakeCommandRunner::new(
+        |_| panic!("unexpected probe command"),
+        move |req, _, _| {
+            assert!(req.program.ends_with(r"nodejs\npm.cmd"));
+            assert_eq!(req.args, ["install", "-g", "@openai/codex"]);
+            if write_shim.load(Ordering::Relaxed) {
+                create_file(&appdata, "npm/codex.cmd", b"");
+            }
+            Ok(StreamingOutcome::Exited(Some(0)))
+        },
+    ));
+    let service = SetupService::with_deps(
+        env,
+        Arc::new(FakeRegistry::default()),
+        Arc::new(FakeHttpClient::default()),
+        runner,
+    );
+    let config = Config::default();
+    let codex = || {
+        service
+            .check_all(&config)
+            .items
+            .into_iter()
+            .find(|row| row.id == AgentCodex)
+            .unwrap()
+    };
+    create_file(&pf, "nodejs/npm.ps1", b"");
+    assert_eq!(codex().status, SetupItemStatus::Unavailable);
+    assert_eq!(
+        codex().reason.as_deref(),
+        Some("先に Node.js を入れてください")
+    );
+
+    create_file(&npm_dir, "node.exe", b"");
+    create_file(&npm_dir, "npm.cmd", b"");
+    assert_eq!(codex().status, SetupItemStatus::Missing);
+    let install = || {
+        service
+            .install_item(AgentCodex, &config, &mut |_| {})
+            .unwrap()
+            .item
+    };
+    let missing = install();
+    assert_eq!(missing.status, SetupItemStatus::Failed);
+    assert_eq!(missing.reason.as_deref(), Some("導入は完了しましたが、コマンドが見つかりませんでした。前の導入が裏で続いていることがあります。少し待ってから『再確認』してください。それでも見つからないときは、サインインし直すと見つかることがあります。"));
+
+    install_shim.store(true, Ordering::Relaxed);
+    let installed = install();
+    assert_eq!(installed.status, SetupItemStatus::Ok);
+    assert!(installed.path.unwrap().ends_with(r"npm\codex.cmd"));
+}
+
+#[test]
 fn set_git_identity_failure_includes_stderr_tail() {
     let tmp = tempdir().unwrap();
     let env = Arc::new(IsolatedEnv::from_root(tmp.path()));

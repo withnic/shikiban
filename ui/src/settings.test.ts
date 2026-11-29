@@ -125,6 +125,7 @@ it("includes a Setup button in settings that closes settings and opens setup", (
       reifu_available: true,
     };
     showSettings(response, onOpenSetup);
+    expect(body.find((el) => el.textContent === "プロジェクトを並べて置く上のフォルダーです。直下のプロジェクトが一覧に出て、New で作る場所の候補にもなります")).toBeDefined();
     const setupBtn = body.find((el) => el.textContent === "セットアップ")!;
     expect(setupBtn).toBeDefined();
     setupBtn.dispatchEvent(new Event("click"));

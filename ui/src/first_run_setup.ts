@@ -680,6 +680,12 @@ export function showFirstRunSetupDialog(
       children.push(notice);
     }
 
+    if (report?.background_installer_notice) {
+      const notice = dialogText("p", report.background_installer_notice);
+      notice.setAttribute("role", "status");
+      children.push(notice);
+    }
+
     if (statusNotice) {
       const noticeEl = dialogText("p", statusNotice);
       noticeEl.className = "setup-status-notice";

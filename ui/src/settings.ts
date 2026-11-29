@@ -116,7 +116,12 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void)
         renderFolders();
       }
     }));
-    workspace.append(dialogText("legend", "ワークスペースフォルダー"), folders, add);
+    workspace.append(
+      dialogText("legend", "ワークスペースフォルダー"),
+      dialogText("p", "プロジェクトを並べて置く上のフォルダーです。直下のプロジェクトが一覧に出て、New で作る場所の候補にもなります"),
+      folders,
+      add,
+    );
 
     function renderFolders(): void {
       folders.replaceChildren();

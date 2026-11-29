@@ -106,7 +106,9 @@ pub const VS_BUILD_TOOLS_OVERRIDE: &str =
 /// vswhere で MSVC の C++ ツールを確認するコンポーネント ID（005 §3.2）。
 pub const VS_VC_TOOLS_COMPONENT: &str = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64";
 
-/// Gemini CLI の npm パッケージ名（005 §3.2）。
+/// Codex と Gemini の npm パッケージ名。
+pub const NPM_PACKAGE_CODEX: &str = "@openai/codex";
+
 pub const NPM_PACKAGE_GEMINI: &str = "@google/gemini-cli";
 
 /// reifu の最新リリース API URL（005 §3.6）。
@@ -134,7 +136,7 @@ pub const REIFU_DOWNLOAD_TIMEOUT_SECS: u64 = 5 * 60;
 pub const WINGET_UNAVAILABLE_REASON: &str =
     "Microsoft Store から『アプリ インストーラー』を入れてください";
 
-/// npm が見つからないときの Gemini 行の理由（005 §3.2）。
+/// npm が見つからないときの Codex・Gemini 行の理由（005 §3.2）。
 pub const NPM_UNAVAILABLE_REASON: &str = "先に Node.js を入れてください";
 
 /// Git が見つからないときの Git 名前・メールアドレス行の理由。
@@ -142,7 +144,7 @@ pub const GIT_UNAVAILABLE_REASON: &str = "先に Git を入れてください";
 
 /// 導入が成功終了してもコマンドが見つからなかったときの理由（005 §3.3）。
 pub const POST_INSTALL_NOT_FOUND_REASON: &str =
-    "導入は完了しましたがコマンドが見つかりませんでした。新しくサインインし直すと見つかることがあります";
+    "導入は完了しましたが、コマンドが見つかりませんでした。前の導入が裏で続いていることがあります。少し待ってから『再確認』してください。それでも見つからないときは、サインインし直すと見つかることがあります。";
 
 /// 導入を中止したときの案内（005 §3.3）。
 pub const INSTALL_CANCELLED_REASON: &str =
@@ -181,7 +183,6 @@ pub enum SetupRequirement {
 pub enum WingetPackage {
     Git,
     ClaudeCode,
-    Codex,
     Antigravity,
     Rustup,
     VsBuildTools,
@@ -195,7 +196,6 @@ impl WingetPackage {
         match self {
             Self::Git => "Git.Git",
             Self::ClaudeCode => "Anthropic.ClaudeCode",
-            Self::Codex => "OpenAI.Codex",
             Self::Antigravity => "Google.AntigravityCLI",
             Self::Rustup => "Rustlang.Rustup",
             Self::VsBuildTools => "Microsoft.VisualStudio.2022.BuildTools",
@@ -272,7 +272,9 @@ pub const SETUP_ITEMS: &[SetupItemSpec] = &[
         id: SetupItemId::AgentCodex,
         label: "Codex",
         requirement: SetupRequirement::RequiredAnyAgent,
-        install: InstallMethod::Winget(WingetPackage::Codex),
+        install: InstallMethod::NpmGlobal {
+            package: NPM_PACKAGE_CODEX,
+        },
         agent_id: Some("codex"),
         presets: &[],
     },
@@ -459,6 +461,7 @@ pub struct SetupCheckReport {
     pub npm_available: bool,
     pub git_identity_name: Option<String>,
     pub git_identity_email: Option<String>,
+    pub background_installer_notice: Option<String>,
 }
 
 /// Gemini の導入行を表示する条件（006 §3.2）。
@@ -515,6 +518,7 @@ pub fn evaluate_setup(probe: &SetupProbeResult) -> SetupCheckReport {
         npm_available,
         git_identity_name: git_name,
         git_identity_email: git_email,
+        background_installer_notice: None,
     }
 }
 
@@ -586,7 +590,7 @@ fn evaluate_single_item(
                 SetupItemStatus::Missing
             }
         }
-        SetupItemId::AgentClaude | SetupItemId::AgentCodex | SetupItemId::AgentAntigravity => {
+        SetupItemId::AgentClaude | SetupItemId::AgentAntigravity => {
             let agent_id = spec.agent_id.expect("agent spec has agent_id");
             let found_agent = probe.agents.iter().find(|a| a.id == agent_id);
             if let Some(a) = found_agent {
@@ -604,9 +608,10 @@ fn evaluate_single_item(
                 SetupItemStatus::Missing
             }
         }
-        SetupItemId::AgentGemini => {
+        SetupItemId::AgentCodex | SetupItemId::AgentGemini => {
             enabled = false;
-            let found_agent = probe.agents.iter().find(|a| a.id == "gemini");
+            let agent_id = spec.agent_id.expect("agent spec has agent_id");
+            let found_agent = probe.agents.iter().find(|a| a.id == agent_id);
             if let Some(a) = found_agent {
                 enabled = a.enabled;
                 if let Some(found) = &a.path {
@@ -725,13 +730,9 @@ pub fn is_winget_success_exit_code(code: Option<i32>) -> bool {
     matches!(code, Some(0) | Some(WINGET_EXIT_ALREADY_INSTALLED))
 }
 
-/// Gemini CLI を npm でグローバル導入する固定引数（005 §3.2）。
-pub fn build_npm_install_gemini_args() -> Vec<String> {
-    vec![
-        "install".to_string(),
-        "-g".to_string(),
-        NPM_PACKAGE_GEMINI.to_string(),
-    ]
+/// セットアップ項目に定義した npm パッケージをグローバル導入する引数。
+pub fn build_npm_install_args(package: &'static str) -> Vec<String> {
+    vec!["install".to_string(), "-g".to_string(), package.to_string()]
 }
 
 /// Rust の stable ツールチェーンと rustfmt / clippy を入れる固定引数（005 §3.2）。

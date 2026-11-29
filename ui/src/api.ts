@@ -90,6 +90,7 @@ export interface SetupResult {
   projects: ProjectListResponse;
   report: SetupReport;
   git_error: UiError | null;
+  workspace_error?: UiError | null;
   new_defaults: NewDefaults;
 }
 
@@ -102,7 +103,8 @@ export interface GitStatusEntry {
 export const listPresets = () => invoke<Preset[]>("list_presets");
 export const checkSetupTarget = (request: SetupRequest) => invoke<void>("check_setup_target", { request });
 export const previewSetup = (request: SetupRequest) => invoke<SetupPreview>("preview_setup", { request });
-export const applySetup = (request: SetupRequest) => invoke<SetupResult>("apply_setup", { request });
+export const applySetup = ({ add_workspace, ...request }: SetupRequest & { add_workspace?: boolean }) =>
+  invoke<SetupResult>("apply_setup", { request, addWorkspace: add_workspace });
 export const gitInit = (project: string) => invoke<void>("git_init", { project });
 export const commitPreview = (project: string) => invoke<GitStatusEntry[]>("commit_preview", { project });
 export const commitApply = (project: string, message: string) => invoke<void>("commit_apply", { project, message });
@@ -470,6 +472,7 @@ export interface SetupCheckReport {
   has_enabled_agent: boolean;
   winget_available: boolean;
   npm_available: boolean;
+  background_installer_notice?: string | null;
   git_identity_name: string | null;
   git_identity_email: string | null;
 }

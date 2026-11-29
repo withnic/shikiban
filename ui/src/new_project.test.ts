@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applySetup, checkSetupTarget, listPresets, previewSetup, type SetupReport, type SetupRequest, type SetupResult } from "./api";
+import { applySetup, checkSetupTarget, listPresets, pickProjectFolder, previewSetup, type SetupReport, type SetupRequest, type SetupResult } from "./api";
 import { canPreviewSetup, nextSetupStep, showSetupDialog, validProjectName } from "./new_project";
 
 const report: SetupReport = {
@@ -48,6 +48,7 @@ vi.mock("./api", async (importOriginal) => ({
   applySetup: vi.fn(),
   checkSetupTarget: vi.fn(),
   listPresets: vi.fn(),
+  pickProjectFolder: vi.fn(),
   previewSetup: vi.fn(),
 }));
 
@@ -68,6 +69,8 @@ class TestElement extends EventTarget {
   replaceChildren(...children: TestElement[]) { this.children = children; }
   setAttribute(key: string, value: string) { this.attributes.set(key, value); }
   showModal() {}
+  close() { this.dispatchEvent(new Event("close")); }
+  remove() {}
   click() {
     if (!this.disabled) this.dispatchEvent(new Event("click"));
   }
@@ -82,14 +85,14 @@ class TestElement extends EventTarget {
 
 const defaults = { parent: "C:\\work", preset: "rust-cli", agent: "codex" };
 
-async function openConfirmation(dir: string | null, onOpenFirstRunSetup?: () => void) {
+async function openInput(dir: string | null, onOpenFirstRunSetup?: () => void, workspaceDirs?: string[], parent = defaults.parent) {
   vi.useFakeTimers();
   const body = new TestElement("body");
   vi.stubGlobal("document", { body, createElement: (tag: string) => new TestElement(tag) });
   vi.stubGlobal("window", globalThis);
   vi.mocked(listPresets).mockResolvedValue([{ name: report.preset, source: "builtin" }]);
   vi.mocked(checkSetupTarget).mockResolvedValue(undefined);
-  showSetupDialog(defaults, dir, vi.fn(), vi.fn(), onOpenFirstRunSetup);
+  showSetupDialog({ ...defaults, parent }, dir, vi.fn(), vi.fn(), onOpenFirstRunSetup, workspaceDirs);
   await vi.advanceTimersByTimeAsync(0);
 
   const find = (tag: string, label?: string) =>
@@ -100,6 +103,11 @@ async function openConfirmation(dir: string | null, onOpenFirstRunSetup?: () => 
     name.dispatchEvent(new Event("input"));
   }
   await vi.advanceTimersByTimeAsync(200);
+  return { body, find };
+}
+
+async function openConfirmation(dir: string | null, onOpenFirstRunSetup?: () => void) {
+  const { body, find } = await openInput(dir, onOpenFirstRunSetup);
   find("button", "確認")!.click();
   await vi.advanceTimersByTimeAsync(0);
   return { body, find };
@@ -133,7 +141,7 @@ it.each([null, report.root])("requires nested repository consent before submissi
   checkbox.dispatchEvent(new Event("change"));
   expect(submit.disabled).toBe(false);
   submit.click();
-  expect(applySetup).toHaveBeenCalledWith(expect.objectContaining({ allow_nested_repo: true }));
+  expect(applySetup).toHaveBeenCalledWith(expect.objectContaining(dir === null ? { allow_nested_repo: true, add_workspace: true } : { allow_nested_repo: true }));
   await vi.advanceTimersByTimeAsync(0);
   expect(find("p", "プロジェクトを登録しました。")).toBeDefined();
 });
@@ -189,4 +197,53 @@ it("does not show preset tool warning when missing_tools is empty", async () => 
   });
   const { find } = await openConfirmation(null, vi.fn());
   expect(find("button", "セットアップを開く")).toBeUndefined();
+});
+
+it.each([
+  ["C:\\previous", ["C:\\first", "C:\\second"], "C:\\previous", false],
+  ["", ["C:\\first", "C:\\second"], "C:\\first", undefined],
+  ["c:/FIRST/", ["C:\\first"], "C:\\first", undefined],
+  ["C:\\previous", Array.from({ length: 20 }, (_, i) => "C:\\workspace" + i), "C:\\previous", undefined],
+] as const)("selects the previous location before falling back to the first workspace (%s)", async (parent, paths, selected, checked) => {
+  const { body, find } = await openInput(null, undefined, [...paths], parent);
+  const location = find("select")!;
+  expect(location.value).toBe(selected);
+  expect(location.children.slice(0, paths.length).map((option) => option.value)).toEqual(paths);
+  expect(location.children.at(-1)?.textContent).toBe("ほかのフォルダーを選ぶ…");
+  expect(body.find((element) => element.type === "checkbox")?.checked).toBe(checked);
+});
+
+it("adds an unlisted location only on apply and shows a workspace save error after creation", async () => {
+  vi.mocked(pickProjectFolder).mockResolvedValueOnce(null).mockResolvedValueOnce(defaults.parent);
+  vi.mocked(previewSetup).mockResolvedValue({ report, parent_repo: null });
+  vi.mocked(applySetup).mockResolvedValue({
+    report, git_error: null, workspace_error: { code: "config_invalid", message: "設定が変更されました" },
+    projects: { projects: [], selected: report.root }, new_defaults: defaults,
+  });
+  const { body, find } = await openInput(null, undefined, [], "");
+  const pick = async () => {
+    const select = find("select")!;
+    select.value = select.children.at(-1)!.value;
+    select.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(200);
+  };
+  expect(find("select")!.value).toBe("");
+  expect(find("button", "確認")!.disabled).toBe(true);
+  expect(body.find((element) => element.type === "checkbox")).toBeUndefined();
+
+  await pick();
+  expect(find("select")!.value).toBe("");
+  expect(find("button", "確認")!.disabled).toBe(true);
+  await pick();
+  expect(find("select")!.value).toBe(defaults.parent);
+  expect(body.find((element) => element.type === "checkbox")?.checked).toBe(true);
+  find("button", "確認")!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(applySetup).not.toHaveBeenCalled();
+  find("button", "作成")!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(applySetup).toHaveBeenCalledWith(expect.objectContaining({ parent: defaults.parent, add_workspace: true }));
+  expect(find("p", "プロジェクトを登録しました。")).toBeDefined();
+  expect(body.find((element) => element.attributes.get("role") === "alert")?.textContent)
+    .toContain("設定が変更されました");
 });

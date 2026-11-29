@@ -224,6 +224,7 @@ function openSetup(dir: string | null): void {
     },
     refreshAfterWrite,
     () => openFirstRunSetup(),
+    currentConfig?.general.workspace_dirs,
   );
 }
 

@@ -700,14 +700,19 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     await vi.waitFor(() => expect(action(dialog, "recheck").disabled).toBe(false));
     const checked = structuredClone(report);
     checked.items.find((item) => item.id === "agent_antigravity")!.status = "ok";
+    const notice = "前の導入が裏で続いています（vs_installer.exe）。終わってから『再確認』してください";
+    checked.background_installer_notice = notice;
     vi.mocked(setupCheck).mockImplementation(async () => makeState(checked, active));
     action(dialog, "recheck").click();
     expect(action(dialog, "recheck").textContent).toBe("確認中…");
     await vi.waitFor(() => expect(dialog.allText()).toContain("確認しました（14:05） Antigravity が見つかりました"));
+    expect(dialog.allText().indexOf(notice)).toBeGreaterThan(dialog.allText().indexOf("確認しました（14:05）"));
+    checked.background_installer_notice = null;
     expect(dialog.find((el) => el.getAttribute("data-item-id") === "reifu")!.allText()).toContain("導入中…");
     expect(dialog.find((el) => el.getAttribute("data-item-id") === "agent_codex")!.allText()).toContain("待機中");
     action(dialog, "recheck").click();
     await vi.waitFor(() => expect(dialog.allText()).toContain("確認しました（14:05） 変わった項目はありません"));
+    expect(dialog.allText()).not.toContain(notice);
   });
 
   it("edits global Git identity while installing and skips cancelled or unchanged edits", async () => {

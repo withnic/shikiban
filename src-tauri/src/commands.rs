@@ -1,7 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use shikiban_core::config::{AgentDef, Config, EditorDef, LauncherKind, Prompts};
+use shikiban_core::config::{
+    AgentDef, Config, EditorDef, LauncherKind, Prompts, MAX_WORKSPACE_DIRS,
+};
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::git::GitStatusEntry;
 use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, PromptKind};
@@ -24,7 +26,7 @@ use shikiban_infra::git_client::GitClient;
 use shikiban_infra::launch::OsLauncher;
 use shikiban_infra::reifu_client::ReifuClient;
 use shikiban_infra::setup::SetupService;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::app::{AppRuntime, ManagedRuntime};
 use crate::error::{lock_error, CommandResult};
@@ -556,6 +558,7 @@ pub struct SetupResult {
     projects: ProjectListResponse,
     report: SetupReport,
     git_error: Option<UiError>,
+    workspace_error: Option<UiError>,
     new_defaults: NewDefaults,
 }
 
@@ -715,21 +718,75 @@ fn init_git_if_needed(client: &GitClient, path: &str, project: &str) -> CommandR
     }
 }
 
-fn register_setup(
-    runtime: &mut AppRuntime,
-    setup: &ValidatedSetup,
-) -> CommandResult<ProjectListResponse> {
+fn register_setup(runtime: &mut AppRuntime, setup: &ValidatedSetup) -> CommandResult<()> {
     let mut next = runtime.state.clone();
     next.select_project(&setup.target_dir, &now_utc_rfc3339())?;
     next.update_new_defaults_for_setup(setup.parent.as_deref(), &setup.preset);
     runtime.state_store.save(&next)?;
     runtime.state = next;
-    Ok(build_list_response(runtime))
+    Ok(())
+}
+
+fn add_setup_workspace(runtime: &mut AppRuntime, setup: &ValidatedSetup) -> CommandResult<bool> {
+    let Some(parent) = setup.parent.as_deref() else {
+        return Ok(false);
+    };
+    let paths = &runtime.config.general.workspace_dirs;
+    let key = normalize_path_key(parent);
+    if paths.iter().any(|path| {
+        normalize_path_key(path) == key
+            || resolve_project_dir(path, &OsFsProbe)
+                .is_ok_and(|canonical| normalize_path_key(&canonical) == key)
+    }) {
+        return Ok(false);
+    }
+    if paths.len() >= MAX_WORKSPACE_DIRS {
+        return Err(UiError::new(
+            ErrorCode::ConfigInvalid,
+            format!("ワークスペースフォルダーは最大 {MAX_WORKSPACE_DIRS} 件です"),
+        ));
+    }
+    crate::settings::ensure_config_can_be_saved(runtime)?;
+    let mut config = runtime.config.clone();
+    config.general.workspace_dirs.push(parent.to_owned());
+    runtime.config_store.save(&config, &OsFsProbe)?;
+    runtime.config = config;
+    Ok(true)
+}
+
+fn finish_setup(
+    runtime: &mut AppRuntime,
+    setup: &ValidatedSetup,
+    report: SetupReport,
+    git_error: Option<UiError>,
+    add_workspace: bool,
+    on_config_changed: impl FnOnce(&ConfigResponse),
+) -> CommandResult<SetupResult> {
+    register_setup(runtime, setup)?;
+    let mut workspace_error = None;
+    if add_workspace && git_error.is_none() {
+        match add_setup_workspace(runtime, setup) {
+            Ok(true) => {
+                on_config_changed(&config_response(runtime));
+            }
+            Ok(false) => {}
+            Err(err) => workspace_error = Some(err),
+        }
+    }
+    Ok(SetupResult {
+        projects: build_list_response(runtime),
+        report,
+        git_error,
+        workspace_error,
+        new_defaults: runtime.state.new_defaults.clone(),
+    })
 }
 
 #[tauri::command]
 pub async fn apply_setup(
     request: SetupRequest,
+    add_workspace: Option<bool>,
+    app: AppHandle,
     runtime: State<'_, ManagedRuntime>,
 ) -> CommandResult<SetupResult> {
     let (reifu, reifu_path, git, git_path) = {
@@ -750,12 +807,16 @@ pub async fn apply_setup(
         run_blocking(move || apply_setup_on_disk(&request, &reifu, &reifu_path, &git, &git_path))
             .await?;
     let mut guard = runtime.0.lock().map_err(|_| lock_error())?;
-    Ok(SetupResult {
-        projects: register_setup(&mut guard, &setup)?,
+    finish_setup(
+        &mut guard,
+        &setup,
         report,
         git_error,
-        new_defaults: guard.state.new_defaults.clone(),
-    })
+        add_workspace.unwrap_or(false),
+        |response| {
+            let _ = app.emit("config-changed", response);
+        },
+    )
 }
 
 fn project_git_context(
@@ -1069,11 +1130,28 @@ mod tests {
 
         let mut runtime = test_runtime(&tmp.path().join("app"));
         runtime.state.set_default_agent("codex");
-        let result = register_setup(&mut runtime, &setup).unwrap();
-        assert_eq!(result.selected.as_deref(), Some(setup.target_dir.as_str()));
+        let result = finish_setup(&mut runtime, &setup, report, git_error, true, |response| {
+            assert_eq!(response.config.general.workspace_dirs, [parent.as_str()]);
+        })
+        .unwrap();
+        assert_eq!(result.workspace_error, None);
+        assert_eq!(
+            result.projects.selected.as_deref(),
+            Some(setup.target_dir.as_str())
+        );
+        assert_eq!(
+            runtime
+                .config_store
+                .load(&OsFsProbe)
+                .unwrap()
+                .general
+                .workspace_dirs,
+            [parent.as_str()]
+        );
+        assert!(!add_setup_workspace(&mut runtime, &setup).unwrap());
         let persisted = runtime.state_store.load().state;
         assert!(persisted.find_project(&setup.target_dir).is_some());
-        assert_eq!(persisted.selected, result.selected);
+        assert_eq!(persisted.selected, result.projects.selected);
         assert_eq!(persisted.new_defaults.parent, parent);
         assert_eq!(persisted.new_defaults.preset, "rust-cli");
         assert_eq!(persisted.new_defaults.agent, "codex");
@@ -1089,6 +1167,54 @@ mod tests {
             .status_porcelain(&git_exe, &setup.target_dir)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn workspace_is_not_saved_if_git_fails_or_the_user_declines_and_save_errors_keep_the_project() {
+        let tmp = tempdir().unwrap();
+        let parent = resolve_project_dir(tmp.path().to_str().unwrap(), &OsFsProbe).unwrap();
+        let (reifu, exe) = fake_setup_client(&tmp.path().join("args.json"));
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        for (name, git_error, add_workspace) in [
+            (
+                "git-fails",
+                Some(UiError::new(ErrorCode::GitFailed, "fake Git error")),
+                true,
+            ),
+            ("declined", None, false),
+            ("save-fails", None, true),
+        ] {
+            let (setup, report) =
+                execute_setup(&reifu, exe, &setup_request(&parent, name), false).unwrap();
+            if name == "save-fails" {
+                runtime.config_error = Some("fake config error".into());
+            }
+            let result = finish_setup(
+                &mut runtime,
+                &setup,
+                report,
+                git_error,
+                add_workspace,
+                |_| {
+                    panic!("configuration should not change");
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                result.projects.selected.as_deref(),
+                Some(setup.target_dir.as_str())
+            );
+            assert_eq!(result.git_error.is_some(), name == "git-fails");
+            assert_eq!(result.workspace_error.is_some(), name == "save-fails");
+            assert!(runtime.config.general.workspace_dirs.is_empty());
+            assert!(!runtime.config_store.config_path().exists());
+            assert!(runtime
+                .state_store
+                .load()
+                .state
+                .find_project(&setup.target_dir)
+                .is_some());
+        }
     }
 
     fn isolated_setup_service(root: &std::path::Path) -> SetupService {
@@ -1315,12 +1441,20 @@ mod tests {
 
         let missing_git = join_child_path(&parent, "missing-git.exe");
         let request = setup_request(&parent, "no-git");
-        let (setup, _, git_error) =
+        let (setup, report, git_error) =
             apply_setup_on_disk(&request, &reifu, exe, &git, &missing_git).unwrap();
-        assert_eq!(git_error.unwrap().code, ErrorCode::GitNotFound);
+        assert_eq!(git_error.as_ref().unwrap().code, ErrorCode::GitNotFound);
         let mut runtime = test_runtime(&tmp.path().join("app"));
-        let result = register_setup(&mut runtime, &setup).unwrap();
-        assert_eq!(result.selected.as_deref(), Some(setup.target_dir.as_str()));
+        let result = finish_setup(&mut runtime, &setup, report, git_error, true, |_| {
+            panic!("configuration should not change");
+        })
+        .unwrap();
+        assert_eq!(
+            result.projects.selected.as_deref(),
+            Some(setup.target_dir.as_str())
+        );
+        assert!(runtime.config.general.workspace_dirs.is_empty());
+        assert!(!runtime.config_store.config_path().exists());
         assert!(runtime
             .state_store
             .load()

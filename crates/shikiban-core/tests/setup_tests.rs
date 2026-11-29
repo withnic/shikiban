@@ -4,16 +4,16 @@ use shikiban_core::error::ErrorCode;
 use shikiban_core::executables::{known_locations, InstallLocation};
 use shikiban_core::setup::{
     append_to_user_path, build_git_config_get_args, build_git_config_set_args,
-    build_npm_install_gemini_args, build_rustup_toolchain_args, build_vswhere_args,
+    build_npm_install_args, build_rustup_toolchain_args, build_vswhere_args,
     build_winget_install_args, classify_reifu_zip_entry, compose_process_path, evaluate_setup,
     expand_windows_env_vars, find_checksum_for_asset, has_missing_required, is_allowed_reifu_host,
     is_winget_success_exit_code, required_items_for_preset, resolve_redirect_url,
     select_reifu_release_assets, setup_item_spec, validate_git_user_email, validate_git_user_name,
     validate_reifu_download_url, AgentProbe, GitConfigKey, GitIdentityProbe, InstallMethod,
     NodeProbe, ReifuArch, RustProbe, SetupItemId, SetupItemStatus, SetupProbeResult,
-    SetupRequirement, WingetPackage, ZipEntryAction, MAX_GIT_IDENTITY_LEN, NPM_PACKAGE_GEMINI,
-    NPM_UNAVAILABLE_REASON, SETUP_ITEMS, VS_BUILD_TOOLS_OVERRIDE, WINGET_EXIT_ALREADY_INSTALLED,
-    WINGET_UNAVAILABLE_REASON,
+    SetupRequirement, WingetPackage, ZipEntryAction, MAX_GIT_IDENTITY_LEN, NPM_PACKAGE_CODEX,
+    NPM_PACKAGE_GEMINI, NPM_UNAVAILABLE_REASON, SETUP_ITEMS, VS_BUILD_TOOLS_OVERRIDE,
+    WINGET_EXIT_ALREADY_INSTALLED, WINGET_UNAVAILABLE_REASON,
 };
 
 fn complete_probe() -> SetupProbeResult {
@@ -76,6 +76,16 @@ fn setup_items_table_matches_spec_ids_requirements_and_methods() {
     assert_eq!(
         setup_item_spec(SetupItemId::Reifu).install,
         InstallMethod::ReifuRelease
+    );
+    assert_eq!(
+        setup_item_spec(SetupItemId::AgentCodex).install,
+        InstallMethod::NpmGlobal {
+            package: NPM_PACKAGE_CODEX
+        }
+    );
+    assert_eq!(
+        build_npm_install_args(NPM_PACKAGE_CODEX),
+        ["install", "-g", "@openai/codex"]
     );
     assert_eq!(
         setup_item_spec(SetupItemId::AgentGemini).install,
@@ -275,7 +285,6 @@ fn builds_winget_args_override_and_checks_success_exit_codes() {
     let cases = [
         (WingetPackage::Git, "Git.Git"),
         (WingetPackage::ClaudeCode, "Anthropic.ClaudeCode"),
-        (WingetPackage::Codex, "OpenAI.Codex"),
         (WingetPackage::Antigravity, "Google.AntigravityCLI"),
         (WingetPackage::Rustup, "Rustlang.Rustup"),
         (WingetPackage::Go, "GoLang.Go"),
@@ -325,7 +334,7 @@ fn builds_winget_args_override_and_checks_success_exit_codes() {
     assert!(!is_winget_success_exit_code(None));
 
     assert_eq!(
-        build_npm_install_gemini_args(),
+        build_npm_install_args(NPM_PACKAGE_GEMINI),
         vec!["install", "-g", "@google/gemini-cli"]
     );
     assert_eq!(

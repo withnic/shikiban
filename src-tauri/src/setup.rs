@@ -60,6 +60,7 @@ struct SetupRuntimeState {
     queue: VecDeque<SetupItemState>,
     progress: HashMap<SetupItemId, SetupProgress>,
     results: HashMap<SetupItemId, SetupItemState>,
+    blocked: HashMap<SetupItemId, SetupItemState>,
     logs: VecDeque<SetupLogEvent>,
     revision: u64,
     check_generation: u64,
@@ -72,7 +73,11 @@ impl SetupRuntimeState {
     fn snapshot(&self) -> Option<SetupStateEvent> {
         let mut report = self.report.clone()?;
         for row in &mut report.items {
-            if let Some(result) = self.results.get(&row.id) {
+            if let Some(result) = self
+                .blocked
+                .get(&row.id)
+                .or_else(|| self.results.get(&row.id))
+            {
                 row.status = result.status;
                 row.reason.clone_from(&result.reason);
             }
@@ -121,16 +126,18 @@ impl SetupRuntimeState {
     }
 
     fn replace_report(&mut self, report: SetupCheckReport) {
-        self.results.retain(|id, _| {
+        let still_missing = |id: &SetupItemId, _: &mut SetupItemState| {
             !report
                 .items
                 .iter()
                 .any(|row| row.id == *id && row.status == SetupItemStatus::Ok)
-        });
+        };
+        self.results.retain(still_missing);
+        self.blocked.retain(still_missing);
         self.report = Some(report);
     }
 
-    fn start_next(&mut self) {
+    fn start_next(&mut self, service: &SetupService) {
         if let Some(report) = &self.report {
             self.queue.retain(|request| {
                 !report
@@ -139,7 +146,14 @@ impl SetupRuntimeState {
                     .any(|row| row.id == request.id && row.status == SetupItemStatus::Ok)
             });
         }
-        self.active = self.queue.pop_front().map(|row| {
+        self.active = None;
+        while let Some(mut row) = self.queue.pop_front() {
+            if let Some(notice) = service.background_installer_notice() {
+                row.reason = Some(notice);
+                self.progress.remove(&row.id);
+                self.blocked.insert(row.id, row);
+                continue;
+            }
             use std::time::{SystemTime, UNIX_EPOCH};
             self.progress.insert(
                 row.id,
@@ -151,12 +165,13 @@ impl SetupRuntimeState {
                     last_line: None,
                 },
             );
-            ActiveItem {
+            self.active = Some(ActiveItem {
                 row,
                 cancel: Arc::new(AtomicBool::new(false)),
                 identity_revision: self.identity_revision,
-            }
-        });
+            });
+            break;
+        }
     }
 }
 
@@ -199,6 +214,17 @@ impl SetupManager {
         Ok(state.check_generation)
     }
 
+    fn recheck(
+        &self,
+        config: &Config,
+        emit: impl FnMut(&SetupStateEvent),
+    ) -> CommandResult<SetupStateEvent> {
+        let generation = self.begin_check()?;
+        let mut report = self.service.check_all(config);
+        report.background_installer_notice = self.service.background_installer_notice();
+        self.finish_check(generation, report, emit)
+    }
+
     fn finish_check(
         &self,
         generation: u64,
@@ -207,6 +233,7 @@ impl SetupManager {
     ) -> CommandResult<SetupStateEvent> {
         let mut state = self.state.lock().map_err(|_| lock_error())?;
         if state.check_generation == generation || state.report.is_none() {
+            state.blocked.clear();
             state.replace_report(report);
             state.publish(emit);
         }
@@ -253,6 +280,7 @@ impl SetupManager {
                 continue;
             }
             state.results.remove(&row.id);
+            state.blocked.remove(&row.id);
             state.queue.push_back(row.clone());
             added = true;
         }
@@ -260,11 +288,11 @@ impl SetupManager {
             if !was_active {
                 state.finished = false;
                 state.failed = false;
-                state.start_next();
+                state.start_next(&self.service);
             }
             state.publish(emit);
         }
-        Ok(added && !was_active)
+        Ok(added && !was_active && state.active.is_some())
     }
 
     fn cancel(
@@ -392,7 +420,7 @@ impl SetupManager {
                         state.failed = true;
                     }
                 }
-                state.start_next();
+                state.start_next(&self.service);
                 state.finished = state.active.is_none();
                 state.publish(&mut on_state);
                 state.finished
@@ -457,9 +485,7 @@ pub async fn setup_check(app: AppHandle) -> CommandResult<SetupStateEvent> {
     run_blocking(move || {
         let config = snapshot_config(&app)?;
         let manager = app.state::<SetupManager>();
-        let generation = manager.begin_check()?;
-        let report = manager.service.check_all(&config);
-        manager.finish_check(generation, report, |event| {
+        manager.recheck(&config, |event| {
             let _ = app.emit("setup-state", event);
         })
     })
@@ -1342,6 +1368,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("winget.exe"), []).unwrap();
         std::fs::write(bin.join("git.exe"), []).unwrap();
+        std::fs::write(bin.join("npm.cmd"), []).unwrap();
         env.set("PATH", bin.display().to_string());
         let node_bin = bin.clone();
         let (started_tx, started_rx) = mpsc::channel();
@@ -1356,8 +1383,13 @@ mod tests {
         });
         let runner = Arc::new(FakeRunner {
             on_stream: Box::new(move |req, _, log| {
-                let index = req.args.iter().position(|arg| arg == "--id").unwrap();
-                let package = req.args[index + 1].as_str();
+                let package = if req.program.ends_with("npm.cmd") {
+                    assert_eq!(req.args, ["install", "-g", "@openai/codex"]);
+                    req.args[2].as_str()
+                } else {
+                    let index = req.args.iter().position(|arg| arg == "--id").unwrap();
+                    req.args[index + 1].as_str()
+                };
                 recorded.lock().unwrap().push(package.to_owned());
                 match package {
                     "Google.AntigravityCLI" => {
@@ -1370,7 +1402,7 @@ mod tests {
                             .unwrap();
                         StreamingOutcome::Exited(Some(1))
                     }
-                    "OpenAI.Codex" => StreamingOutcome::TimedOut { timeout_secs: 1 },
+                    "@openai/codex" => StreamingOutcome::TimedOut { timeout_secs: 1 },
                     "OpenJS.NodeJS.LTS" => {
                         std::fs::write(node_bin.join("node.exe"), []).unwrap();
                         std::fs::write(node_bin.join("npm.cmd"), []).unwrap();
@@ -1449,7 +1481,11 @@ mod tests {
         let state = manager.snapshot_state().unwrap().unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
-            ["Google.AntigravityCLI", "OpenAI.Codex", "OpenJS.NodeJS.LTS"]
+            [
+                "Google.AntigravityCLI",
+                "@openai/codex",
+                "OpenJS.NodeJS.LTS"
+            ]
         );
         assert!(state.finished);
         assert!(state.failed);
@@ -1471,6 +1507,92 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn background_installers_skip_queued_items_and_are_reported_on_recheck() {
+        use shikiban_infra::setup::ProcessEntry;
+        use std::sync::atomic::AtomicUsize;
+        use SetupItemId::{Git, Go, NodeJs};
+
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("winget.exe"), []).unwrap();
+        env.set("PATH", bin.display().to_string());
+        let registry = Arc::new(StubRegistry::new());
+        *registry.user_path.lock().unwrap() = Some(RegPathValue {
+            value: bin.display().to_string(),
+            kind: shikiban_infra::setup::RegPathKind::RegSz,
+        });
+        let scans = Arc::new(AtomicUsize::new(0));
+        let list_scans = Arc::clone(&scans);
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(move |req, _, _| {
+                let index = req.args.iter().position(|arg| arg == "--id").unwrap();
+                match req.args[index + 1].as_str() {
+                    "Git.Git" => std::fs::write(bin.join("git.exe"), []).unwrap(),
+                    "OpenJS.NodeJS.LTS" => {
+                        std::fs::write(bin.join("node.exe"), []).unwrap();
+                        std::fs::write(bin.join("npm.cmd"), []).unwrap();
+                    }
+                    other => panic!("unexpected install: {other}"),
+                }
+                StreamingOutcome::Exited(Some(0))
+            }),
+        });
+        let service = SetupService::with_deps(env, registry, Arc::new(FailingHttp), runner)
+            .with_process_list(move || match list_scans.fetch_add(1, Ordering::Relaxed) {
+                0 => Some(vec![ProcessEntry {
+                    name: "winget.exe".into(),
+                    parent_pid: std::process::id(),
+                }]),
+                1 | 3 => Some(vec![ProcessEntry {
+                    name: "VS_Installer.EXE".into(),
+                    parent_pid: 0,
+                }]),
+                _ => None,
+            });
+        let manager = SetupManager::with_service(Arc::new(service));
+        let config = Config::default();
+        let notice =
+            "前の導入が裏で続いています（VS_Installer.EXE）。終わってから『再確認』してください";
+        assert!(manager.enqueue(Some(Git), &config, |_| {}).unwrap());
+        assert!(!manager.enqueue(Some(Go), &config, |_| {}).unwrap());
+        assert!(!manager.enqueue(Some(NodeJs), &config, |_| {}).unwrap());
+
+        manager
+            .drain(
+                config.clone(),
+                || Ok(config.clone()),
+                |event| assert_ne!(event.installing_item, Some(Go)),
+                |_| {},
+                || unreachable!(),
+                |_, outcome| assert_eq!(outcome.unwrap().item.status, SetupItemStatus::Ok),
+            )
+            .unwrap();
+        let final_state = manager.snapshot_state().unwrap().unwrap();
+        let go = final_state
+            .report
+            .items
+            .iter()
+            .find(|row| row.id == Go)
+            .unwrap();
+        assert_eq!(go.status, SetupItemStatus::Missing);
+        assert_eq!(go.reason.as_deref(), Some(notice));
+        assert!(final_state.finished);
+        assert!(!final_state.failed);
+        assert!(final_state.queue.is_empty());
+
+        let checked = manager.recheck(&config, |_| {}).unwrap();
+        assert_eq!(
+            checked.report.background_installer_notice.as_deref(),
+            Some(notice)
+        );
+        let checked = manager.recheck(&config, |_| {}).unwrap();
+        assert_eq!(checked.report.background_installer_notice, None);
+        assert_eq!(scans.load(Ordering::Relaxed), 5);
     }
 
     #[test]

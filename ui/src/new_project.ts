@@ -4,6 +4,7 @@ import {
 } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
+import { normalizePathKey } from "./projects";
 
 export function validProjectName(name: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)
@@ -28,7 +29,7 @@ export type SetupStep =
   | { kind: "input" }
   | { kind: "preview"; preview: SetupPreview }
   | { kind: "applying" }
-  | { kind: "done" }
+  | { kind: "done"; workspaceError?: string }
   | { kind: "error"; message: string; retryProject?: string };
 
 type SetupEvent =
@@ -46,7 +47,7 @@ export function nextSetupStep(step: SetupStep, event: SetupEvent): SetupStep {
   if (step.kind === "applying" && event.kind === "applied") {
     const { git_error, projects } = event.result;
     return git_error === null
-      ? { kind: "done" }
+      ? (event.result.workspace_error ? { kind: "done", workspaceError: event.result.workspace_error.message } : { kind: "done" })
       : { kind: "error", message: git_error.message, retryProject: projects.selected ?? undefined };
   }
   return step;
@@ -58,12 +59,24 @@ export function showSetupDialog(
   onApplied: (result: SetupResult) => void,
   onGitInitialized: (project: string) => void,
   onOpenFirstRunSetup?: () => void,
+  workspaceDirs: readonly string[] = [],
 ): void {
   const title = dir === null ? "New" : "reifu を導入";
   const dialog = openDialog(title);
   const request: SetupRequest = dir === null
-    ? { kind: "new", name: "", parent: defaults.parent, preset: defaults.preset }
+    ? { kind: "new", name: "", parent: defaults.parent || workspaceDirs[0] || "", preset: defaults.preset }
     : { kind: "init", dir, preset: defaults.preset };
+  const locations = [...workspaceDirs];
+  const hasWorkspace = (path: string) =>
+    workspaceDirs.some((dir) => normalizePathKey(dir) === normalizePathKey(path));
+  if (request.kind === "new" && request.parent) {
+    const existing = locations.find((path) => normalizePathKey(path) === normalizePathKey(request.parent));
+    if (existing) request.parent = existing;
+    else locations.push(request.parent);
+  }
+  let addWorkspace = workspaceDirs.length === 0;
+  const canAddWorkspace = () => request.kind === "new" && request.parent !== ""
+    && workspaceDirs.length < 20 && !hasWorkspace(request.parent);
   let presets: Preset[] = [];
   let step: SetupStep = { kind: "input" };
   let pending = true;
@@ -106,18 +119,56 @@ export function showSetupDialog(
         };
         if (request.kind === "new") {
           const input = request;
-          const parent = document.createElement("input");
-          parent.readOnly = true;
+          const parent = document.createElement("select");
+          parent.disabled = pending;
+          if (!input.parent) {
+            const placeholder = dialogText("option", "作る場所を選んでください");
+            placeholder.value = "";
+            placeholder.disabled = true;
+            parent.append(placeholder);
+          }
+          for (const path of locations) {
+            const option = dialogText("option", path);
+            option.value = path;
+            parent.append(option);
+          }
+          const other = dialogText("option", "ほかのフォルダーを選ぶ…");
+          other.value = "pick-folder";
+          parent.append(other);
           parent.value = input.parent;
-          const picker = dialogButton("フォルダーを選択", () => {
+          const choose = (path: string) => {
+            if (normalizePathKey(input.parent) !== normalizePathKey(path)) {
+              addWorkspace = workspaceDirs.length === 0;
+            }
+            input.parent = path;
+          };
+          parent.addEventListener("change", () => {
+            if (parent.value !== other.value) {
+              choose(parent.value);
+              render();
+              return;
+            }
             pending = true;
             render();
             void pickProjectFolder().then((folder) => {
-              if (folder !== null) input.parent = folder;
+              if (folder === null) return;
+              const existing = locations.find((path) => normalizePathKey(path) === normalizePathKey(folder));
+              if (!existing) locations.push(folder);
+              choose(existing ?? folder);
             }).catch(fail).finally(() => { pending = false; render(); });
           });
-          picker.disabled = pending;
-          dialog.append(dialogField("親フォルダー", parent), picker);
+          dialog.append(dialogField("作る場所（ワークスペース）", parent));
+          if (canAddWorkspace()) {
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = addWorkspace;
+            checkbox.disabled = pending;
+            checkbox.addEventListener("change", () => { addWorkspace = checkbox.checked; });
+            dialog.append(dialogField(
+              "このフォルダーをワークスペースに足す（次から、この中のプロジェクトが一覧に出ます）",
+              checkbox,
+            ));
+          }
           const name = document.createElement("input");
           name.value = input.name;
           name.maxLength = 64;
@@ -202,6 +253,11 @@ export function showSetupDialog(
         break;
       case "done":
         dialog.append(dialogText("p", "プロジェクトを登録しました。"));
+        if (step.workspaceError) {
+          const warning = dialogText("p", `ワークスペースの保存に失敗しました。 ${step.workspaceError}`);
+          warning.setAttribute("role", "alert");
+          dialog.append(warning);
+        }
         break;
       case "error": {
         const error = dialogText("pre", step.message);
@@ -271,7 +327,11 @@ export function showSetupDialog(
     pending = true;
     render();
     try {
-      const result = await applySetup({ ...request, allow_nested_repo: allowNestedRepo });
+      const result = await applySetup({
+        ...request,
+        allow_nested_repo: allowNestedRepo,
+        ...(canAddWorkspace() && addWorkspace ? { add_workspace: true } : {}),
+      });
       step = nextSetupStep(step, { kind: "applied", result });
       onApplied(result);
     } catch (error) {

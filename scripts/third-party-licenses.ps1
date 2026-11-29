@@ -1,5 +1,6 @@
 # Regenerates THIRD_PARTY_LICENSES.md from the Rust crates (cargo-about) and the npm runtime dependencies.
-# Run after changing Cargo.lock or package-lock.json:
+# Run after changing Cargo.lock, package-lock.json, or dependency features.
+# Win32_System_Diagnostics_ToolHelp is covered by the existing windows-sys entry.
 #   powershell -ExecutionPolicy Bypass -File scripts\third-party-licenses.ps1
 # cargo-about is installed into target\tools (inside the repository) on first use.
 # -Check fails when the committed file is out of date (used by the release workflow).
