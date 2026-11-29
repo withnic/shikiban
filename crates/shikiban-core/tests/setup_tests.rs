@@ -835,3 +835,27 @@ fn gemini_visibility_and_required_agent_status_are_independent() {
         assert_eq!(report.has_missing_required, !(installed && enabled));
     }
 }
+
+#[test]
+fn reifu_minimum_version_comparison_handles_boundaries_and_uncomparable_versions() {
+    use shikiban_core::setup::{compare_reifu_to_minimum, MIN_REIFU_VERSION};
+    use std::cmp::Ordering;
+
+    assert_eq!(MIN_REIFU_VERSION, "0.9.0");
+    for (version, expected) in [
+        ("0.9.0", Some(Ordering::Equal)),
+        ("v0.9.0", Some(Ordering::Equal)),
+        ("0.8.9", Some(Ordering::Less)),
+        ("0.8.10", Some(Ordering::Less)),
+        ("0.9.1", Some(Ordering::Greater)),
+        ("0.10.0", Some(Ordering::Greater)),
+        ("1.0.0", Some(Ordering::Greater)),
+        ("dev", None),
+        ("0.9", None),
+        ("0.9.0.1", None),
+        ("0.9.0-rc.1", None),
+        ("", None),
+    ] {
+        assert_eq!(compare_reifu_to_minimum(version), expected, "{version}");
+    }
+}

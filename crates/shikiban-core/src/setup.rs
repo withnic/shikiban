@@ -111,9 +111,11 @@ pub const NPM_PACKAGE_CODEX: &str = "@openai/codex";
 
 pub const NPM_PACKAGE_GEMINI: &str = "@google/gemini-cli";
 
-/// reifu の最新リリース API URL（005 §3.6）。
+/// shikiban が必要とする reifu の最低バージョン（009 §3.5。reifu 010〜012 が入った最初の版）。
 pub const MIN_REIFU_VERSION: &str = "0.9.0";
 
+/// `version`（`v` 付きも可）を [`MIN_REIFU_VERSION`] と比べる。
+/// `MAJOR.MINOR.PATCH` の数字 3 つでない版（`dev`・プレリリースなど）は比べられないので `None`。
 pub fn compare_reifu_to_minimum(version: &str) -> Option<std::cmp::Ordering> {
     fn numbers(version: &str) -> Option<[u64; 3]> {
         let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
@@ -129,6 +131,7 @@ pub fn compare_reifu_to_minimum(version: &str) -> Option<std::cmp::Ordering> {
         .map(|(current, minimum)| current.cmp(&minimum))
 }
 
+/// reifu の最新リリース API URL（005 §3.6）。
 pub const REIFU_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/withnic/reifu/releases/latest";
 
