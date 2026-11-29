@@ -66,6 +66,12 @@
       "at": "2026-11-29T04:52:44Z",
       "source": "run",
       "run_id": "20261129T044207Z-1f64e3b07bbf3906"
+    },
+    "12_setup_progress_and_queue": {
+      "status": "completed",
+      "at": "2026-11-29T06:22:15Z",
+      "source": "run",
+      "run_id": "20261129T060113Z-8563f6617fa5021a"
     }
   }
 }

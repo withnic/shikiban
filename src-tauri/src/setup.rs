@@ -308,15 +308,21 @@ impl SetupManager {
         }
     }
 
+    /// `load_config` は項目ごとに呼び、待ち行列に入れたあとで変わった設定も導入と再確認に使う。
+    /// 読めないときは直前の設定で続ける（実行中の印を残さないため）。
     fn drain(
         &self,
         mut config: Config,
+        mut load_config: impl FnMut() -> CommandResult<Config>,
         mut on_state: impl FnMut(&SetupStateEvent),
         mut on_log: impl FnMut(&SetupLogEvent),
         mut enable_gemini: impl FnMut() -> CommandResult<Config>,
         mut on_finished: impl FnMut(&Config, CommandResult<InstallOutcome>),
     ) -> CommandResult<()> {
         loop {
+            if let Ok(next) = load_config() {
+                config = next;
+            }
             let (item, cancel, identity_revision) = {
                 let state = self.state.lock().map_err(|_| lock_error())?;
                 let Some(active) = &state.active else {
@@ -472,6 +478,7 @@ async fn enqueue_install(app: AppHandle, item: Option<SetupItemId>) -> CommandRe
                 let manager = app.state::<SetupManager>();
                 let _ = manager.drain(
                     config,
+                    || snapshot_config(&app),
                     |event| {
                         let _ = app.emit("setup-state", event);
                     },
@@ -677,6 +684,7 @@ fn run_single_install(
     assert!(manager.enqueue(Some(item), config, &mut on_state)?);
     manager.drain(
         config.clone(),
+        || Ok(config.clone()),
         on_state,
         on_log,
         || enable_gemini.take().unwrap()(),
@@ -1385,7 +1393,14 @@ mod tests {
 
         std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                manager.drain(config.clone(), |_| {}, |_| {}, || unreachable!(), |_, _| {})
+                manager.drain(
+                    config.clone(),
+                    || Ok(config.clone()),
+                    |_| {},
+                    |_| {},
+                    || unreachable!(),
+                    |_, _| {},
+                )
             });
             started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             let state = manager.snapshot_state().unwrap().unwrap();
@@ -1501,6 +1516,7 @@ mod tests {
         manager
             .drain(
                 config.clone(),
+                || Ok(config.clone()),
                 |_| {},
                 |_| {
                     assert!(manager.cancel(None, |_| {}).unwrap());
@@ -1562,6 +1578,7 @@ mod tests {
         manager
             .drain(
                 config.clone(),
+                || Ok(config.clone()),
                 |_| {},
                 |_| {},
                 || unreachable!(),
@@ -1584,6 +1601,86 @@ mod tests {
             .unwrap();
         assert_eq!(git.status, SetupItemStatus::Ok);
         assert_eq!(git.reason, None);
+    }
+
+    /// 回帰テスト: 待ち行列のあとの項目は、最初に入れたときの設定ではなく、その時点の設定で導入・再確認する。
+    #[test]
+    fn queued_items_use_the_config_current_when_each_install_starts() {
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("winget.exe"), []).unwrap();
+        env.set("PATH", bin.display().to_string());
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(|_, _, _| StreamingOutcome::Exited(Some(0))),
+        });
+        let manager = SetupManager::with_service(Arc::new(SetupService::with_deps(
+            env,
+            Arc::new(StubRegistry::new()),
+            Arc::new(FailingHttp),
+            runner,
+        )));
+        let initial = Config::default();
+        let mut codex_disabled = initial.clone();
+        codex_disabled
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == "codex")
+            .unwrap()
+            .enabled = false;
+
+        assert!(manager
+            .enqueue(Some(SetupItemId::Go), &initial, |_| {})
+            .unwrap());
+        assert!(!manager
+            .enqueue(Some(SetupItemId::NodeJs), &initial, |_| {})
+            .unwrap());
+
+        let codex_enabled = |report: &SetupCheckReport| {
+            report
+                .items
+                .iter()
+                .find(|row| row.id == SetupItemId::AgentCodex)
+                .unwrap()
+                .enabled
+        };
+        let loads = RefCell::new(0);
+        let mut seen = Vec::new();
+        manager
+            .drain(
+                initial.clone(),
+                || {
+                    *loads.borrow_mut() += 1;
+                    Ok(if *loads.borrow() == 1 {
+                        initial.clone()
+                    } else {
+                        codex_disabled.clone()
+                    })
+                },
+                |_| {},
+                |_| {},
+                || unreachable!(),
+                |config, outcome| {
+                    let outcome = outcome.unwrap();
+                    seen.push((
+                        outcome.item.id,
+                        config.agents.iter().any(|a| a.id == "codex" && a.enabled),
+                        codex_enabled(&outcome.report),
+                    ));
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            seen,
+            [
+                (SetupItemId::Go, true, true),
+                (SetupItemId::NodeJs, false, false),
+            ]
+        );
+        let state = manager.snapshot_state().unwrap().unwrap();
+        assert!(!codex_enabled(&state.report));
     }
 
     #[cfg(windows)]
