@@ -112,7 +112,7 @@ pub const NPM_PACKAGE_CODEX: &str = "@openai/codex";
 pub const NPM_PACKAGE_GEMINI: &str = "@google/gemini-cli";
 
 /// shikiban が必要とする reifu の最低バージョン（009 §3.5。reifu 010〜012 が入った最初の版）。
-pub const MIN_REIFU_VERSION: &str = "0.9.0";
+pub const MIN_REIFU_VERSION: &str = "0.10.0";
 
 /// `version`（`v` 付きも可）を [`MIN_REIFU_VERSION`] と比べる。
 /// `MAJOR.MINOR.PATCH` の数字 3 つでない版（`dev`・プレリリースなど）は比べられないので `None`。
@@ -474,6 +474,10 @@ pub struct SetupItemState {
 /// セットアップ全体の確認結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupCheckReport {
+    #[serde(default)]
+    pub reifu_version: Option<String>,
+    #[serde(default)]
+    pub reifu_update_required: bool,
     pub items: Vec<SetupItemState>,
     pub has_missing_required: bool,
     pub has_enabled_agent: bool,
@@ -531,6 +535,8 @@ pub fn evaluate_setup(probe: &SetupProbeResult) -> SetupCheckReport {
     let missing_required = has_missing_required(&items, &probe.agents);
 
     SetupCheckReport {
+        reifu_version: None,
+        reifu_update_required: false,
         has_enabled_agent: has_enabled_agent(&items, &probe.agents),
         items,
         has_missing_required: missing_required,

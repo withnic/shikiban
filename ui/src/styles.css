@@ -151,6 +151,15 @@ body {
   letter-spacing: 0.02em;
 }
 
+#reifu-version.version-warning {
+  color: var(--warning);
+}
+
+.version-details {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
 .btn {
   border: 1px solid var(--border);
   border-radius: 6px;

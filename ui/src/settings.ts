@@ -2,6 +2,7 @@ import { detectExecutables, onExecutablesDetected, type ExecutableDetection, ope
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { normalizePathKey } from "./projects";
 import { formatError } from "./toast";
+import { renderVersionDetails, type Versions } from "./versions";
 
 export function validateSettings(settings: SettingsInput): string {
   const { general, tree } = settings;
@@ -98,7 +99,7 @@ export function executableSection(dialog: HTMLDialogElement): HTMLFieldSetElemen
   return section;
 }
 
-export function showSettings(response: ConfigResponse, onOpenSetup?: () => void, onCheckUpdate?: () => Promise<void>): void {
+export function showSettings(response: ConfigResponse, onOpenSetup?: () => void, onCheckUpdate?: () => Promise<void>, versions?: () => Versions): void {
   const dialog = openDialog("設定");
   const executables = executableSection(dialog);
   let busy = false;
@@ -219,7 +220,7 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void,
     }
     footer.append(...buttons);
     dialog.replaceChildren(dialogText("h2", "設定"), dialogText("p", response.config_path),
-      form, executables, error, footer);
+      form, executables, ...(versions ? [renderVersionDetails(versions())] : []), error, footer);
     setBusy(false);
   }
 

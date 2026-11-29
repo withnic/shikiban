@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::reifu::{
-    has_network_failure, PhaseStatus, RunOptions, ScanReport, SecretScanFailure,
+    contains_network_failure, CodexTrust, PhaseStatus, RunOptions, ScanReport, SecretScanFailure,
 };
 use shikiban_infra::reifu_client::{ReifuClient, RunningReifu};
 use tauri::{AppHandle, Manager};
@@ -93,12 +93,17 @@ pub(crate) struct RunRecovery {
     run_id: String,
     phase: String,
     report: Option<String>,
+    #[serde(default)]
+    trust_codex: bool,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub(crate) enum Investigation {
     Network {
+        recovery: RunRecovery,
+    },
+    CodexTrust {
         recovery: RunRecovery,
     },
     Secrets {
@@ -198,19 +203,20 @@ pub(crate) fn start_checked_run(
     dismissed: bool,
     recovery: Option<&RunRecovery>,
 ) -> CommandResult<Option<RunningReifu>> {
-    let Some(options) = prepare_checked_run(
+    let Some(options) = check_run_network(
         client, executable, root, options, network, dismissed, recovery,
     )?
     else {
         return Ok(None);
     };
+    let options = prepare_checked_run(client, executable, root, options, network, recovery)?;
     start_prepared_run(client, executable, root, &options, recovery).map(Some)
 }
 
-/// Runs the network check, the network change and the report removal before a run.
+/// Checks whether the user must confirm the network before the run.
 /// Returns `None` when the user must confirm the network first.
 /// This calls reifu, so callers must not hold the runtime or run registry locks.
-pub(crate) fn prepare_checked_run(
+pub(crate) fn check_run_network(
     client: &ReifuClient,
     executable: &str,
     root: &str,
@@ -237,7 +243,22 @@ pub(crate) fn prepare_checked_run(
             return Ok(None);
         }
     }
-    if recovery.is_some() || matches!(network, Some(NetworkChoice::Enable)) {
+    Ok(Some(options))
+}
+
+pub(crate) fn prepare_checked_run(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    mut options: RunOptions,
+    network: Option<NetworkChoice>,
+    recovery: Option<&RunRecovery>,
+) -> CommandResult<RunOptions> {
+    if recovery.is_some_and(|recovery| recovery.trust_codex) {
+        client.trust_codex(executable, root)?;
+        // Resuming the blocked phase keeps the changes its agent left behind.
+        options.allow_dirty = true;
+    } else if recovery.is_some() || matches!(network, Some(NetworkChoice::Enable)) {
         client.enable_network(executable, root)?;
         // The explicit enable confirmation includes running with the resulting worktree changes.
         options.allow_dirty = true;
@@ -245,7 +266,7 @@ pub(crate) fn prepare_checked_run(
     if let Some(recovery) = recovery {
         clear_blocked_report(root, recovery)?;
     }
-    Ok(Some(options))
+    Ok(options)
 }
 
 /// Starts a run prepared by [`prepare_checked_run`] and restores the cleared report on failure.
@@ -308,25 +329,32 @@ fn inspect(
     }
 
     if report.is_some() || matches!(phase.status, PhaseStatus::Failed | PhaseStatus::Blocked) {
-        let sandbox = status.sandbox.as_ref();
-        let from_report = report
-            .as_deref()
-            .is_some_and(|text| has_network_failure(sandbox, text));
-        let from_logs = !from_report
-            && sandbox.is_some_and(|s| !s.network_access)
-            && [false, true].into_iter().any(|review| {
-                client
-                    .phase_log(executable, root, &run.run_id, &phase.name, review)
-                    .is_ok_and(|log| has_network_failure(sandbox, &log))
-            });
-        if from_report || from_logs {
-            return Ok(Investigation::Network {
-                recovery: RunRecovery {
+        if let Some(sandbox) = status.sandbox.as_ref() {
+            let trust_codex = sandbox.network_access
+                && (run.implementer == "codex" || run.reviewer == "codex")
+                && status
+                    .codex
+                    .is_some_and(|codex| codex.trust != CodexTrust::Trusted);
+            if (!sandbox.network_access || trust_codex)
+                && (report.as_deref().is_some_and(contains_network_failure)
+                    || [false, true].into_iter().any(|review| {
+                        client
+                            .phase_log(executable, root, &run.run_id, &phase.name, review)
+                            .is_ok_and(|log| contains_network_failure(&log))
+                    }))
+            {
+                let recovery = RunRecovery {
                     run_id: run.run_id,
                     phase: phase.name.clone(),
                     report,
-                },
-            });
+                    trust_codex,
+                };
+                return Ok(if trust_codex {
+                    Investigation::CodexTrust { recovery }
+                } else {
+                    Investigation::Network { recovery }
+                });
+            }
         }
     }
     Ok(Investigation::Unknown {
@@ -344,6 +372,28 @@ fn target(app: &AppHandle, project: &str) -> CommandResult<(ReifuClient, String,
         runtime.config.general.reifu_path.clone(),
         root,
     ))
+}
+
+#[tauri::command]
+pub(crate) async fn reifu_codex_trust_status(
+    project: String,
+    app: AppHandle,
+) -> CommandResult<Option<CodexTrust>> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        Ok(client.status(&path, &root)?.codex.map(|codex| codex.trust))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn reifu_trust_codex(project: String, app: AppHandle) -> CommandResult<()> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        crate::setup::require_current_reifu(&app)?;
+        client.trust_codex(&path, &root)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -557,6 +607,65 @@ mod tests {
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn network_failure_without_codex_trust_offers_trust_then_resumes_with_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let log = ("FAKE_REIFU_PHASE_LOG", "npm ERR! code EACCES");
+
+        let trusted = client("network_on", &[log, ("FAKE_REIFU_CODEX_TRUST", "trusted")]);
+        assert!(matches!(
+            inspect(&trusted, bin, root, None).unwrap(),
+            Investigation::Unknown { .. }
+        ));
+
+        let args = dir.path().join("args.json");
+        let args_file = args.to_str().unwrap();
+        let unknown = client(
+            "network_on",
+            &[
+                log,
+                ("FAKE_REIFU_CODEX_TRUST", "unknown"),
+                ("FAKE_REIFU_ARGS_FILE", args_file),
+            ],
+        );
+        let Investigation::CodexTrust { recovery } = inspect(&unknown, bin, root, None).unwrap()
+        else {
+            panic!("expected Codex trust investigation");
+        };
+        assert!(recovery.trust_codex);
+        assert_eq!(recovery.phase, "02_launch");
+
+        let options = recovery_options(&unknown, bin, root, &recovery).unwrap();
+        let prepared =
+            prepare_checked_run(&unknown, bin, root, options, None, Some(&recovery)).unwrap();
+        assert!(
+            prepared.allow_dirty,
+            "resuming keeps the blocked phase's changes"
+        );
+        assert!(dir.path().join(".fake-codex-trusted").is_file());
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        assert_eq!(recorded, ["codex", "trust", root, "--json"]);
+        assert!(
+            !dir.path().join(".fake-network-on").exists(),
+            "trust must not change the network"
+        );
+    }
+
+    #[test]
+    fn trust_codex_fails_when_codex_refuses_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let refused = client("ok", &[("FAKE_REIFU_CODEX_TRUST", "untrusted")]);
+        assert!(refused.trust_codex(fake_reifu_executable(), root).is_err());
+        assert!(!dir.path().join(".fake-codex-trusted").exists());
+        let unknown = client("ok", &[("FAKE_REIFU_CODEX_TRUST", "unknown")]);
+        unknown.trust_codex(fake_reifu_executable(), root).unwrap();
+        assert!(dir.path().join(".fake-codex-trusted").is_file());
     }
 
     #[test]

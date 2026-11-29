@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { investigateRun, scanUnpushed, startRun } from "./api";
+import { codexTrustStatus, investigateRun, scanUnpushed, startRun, trustCodex } from "./api";
 import { buildProjectRows, presetLabel, renderProjectList } from "./projects";
 import { renderProjectView } from "./project_view";
-import { canInvestigate, showInvestigation, showPublishCheck, startWithNetworkCheck } from "./run_checks";
+import { canInvestigate, checkNewProjectTrust, showInvestigation, showPublishCheck, startWithNetworkCheck } from "./run_checks";
 
 vi.mock(import("./api"), async (importOriginal) => ({
   ...await importOriginal(), startRun: vi.fn(), investigateRun: vi.fn(), scanUnpushed: vi.fn(),
+  codexTrustStatus: vi.fn(), trustCodex: vi.fn(),
 }));
 
 class Element extends EventTarget {
@@ -96,6 +97,76 @@ it("starts without a dialog when the backend allows launch and surfaces enable f
   await settle();
   click("許して始める");
   await expect(pending).rejects.toThrow("sync conflict");
+});
+
+it("asks to trust Codex before a run and registers trust when accepted", async () => {
+  const start = vi.mocked(startRun);
+  start.mockResolvedValueOnce("confirm_codex_trust").mockResolvedValue("started");
+  vi.mocked(trustCodex).mockResolvedValue(undefined);
+  const started = startWithNetworkCheck("trust-accept", options);
+  await settle();
+  expect(currentDialog().text).toContain("まだ信頼していません");
+  expect(currentDialog().text).toContain("rules");
+  click("信頼する");
+  expect(await started).toBe(true);
+  expect(trustCodex).toHaveBeenCalledWith("trust-accept");
+  expect(start.mock.calls).toEqual([
+    ["trust-accept", options],
+    ["trust-accept", options, undefined, undefined, true],
+  ]);
+});
+
+it("starts without trusting when deferred and does not ask again for the same project", async () => {
+  const start = vi.mocked(startRun);
+  start.mockResolvedValueOnce("confirm_codex_trust").mockResolvedValueOnce("started");
+  const first = startWithNetworkCheck("trust-defer", options);
+  await settle();
+  click("今はしない");
+  expect(await first).toBe(true);
+  expect(trustCodex).not.toHaveBeenCalled();
+  const dialogs = body.children.length;
+
+  start.mockResolvedValueOnce("confirm_codex_trust").mockResolvedValueOnce("started");
+  expect(await startWithNetworkCheck("trust-defer", options)).toBe(true);
+  expect(body.children).toHaveLength(dialogs);
+  expect(trustCodex).not.toHaveBeenCalled();
+  expect(start.mock.calls.at(-1)).toEqual(["trust-defer", options, undefined, undefined, true]);
+});
+
+it("checks Codex trust after New: asks when unknown, warns when untrusted, and is silent otherwise", async () => {
+  const status = vi.mocked(codexTrustStatus);
+  const warn = vi.fn();
+  status.mockResolvedValueOnce("unknown");
+  vi.mocked(trustCodex).mockResolvedValue(undefined);
+  const pending = checkNewProjectTrust("new-unknown", warn);
+  await settle();
+  click("信頼する");
+  await pending;
+  expect(trustCodex).toHaveBeenCalledWith("new-unknown");
+
+  const dialogs = body.children.length;
+  for (const trust of ["untrusted", "trusted", null] as const) {
+    status.mockResolvedValueOnce(trust);
+    await checkNewProjectTrust(`new-${String(trust)}`, warn);
+  }
+  expect(body.children).toHaveLength(dialogs);
+  expect(warn.mock.calls).toEqual([["Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません"]]);
+  expect(trustCodex).toHaveBeenCalledOnce();
+});
+
+it("offers to trust Codex and resume when the network failure happened without trust", async () => {
+  const recovery = { run_id: "demo-run", phase: "02_launch", report: "npm EACCES", trust_codex: true };
+  vi.mocked(investigateRun).mockResolvedValue({ cause: "codex_trust", recovery });
+  vi.mocked(startRun).mockResolvedValue("started");
+  const started = vi.fn();
+  showInvestigation("demo", null, vi.fn().mockResolvedValue(undefined), started);
+  await settle();
+  expect(currentDialog().text).toContain("Codex がこのプロジェクトを信頼していない");
+  expect(currentDialog().text).toContain("「信頼して続ける」を押すと、表示した報告書を削除します。");
+  click("信頼して続ける");
+  await settle();
+  expect(startRun).toHaveBeenCalledWith("demo", undefined, undefined, recovery);
+  expect(started).toHaveBeenCalledOnce();
 });
 
 it("offers investigation for failed and blocked runs and resumes with the displayed report", async () => {

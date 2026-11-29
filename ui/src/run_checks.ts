@@ -1,6 +1,7 @@
-import { investigateRun, scanUnpushed, startRun, type RunOptions, type RunUpdate, type Stage, type ScanReport, type SecretScanFailure } from "./api";
+import { codexTrustStatus, trustCodex, investigateRun, scanUnpushed, startRun, type RunOptions, type RunUpdate, type Stage, type ScanReport, type SecretScanFailure } from "./api";
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
+import { normalizePathKey } from "./projects";
 
 
 export function canInvestigate(stage: Stage | undefined, result: RunUpdate["progress"]["result"] | undefined): boolean {
@@ -8,10 +9,48 @@ export function canInvestigate(stage: Stage | undefined, result: RunUpdate["prog
 }
 
 export async function startWithNetworkCheck(project: string, options: RunOptions): Promise<boolean> {
-  if (await startRun(project, options) === "started") return true;
-  const choice = await confirmRunNetwork();
-  if (choice === null) return false;
-  return (await startRun(project, options, choice)) === "started";
+  let network: "enable" | "keep_disabled" | undefined;
+  let result = await startRun(project, options);
+  if (result === "confirm_network") {
+    const choice = await confirmRunNetwork();
+    if (choice === null) return false;
+    network = choice;
+    result = await startRun(project, options, network);
+  }
+  if (result === "confirm_codex_trust") {
+    await confirmCodexTrust(project);
+    result = await startRun(project, options, network, undefined, true);
+  }
+  return result === "started";
+}
+
+const deferredCodexTrust = new Set<string>();
+
+export async function checkNewProjectTrust(project: string, warn: (message: string) => void): Promise<void> {
+  const trust = await codexTrustStatus(project);
+  if (trust === "unknown") await confirmCodexTrust(project);
+  if (trust === "untrusted") warn("Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません");
+}
+
+async function confirmCodexTrust(project: string): Promise<void> {
+  const key = normalizePathKey(project);
+  if (deferredCodexTrust.has(key)) return;
+  const choice = await new Promise<boolean>((resolve) => {
+    const dialog = openDialog("Codex の信頼");
+    dialog.addEventListener("close", () => resolve(false), { once: true });
+    const footer = document.createElement("footer");
+    footer.append(
+      dialogButton("今はしない", () => dialog.close()),
+      dialogButton("信頼する", () => { resolve(true); dialog.close(); }, true),
+    );
+    dialog.append(
+      dialogText("h2", "Codex の信頼"),
+      dialogText("p", "Codex は、このプロジェクトをまだ信頼していません。信頼していないと、プロジェクトの Codex の設定と、git push などを止める決まり（rules）が効きません（ネットワークの設定は reifu が直接渡すので効きます）。Codex の設定（~/.codex/config.toml）に、このプロジェクトを信頼することを書き足しますか？"),
+      footer,
+    );
+  });
+  if (choice) await trustCodex(project);
+  else deferredCodexTrust.add(key);
 }
 
 export function confirmRunNetwork(): Promise<"enable" | "keep_disabled" | null> {
@@ -110,7 +149,7 @@ export function showInvestigation(
   void investigateRun(project, secretScan).then((result) => {
     if (!dialog.open) return;
     body.replaceChildren();
-    const phase = result.cause === "network" ? result.recovery.phase : result.phase;
+    const phase = "recovery" in result ? result.recovery.phase : result.phase;
     if (phase) body.append(dialogText("p", phase));
     const agent = dialogButton("エージェントに調べさせる", () => {
       if (launch !== null) void runAction(launch);
@@ -119,15 +158,22 @@ export function showInvestigation(
     if (launch === null) body.append(dialogText("p", "最初の指示（prompt_args）に対応するエージェントを選んでください。"));
     footer.append(agent);
     switch (result.cause) {
-      case "network": {
+      case "network":
+      case "codex_trust": {
+        const trust = result.cause === "codex_trust";
+        const action = trust ? "信頼して続ける" : "ネットワークを許して続ける";
         const report = result.recovery.report;
-        body.append(dialogText("p", "ネットワークが許されていないのが原因の可能性が高いです。"));
+        body.append(dialogText("p", trust
+          ? "Codex がこのプロジェクトを信頼していないので、ネットワークの設定が効いていなかった可能性があります（reifu 0.10.0 より前）。"
+          : "ネットワークが許されていないのが原因の可能性が高いです。"));
         if (report !== null) {
           body.append(dialogText("h3", "BLOCKED_REPORT.md"), dialogText("pre", report));
-          body.append(dialogText("p", "「ネットワークを許して続ける」を押すと、表示した報告書を削除します。"));
+          body.append(dialogText("p", `「${action}」を押すと、表示した報告書を削除します。`));
         }
-        body.append(dialogText("p", "設定を変更し、未コミットの変更を許可して、同じフェーズから再開します。"));
-        footer.append(dialogButton("ネットワークを許して続ける", () => {
+        body.append(dialogText("p", trust
+          ? "Codex の設定（~/.codex/config.toml）にこのプロジェクトの信頼を登録し、同じフェーズから再開します。"
+          : "設定を変更し、未コミットの変更を許可して、同じフェーズから再開します。"));
+        footer.append(dialogButton(action, () => {
           void runAction(async () => {
             await startRun(project, undefined, undefined, result.recovery);
             onStarted();

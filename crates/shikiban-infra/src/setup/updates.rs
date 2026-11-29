@@ -76,7 +76,7 @@ impl SetupService {
         })?)
     }
 
-    fn local_version(&self, program: &str) -> Result<String, UiError> {
+    pub(super) fn local_version(&self, program: &str) -> Result<String, UiError> {
         let result: LocalVersion =
             parse(self.version_command(program, &["version", "--json"], 5)?)?;
         Ok(result.version.trim_start_matches('v').to_owned())

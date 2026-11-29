@@ -249,6 +249,12 @@ type PhaseRunRecord struct {
 
 `reifu logs <dir> --json` は最新のラン記録を返す。フェーズ本文は `reifu logs <dir> --run <id> --phase <name>`、レビューは同じ引数に `--review` を付けて取得する。
 
+## Codex の信頼（reifu 013）
+
+- `status --json` の `codex` は `.reifu.jsonc` の `agents.targets` に `codex` があるときだけ出る: `{"codex":{"trust":"trusted"}}`。値は `trusted`・`untrusted`・`unknown`。
+- `reifu codex trust <dir> --json` は、登録したら `{"trust":"trusted","changed":true,"config_path":"…","backup_path":"…"}` を返す（設定を新しく作ったときは `backup_path` なし）。信頼済みは `changed: false` で Exit 0。明示的な `untrusted` は `trust: "untrusted"` で Exit 1（書き換えない）。読み書きの失敗も Exit 1。
+- `reifu run` は組み込みの Codex に `-c sandbox_workspace_write.network_access=<値>` と `-c approval_policy="<値>"` を渡すので、信頼していなくてもネットワークの設定は効く。`run_started` と `run_plan` に `codex_trust` が入る（Codex を使うときだけ）。
+
 ## バージョンの確認と更新（reifu 012）
 
 - `reifu version --json` の `version` は現在の版。開発ビルドでは `dev` の場合がある。

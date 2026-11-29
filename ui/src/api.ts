@@ -417,6 +417,7 @@ export interface RunRecovery {
   run_id: string;
   phase: string;
   report: string | null;
+  trust_codex?: boolean;
 }
 
 export interface ScanReport {
@@ -433,12 +434,20 @@ export interface ScanReport {
 }
 
 export type Investigation =
-  | { cause: "network"; recovery: RunRecovery }
+  | { cause: "network" | "codex_trust"; recovery: RunRecovery }
   | { cause: "secrets"; phase: string; scan: ScanReport }
   | { cause: "unknown"; phase: string | null; report: string | null };
 
-export const startRun = (project: string, options?: RunOptions, network?: "enable" | "keep_disabled", recovery?: RunRecovery) =>
-  invoke<"started" | "confirm_network">("reifu_run_start", { project, options, network, recovery });
+export type CodexTrust = "trusted" | "untrusted" | "unknown";
+export const codexTrustStatus = (project: string) =>
+  invoke<CodexTrust | null>("reifu_codex_trust_status", { project });
+export const trustCodex = (project: string) =>
+  invoke<void>("reifu_trust_codex", { project });
+export const onCodexTrustWarning = (callback: (message: string) => void) =>
+  listen<string>("codex-trust-warning", ({ payload }) => callback(payload));
+
+export const startRun = (project: string, options?: RunOptions, network?: "enable" | "keep_disabled", recovery?: RunRecovery, codexPromptHandled?: boolean) =>
+  invoke<"started" | "confirm_network" | "confirm_codex_trust">("reifu_run_start", { project, options, network, recovery, codexPromptHandled });
 
 export const investigateRun = (project: string, secretScan?: SecretScanFailure | null) =>
   invoke<Investigation>("reifu_investigate", { project, secretScan });
@@ -508,6 +517,8 @@ export interface SetupItemState {
 }
 
 export interface SetupCheckReport {
+  reifu_version?: string | null;
+  reifu_update_required?: boolean;
   items: SetupItemState[];
   has_missing_required: boolean;
   has_enabled_agent: boolean;

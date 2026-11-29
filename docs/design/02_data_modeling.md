@@ -262,3 +262,10 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `status --json` の `sandbox` は任意。フィールド全体がない場合はネットワーク無効として扱わない。「このまま始める」の選択は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。
 * `[prompts].investigate` は設定ファイルの任意キーで、Phase 0 と同じ長さ・文字種の検証を行う。対象フェーズ名は reifu の最新ラン記録から取得する。
 * `secret_scan_failed` はラン ID とフェーズ名で相関付ける。アプリを起動し直したときは reifu がフェーズ記録に保存した検出エラーを使う。スキャン結果の IPC は、範囲とコミット数、検出項目のパス・行・コミット・ルール・伏せた値・重さを返す。
+
+## PATH・バージョン・Codex の信頼のデータ（仕様 010）
+
+* `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.10.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
+* `status --json` の `codex` は任意。`codex.trust`（`trusted`・`untrusted`・`unknown`）がないとき（古い reifu・Codex を使わない）は信頼の確認をしない。
+* `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `codex_prompt_handled: true` を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
+* 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。

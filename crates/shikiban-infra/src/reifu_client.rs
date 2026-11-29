@@ -234,6 +234,28 @@ impl ReifuClient {
         parse_link_report(&out.stdout)
     }
 
+    pub fn trust_codex(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {
+        let (output, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::CodexTrust,
+            ["codex", "trust", dir, "--json"].map(str::to_owned).into(),
+            self.timeouts.standard,
+            Some(dir),
+            "reifu codex trust",
+        )?;
+        let result: shikiban_core::reifu::CodexStatus = serde_json::from_str(&output.stdout)
+            .map_err(|err| {
+                UiError::new(ErrorCode::ReifuFailed, format!("reifu codex trust: {err}"))
+            })?;
+        if result.trust != shikiban_core::reifu::CodexTrust::Trusted {
+            return Err(UiError::new(
+                ErrorCode::ReifuFailed,
+                "Codex の信頼を登録できませんでした",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn enable_network(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {
         let (out, _) = self.run_once(
             configured_path,

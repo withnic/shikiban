@@ -85,6 +85,7 @@ pub enum ReifuCommandKind {
     LinkApply,
     Scan,
     Network,
+    CodexTrust,
     Logs,
     Run,
 }
@@ -512,6 +513,21 @@ pub struct StatusReport {
     pub targets: BTreeMap<String, TargetReport>,
     pub runner: RunnerStatus,
     pub sandbox: Option<SandboxStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexStatus {
+    pub trust: CodexTrust,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexTrust {
+    Trusted,
+    Untrusted,
+    Unknown,
 }
 
 /// `reifu sync <dir> [--dry-run] --json` のレスポンス。
@@ -956,6 +972,10 @@ pub fn has_network_failure(sandbox: Option<&SandboxStatus>, text: &str) -> bool 
     if !sandbox.is_some_and(|sandbox| !sandbox.network_access) {
         return false;
     }
+    contains_network_failure(text)
+}
+
+pub fn contains_network_failure(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     [
         "eacces",

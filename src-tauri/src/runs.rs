@@ -14,8 +14,8 @@ use crate::app::ManagedRuntime;
 use crate::commands::{require_selected_project, run_blocking, selected_project_target};
 use crate::error::{lock_error, CommandResult};
 use crate::run_checks::{
-    prepare_checked_run, recovery_options, restore_blocked_report, start_prepared_run,
-    NetworkChoice, RunRecovery,
+    check_run_network, prepare_checked_run, recovery_options, restore_blocked_report,
+    start_prepared_run, NetworkChoice, RunRecovery,
 };
 
 #[derive(Default)]
@@ -135,6 +135,7 @@ impl Runs {
 #[serde(rename_all = "snake_case")]
 pub enum RunStart {
     ConfirmNetwork,
+    ConfirmCodexTrust,
     Started,
 }
 
@@ -145,6 +146,7 @@ pub async fn reifu_run_start(
     options: Option<RunOptions>,
     network: Option<NetworkChoice>,
     recovery: Option<RunRecovery>,
+    codex_prompt_handled: Option<bool>,
     app: AppHandle,
 ) -> CommandResult<RunStart> {
     run_blocking(move || {
@@ -184,7 +186,7 @@ pub async fn reifu_run_start(
             options
                 .ok_or_else(|| UiError::new(ErrorCode::UnsafeArgument, "ランの設定がありません"))?
         };
-        let Some(options) = prepare_checked_run(
+        let Some(options) = check_run_network(
             &client,
             &reifu_path,
             &root,
@@ -197,6 +199,26 @@ pub async fn reifu_run_start(
             return Ok(RunStart::ConfirmNetwork);
         };
 
+        if recovery.is_none()
+            && (options.implementer == "codex"
+                || (!options.no_review && options.reviewer.as_deref() == Some("codex")))
+        {
+            use shikiban_core::reifu::CodexTrust;
+            let trust = client.status(&reifu_path, &root)?.codex.map(|codex| codex.trust);
+            match trust {
+                Some(CodexTrust::Unknown) if !codex_prompt_handled.unwrap_or(false) => {
+                    return Ok(RunStart::ConfirmCodexTrust);
+                }
+                Some(CodexTrust::Untrusted) => {
+                    let _ = app.emit("codex-trust-warning", "Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません");
+                }
+                _ => {}
+            }
+        }
+
+        let options = prepare_checked_run(
+            &client, &reifu_path, &root, options, network, recovery.as_ref(),
+        )?;
         let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
         let (lock, _) = &*runs.0;
         let mut registry = lock.lock().map_err(|_| lock_error())?;

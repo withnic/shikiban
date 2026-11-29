@@ -370,11 +370,11 @@ mod tests {
                 notice.version.as_str(),
                 notice.required
             ),
-            ("0.8.9", "0.9.0", true)
+            ("0.8.9", "0.10.0", true)
         );
         assert_eq!(
             old.require_current_reifu(&config).unwrap_err().message,
-            "reifu を更新してください（v0.9.0 以上が必要）"
+            "reifu を更新してください（v0.10.0 以上が必要）"
         );
         let new = fake("ok");
         let notice = new.check_reifu_update(&config).unwrap();
@@ -384,17 +384,17 @@ mod tests {
                 notice.version.as_str(),
                 notice.required
             ),
-            ("0.9.0", "0.9.1", false)
+            ("0.10.0", "0.10.1", false)
         );
         assert!(fake("check_error").check_reifu_update(&config).is_none());
         assert!(fake("up_to_date").check_reifu_update(&config).is_none());
         assert_eq!(
             new.update_reifu(&config).unwrap(),
-            "reifu を v0.9.1 に更新しました"
+            "reifu を v0.10.1 に更新しました"
         );
         assert_eq!(
             fake("old_update_supported").update_reifu(&config).unwrap(),
-            "reifu を v0.9.1 に更新しました"
+            "reifu を v0.10.1 に更新しました"
         );
         assert_eq!(
             fake("update_error")
@@ -536,7 +536,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = shikiban_infra::store::StateStore::new(dir.path());
         let state = AppState {
-            skipped_reifu_update: Some("0.9.1".into()),
+            skipped_reifu_update: Some("0.10.1".into()),
             skipped_shikiban_update: Some("0.1.4".into()),
             ..AppState::default()
         };
@@ -547,8 +547,8 @@ mod tests {
         let state = saved.state;
         let mut notices = Notices {
             reifu: Some(ReifuUpdateNotice {
-                current: "0.9.0".into(),
-                version: "0.9.1".into(),
+                current: "0.10.0".into(),
+                version: "0.10.1".into(),
                 required: false,
             }),
             ..Notices::default()
@@ -559,14 +559,14 @@ mod tests {
         assert!(notices.visible(&state, "different reifu").reifu.is_none());
         notices.reifu = Some(ReifuUpdateNotice {
             current: "0.8.9".into(),
-            version: "0.9.0".into(),
+            version: "0.10.0".into(),
             required: true,
         });
         assert!(
             notices
                 .visible(
                     &AppState {
-                        skipped_reifu_update: Some("0.9.0".into()),
+                        skipped_reifu_update: Some("0.10.0".into()),
                         ..state
                     },
                     ""

@@ -229,6 +229,7 @@ impl SetupManager {
         emit: impl FnMut(&SetupStateEvent),
     ) -> CommandResult<SetupStateEvent> {
         let generation = self.begin_check()?;
+        self.service.refresh_path_or_log(config);
         let mut report = self.service.check_all(config);
         report.background_installer_notice = self.service.background_installer_notice();
         self.finish_check(generation, report, emit)

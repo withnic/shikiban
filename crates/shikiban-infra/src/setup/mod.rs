@@ -190,6 +190,24 @@ impl SetupService {
         refresh_process_path(self.registry.as_ref(), self.env.as_ref())
     }
 
+    pub fn refresh_path_for_config(&self, config: &Config) -> Result<String, UiError> {
+        let agents = config
+            .agents
+            .iter()
+            .filter_map(|agent| agent.command.first().map(String::as_str));
+        registry::refresh_process_path_with_agents(
+            self.registry.as_ref(),
+            self.env.as_ref(),
+            agents,
+        )
+    }
+
+    pub fn refresh_path_or_log(&self, config: &Config) {
+        if let Err(err) = self.refresh_path_for_config(config) {
+            eprintln!("PATH: {}", err.message);
+        }
+    }
+
     /// 各ツールの実在・Git の名前とメールアドレス・vswhere を確認して生データを返す。
     pub fn probe(&self, config: &Config) -> SetupProbeResult {
         let winget_path = self.resolve_program("winget.exe");
@@ -255,7 +273,18 @@ impl SetupService {
 
     /// 全項目を確認して判定結果レポートを返す（005 §3.2）。
     pub fn check_all(&self, config: &Config) -> SetupCheckReport {
-        evaluate_setup(&self.probe(config))
+        let probe = self.probe(config);
+        let mut report = evaluate_setup(&probe);
+        report.reifu_version = probe
+            .reifu_path
+            .as_deref()
+            .and_then(|path| self.local_version(path).ok());
+        report.reifu_update_required = report
+            .reifu_version
+            .as_deref()
+            .and_then(shikiban_core::setup::compare_reifu_to_minimum)
+            == Some(std::cmp::Ordering::Less);
+        report
     }
 
     /// 選んだプリセットに必要な任意ツールのうち不足しているものを確認して返す（005 §3.9）。
@@ -372,7 +401,7 @@ impl SetupService {
         };
 
         // 導入が終わるたびに PATH を取り直してから確かめ直す（005 §3.3・§3.7）。
-        if let Err(err) = self.refresh_path() {
+        if let Err(err) = self.refresh_path_for_config(config) {
             on_log(&format!(
                 "PATH の取り直しで警告が発生しました: {}",
                 err.message

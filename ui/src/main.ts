@@ -1,5 +1,7 @@
-import { canInvestigate, showInvestigation, showPublishCheck } from "./run_checks";
+import { checkNewProjectTrust, canInvestigate, showInvestigation, showPublishCheck } from "./run_checks";
 import "./styles.css";
+import { getVersion } from "@tauri-apps/api/app";
+import { renderSidebarVersions } from "./versions";
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { renderRunView, showRunDialog } from "./run_view";
 import { renderUpdateNotices, updateBlockReason } from "./updates";
@@ -40,6 +42,7 @@ import {
   listProjects,
   openInEditor,
   onConfigChanged,
+  onCodexTrustWarning,
   onRunUpdated,
   onRunWarning,
   onRunCloseRequested,
@@ -160,6 +163,7 @@ const treeStore: TreeStateStore = new Map();
 const reifuStore: ReifuStateStore = new Map();
 const contextMenu = new ContextMenuController();
 const firstRunState = createFirstRunLifecycleState();
+let shikibanVersion = "";
 let latestSetupStateEvent: SetupStateEvent | null = null;
 
 function getSelectedProject(): ProjectListItem | null {
@@ -285,6 +289,10 @@ function refreshAfterWrite(project: string): void {
   }
 }
 
+function showCodexTrustWarning(message: string): void {
+  showToast(toastContainer, message, "info");
+}
+
 function openSetup(dir: string | null): void {
   showSetupDialog(
     newDefaults,
@@ -293,7 +301,12 @@ function openSetup(dir: string | null): void {
       newDefaults = result.new_defaults;
       latestListRequestId++;
       applyProjectList(result.projects);
-      if (result.projects.selected !== null) refreshAfterWrite(result.projects.selected);
+      if (result.projects.selected !== null) {
+        refreshAfterWrite(result.projects.selected);
+        if (dir === null) {
+          void checkNewProjectTrust(result.projects.selected, showCodexTrustWarning).catch(reportError);
+        }
+      }
     },
     refreshAfterWrite,
     () => openFirstRunSetup(),
@@ -314,6 +327,7 @@ function syncReifuAvailabilityFromSetup(report: SetupCheckReport): void {
 function handleFirstRunState(state: SetupStateEvent): void {
   if (latestSetupStateEvent !== null && state.revision <= latestSetupStateEvent.revision) return;
   latestSetupStateEvent = state;
+  renderSidebarVersions(shikibanVersion, state.report);
   syncReifuAvailabilityFromSetup(state.report);
   const decision = applyFirstRunReport(firstRunState, state.report);
   renderSetupBanner(setupIncompleteBanner, state.report, openFirstRunSetup, state);
@@ -994,16 +1008,21 @@ function confirmClose(): void {
 }
 
 async function init(): Promise<void> {
+  void getVersion().then((version) => {
+    shikibanVersion = version;
+    renderSidebarVersions(version, latestSetupStateEvent?.report);
+  }).catch(reportError);
   await Promise.all([
     onRunUpdated(handleRunUpdate),
     onRunCloseRequested(confirmClose),
     onRunWarning(reportError),
+    onCodexTrustWarning(showCodexTrustWarning),
     onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
     onSetupState(handleFirstRunState),
     onUpdatesChanged(() => { void refreshUpdates().catch(reportError); }),
   ]).catch(reportError);
   settingsBtn.addEventListener("click", () => {
-    void getConfig().then((response) => showSettings(response, () => openFirstRunSetup(), checkShikibanUpdate)).catch(reportError);
+    void getConfig().then((response) => showSettings(response, () => openFirstRunSetup(), checkShikibanUpdate, () => ({ shikiban: shikibanVersion, setup: latestSetupStateEvent?.report }))).catch(reportError);
   });
   newProjectBtn.addEventListener("click", () => openSetup(null));
   addProjectBtn.addEventListener("click", () => {

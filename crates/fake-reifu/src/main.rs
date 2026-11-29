@@ -75,10 +75,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             let updated = effective_scenario != "up_to_date";
-            let to = if updated { "0.9.1" } else { "0.9.0" };
+            let to = if updated { "0.10.1" } else { "0.10.0" };
             println!(
                 "{}",
-                json!({"from": "0.9.0", "to": to, "updated": updated, "path": "reifu.exe"})
+                json!({"from": "0.10.0", "to": to, "updated": updated, "path": "reifu.exe"})
             );
             ExitCode::SUCCESS
         }
@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         "scan" => handle_scan(&args, effective_scenario),
         "logs" => handle_logs(&args, effective_scenario),
         "status" => handle_status(&args, effective_scenario),
+        "codex" => handle_codex_trust(&args),
         "sync" => handle_sync(&args, effective_scenario),
         "link" => handle_link(&args, effective_scenario),
         "run" => handle_run(&args, effective_scenario, sleep_ms),
@@ -102,7 +103,7 @@ fn main() -> ExitCode {
 fn handle_version(args: &[String], scenario: &str) -> ExitCode {
     let current = match scenario {
         "old_version" | "old_update_supported" => "0.8.9",
-        _ => "0.9.0",
+        _ => "0.10.0",
     };
     if has_flag(args, "--check") {
         if scenario == "check_error" || scenario == "old_version" {
@@ -110,11 +111,11 @@ fn handle_version(args: &[String], scenario: &str) -> ExitCode {
             return ExitCode::from(1);
         }
         let available = scenario != "up_to_date";
-        let latest = if available { "0.9.1" } else { current };
+        let latest = if available { "0.10.1" } else { current };
         println!(
             "{}",
             json!({"current": current, "latest": latest, "update_available": available,
-            "url": "https://github.com/withnic/reifu/releases/tag/v0.9.1", "comparable": true})
+            "url": "https://github.com/withnic/reifu/releases/tag/v0.10.1", "comparable": true})
         );
     } else {
         println!("{}", json!({"version": current}));
@@ -364,6 +365,9 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
             .join(".fake-network-on")
             .is_file();
         report["sandbox"] = json!({"mode": "workspace-write", "network_access": scenario == "network_on" || synced});
+    }
+    if let Some(trust) = codex_trust(&root) {
+        report["codex"] = json!({ "trust": trust });
     }
     println!("{report}");
     ExitCode::SUCCESS
@@ -828,4 +832,48 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             ExitCode::SUCCESS
         }
     }
+}
+
+/// `FAKE_REIFU_CODEX_TRUST`（`trusted`・`untrusted`・`unknown`）で `status --json` の `codex.trust` を返す。
+/// `codex trust` で登録したあと（`<root>/.fake-codex-trusted` がある）は `trusted`。
+fn codex_trust(root: &str) -> Option<String> {
+    let trust = env::var("FAKE_REIFU_CODEX_TRUST").ok()?;
+    if std::path::Path::new(root)
+        .join(".fake-codex-trusted")
+        .is_file()
+    {
+        return Some("trusted".into());
+    }
+    Some(trust)
+}
+
+fn handle_codex_trust(args: &[String]) -> ExitCode {
+    let (Some("trust"), Some(root)) = (args.get(1).map(String::as_str), args.get(2)) else {
+        eprintln!("expected codex trust <dir> --json");
+        return ExitCode::from(1);
+    };
+    if !has_flag(args, "--json") {
+        eprintln!("expected codex trust <dir> --json");
+        return ExitCode::from(1);
+    }
+    let config_path = r"C:\Users\demo\.codex\config.toml";
+    if codex_trust(root).as_deref() == Some("untrusted") {
+        println!(
+            "{}",
+            json!({"trust": "untrusted", "changed": false, "config_path": config_path})
+        );
+        eprintln!("Codex の設定でこのプロジェクトは信頼しないことになっています");
+        return ExitCode::from(1);
+    }
+    let marker = std::path::Path::new(root).join(".fake-codex-trusted");
+    let changed = !marker.is_file();
+    if fs::write(&marker, "").is_err() {
+        eprintln!("cannot write the trust marker");
+        return ExitCode::from(1);
+    }
+    println!(
+        "{}",
+        json!({"trust": "trusted", "changed": changed, "config_path": config_path})
+    );
+    ExitCode::SUCCESS
 }

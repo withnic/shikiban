@@ -59,6 +59,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Err(err) => (Config::default(), Some(err.message)),
             };
 
+            app.state::<crate::setup::SetupManager>()
+                .service()
+                .refresh_path_or_log(&config);
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&format!("shikiban v{}", app.package_info().version))?;
+            }
+
             let state_store = StateStore::new(&app_dir);
             let state_load = state_store.load();
 
@@ -105,6 +112,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::commit_preview,
             commands::commit_apply,
             commands::set_default_agent,
+            crate::run_checks::reifu_codex_trust_status,
+            crate::run_checks::reifu_trust_codex,
             crate::run_checks::reifu_investigate,
             crate::run_checks::reifu_scan_unpushed,
             crate::runs::reifu_run_start,

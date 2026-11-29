@@ -491,6 +491,13 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
                     });
                 }
             }
+            if req.program.ends_with("reifu.exe") && req.args == ["version", "--json"] {
+                return Ok(ExecOutput {
+                    exit_code: Some(0),
+                    stdout: r#"{"version":"0.10.0"}"#.into(),
+                    stderr: String::new(),
+                });
+            }
             panic!("unexpected capture command: {} {:?}", req.program, req.args);
         },
         |_req, _cancel, _on_line| Ok(StreamingOutcome::Exited(Some(0))),
@@ -666,6 +673,119 @@ fn refresh_process_path_joins_machine_then_user_expands_vars_and_adds_existing_c
     );
     assert_eq!(parts[3], cargo_bin.to_string_lossy());
     assert_eq!(parts[4], npm_bin.to_string_lossy());
+}
+
+/// `PATH` を読めない偽レジストリ（受け継いだ `PATH` を残すことの確認用）。
+struct FailingReadRegistry;
+
+impl PathRegistry for FailingReadRegistry {
+    fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError> {
+        Err(UiError::new(
+            ErrorCode::ConfigInvalid,
+            "machine PATH unavailable",
+        ))
+    }
+
+    fn read_user_path(&self) -> Result<Option<RegPathValue>, UiError> {
+        Ok(None)
+    }
+
+    fn write_user_path(&self, _value: &RegPathValue) -> Result<(), UiError> {
+        unreachable!("refresh must not write the registry")
+    }
+
+    fn broadcast_environment_change(&self) -> Result<(), UiError> {
+        unreachable!("refresh must not broadcast")
+    }
+}
+
+fn path_service(env: Arc<IsolatedEnv>, registry: Arc<dyn PathRegistry>) -> SetupService {
+    SetupService::with_deps(
+        env,
+        registry,
+        Arc::new(FakeHttpClient::default()),
+        Arc::new(FakeCommandRunner::new(
+            |req| panic!("unexpected capture command: {} {:?}", req.program, req.args),
+            |_req, _cancel, _on_line| Ok(StreamingOutcome::Exited(Some(0))),
+        )),
+    )
+}
+
+#[test]
+fn refresh_for_config_replaces_stale_inherited_path_and_adds_known_agent_dirs_once() {
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    // 受け継いだ PATH は Node.js と npm を入れる前の古い値（010 §1）。
+    env.set_path(r"C:\Stale");
+    let node_dir = PathBuf::from(env.get_var("ProgramFiles").unwrap()).join("nodejs");
+    fs::create_dir_all(&node_dir).unwrap();
+    let npm_bin = PathBuf::from(env.get_var("APPDATA").unwrap()).join("npm");
+    create_file(&npm_bin, "codex.cmd", b"");
+    let agy = create_file(
+        Path::new(&env.get_var("LOCALAPPDATA").unwrap()),
+        "agy/bin/agy.exe",
+        b"",
+    );
+    let agy_dir = dunce::canonicalize(agy.parent().unwrap())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let registry = Arc::new(FakeRegistry::with_paths(
+        Some(RegPathValue {
+            value: format!(r"%SystemRoot%\System32;{}", node_dir.display()),
+            kind: RegPathKind::RegExpandSz,
+        }),
+        None,
+    ));
+    let service = path_service(env.clone(), registry);
+    let config = Config::default();
+    assert!(config
+        .agents
+        .iter()
+        .any(|agent| agent.command.first().map(String::as_str) == Some("agy")));
+
+    let first = service.refresh_path_for_config(&config).unwrap();
+    assert_eq!(env.current_path(), first);
+    let parts: Vec<&str> = first.split(';').collect();
+    assert!(!parts.contains(&r"C:\Stale"), "{first}");
+    assert_eq!(parts[0], r"C:\FakeWindows\System32");
+    assert_eq!(parts[1], node_dir.to_string_lossy());
+    assert!(
+        parts.contains(&npm_bin.to_string_lossy().as_ref()),
+        "{first}"
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|part| part.eq_ignore_ascii_case(&agy_dir))
+            .count(),
+        1,
+        "{first}"
+    );
+    assert_eq!(parts.last().copied(), Some(agy_dir.as_str()), "{first}");
+    // npm の codex.cmd は組み立てた PATH で見つかるので、同じフォルダーは足さない。
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|part| part.eq_ignore_ascii_case(&npm_bin.to_string_lossy()))
+            .count(),
+        1,
+        "{first}"
+    );
+
+    let second = service.refresh_path_for_config(&config).unwrap();
+    assert_eq!(second, first);
+}
+
+#[test]
+fn refresh_for_config_keeps_inherited_path_when_registry_cannot_be_read() {
+    let tmp = tempdir().unwrap();
+    let env = Arc::new(IsolatedEnv::from_root(tmp.path()));
+    env.set_path(r"C:\Inherited");
+    let service = path_service(env.clone(), Arc::new(FailingReadRegistry));
+    assert!(service.refresh_path_for_config(&Config::default()).is_err());
+    service.refresh_path_or_log(&Config::default());
+    assert_eq!(env.current_path(), r"C:\Inherited");
 }
 
 #[test]

@@ -118,14 +118,48 @@ pub fn refresh_process_path(
     registry: &dyn PathRegistry,
     env: &dyn SetupEnv,
 ) -> Result<String, UiError> {
+    refresh_process_path_with_agents(registry, env, std::iter::empty())
+}
+
+pub(super) fn refresh_process_path_with_agents<'a>(
+    registry: &dyn PathRegistry,
+    env: &dyn SetupEnv,
+    agents: impl Iterator<Item = &'a str>,
+) -> Result<String, UiError> {
     let machine = registry.read_machine_path()?;
     let user = registry.read_user_path()?;
-    let new_path = compose_process_path(
+    let mut new_path = compose_process_path(
         machine.as_ref().map(|v| v.value.as_str()),
         user.as_ref().map(|v| v.value.as_str()),
         |k| env.get_var(k),
         |p| env.dir_exists(p),
     );
+    for program in agents {
+        use crate::exec::{resolve_executable_with, ExecutableSource};
+        let Ok(found) = resolve_executable_with(
+            program,
+            |key| {
+                if key == "PATH" {
+                    Some(new_path.clone())
+                } else {
+                    env.get_var(key)
+                }
+            },
+            |path| env.canonical_file(path),
+            |path| env.directory_names(path),
+        ) else {
+            continue;
+        };
+        if found.source == ExecutableSource::Known {
+            if let Some((dir, _)) = found.path.rsplit_once(['\\', '/']) {
+                if let Some(path) =
+                    append_to_user_path(Some(&new_path), dir, |key| env.get_var(key))
+                {
+                    new_path = path;
+                }
+            }
+        }
+    }
     env.set_path(&new_path);
     Ok(new_path)
 }
