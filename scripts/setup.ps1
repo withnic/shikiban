@@ -137,8 +137,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
 
     if ($Build) {
-        Write-Step 'npm run tauri build'
-        & npm run tauri build
+        Write-Step 'npm run tauri build (local installer)'
+        & npm run tauri build -- --config src-tauri/tauri.local-build.json
         if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
         Write-Host ''
         Write-Host "Installer: $(Join-Path $root 'target\release\bundle\nsis')" -ForegroundColor Green
@@ -150,6 +150,6 @@ try {
 Write-Host ''
 Write-Host 'Done.' -ForegroundColor Green
 Write-Host "  Run in development mode:  cd `"$root`"; npm run tauri dev"
-if (-not $Build) { Write-Host "  Build the installer:      cd `"$root`"; npm run tauri build" }
+if (-not $Build) { Write-Host "  Build the installer:      cd `"$root`"; npm run tauri build -- --config src-tauri/tauri.local-build.json" }
 Write-Host '  AI agents are not installed by this script. Install the ones you use (Claude Code, Codex, Gemini CLI, Antigravity).'
 Write-Host '  Open a new terminal so that the updated PATH is picked up everywhere.'

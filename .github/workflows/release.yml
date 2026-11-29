@@ -36,8 +36,8 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $version"
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag $env:GITHUB_REF_NAME does not match tauri.conf.json version $version"
           }
 
       - name: Install dependencies
@@ -48,6 +48,9 @@ jobs:
         run: ./scripts/third-party-licenses.ps1 -Check
 
       - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
 
       - name: Publish release
@@ -55,8 +58,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $installers = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          $installers = @(Get-ChildItem target/release/bundle/nsis/*_x64-setup.exe)
           if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count)" }
-          $sums = $installers | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+          $installer = $installers[0]
+          $signature = "$($installer.FullName).sig"
+          if (!(Test-Path -LiteralPath $signature -PathType Leaf)) { throw "Updater signature is missing" }
+          $signed = (Get-Content -LiteralPath $signature -Raw).Trim()
+          if (!$signed) { throw "Updater signature is empty" }
+          $tag = $env:GITHUB_REF_NAME
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $asset = [Uri]::EscapeDataString($installer.Name)
+          $manifest = @{
+            version = $version
+            pub_date = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            platforms = @{
+              'windows-x86_64' = @{
+                url = "https://github.com/withnic/shikiban/releases/download/$tag/$asset"
+                signature = $signed
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content latest.json -Encoding utf8NoBOM
+          $assets = @($installer.FullName, $signature, 'latest.json')
+          $sums = Get-Item -LiteralPath $assets | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
           Set-Content -Path checksums.txt -Value $sums -Encoding ascii
-          gh release create "${{ github.ref_name }}" $installers[0].FullName checksums.txt --title "${{ github.ref_name }}" --generate-notes
+          gh release create $tag @assets checksums.txt --title $tag --generate-notes

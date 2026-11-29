@@ -277,6 +277,58 @@ pub fn install_reifu_from_release(
             )
         })?;
 
+    let (exe_bytes, _) = download_verified_reifu(client, arch, timeout, cancel, on_log)?;
+    let install_dir = PathBuf::from(&local_app_data)
+        .join("Programs")
+        .join("reifu");
+    let dest_exe = install_dir.join("reifu.exe");
+    atomic_write_bytes(&dest_exe, &exe_bytes)?;
+    let install_dir_str = install_dir.to_string_lossy().into_owned();
+    if append_dir_to_user_path(registry, env, &install_dir_str)? {
+        on_log(&format!(
+            "ユーザーの PATH に {install_dir_str} を追加しました"
+        ));
+    }
+    on_log(&format!(
+        "reifu.exe を {} に配置しました",
+        dest_exe.display()
+    ));
+    Ok(dest_exe.to_string_lossy().into_owned())
+}
+
+pub(super) fn replace_reifu_from_release(
+    client: &dyn HttpClient,
+    arch: ReifuArch,
+    timeout: Duration,
+    dest: &Path,
+) -> Result<(), UiError> {
+    let cancel = AtomicBool::new(false);
+    let (exe_bytes, tag) = download_verified_reifu(client, arch, timeout, &cancel, &mut |_| {})?;
+    let comparison = tag
+        .as_deref()
+        .and_then(shikiban_core::setup::compare_reifu_to_minimum);
+    if !matches!(
+        comparison,
+        Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
+    ) {
+        return Err(UiError::new(
+            ErrorCode::SetupFailed,
+            format!(
+                "reifu v{} 以上の配布物を確認できませんでした",
+                shikiban_core::setup::MIN_REIFU_VERSION
+            ),
+        ));
+    }
+    atomic_write_bytes(dest, &exe_bytes)
+}
+
+fn download_verified_reifu(
+    client: &dyn HttpClient,
+    arch: ReifuArch,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<(Vec<u8>, Option<String>), UiError> {
     let deadline = Instant::now() + timeout;
 
     on_log("reifu の最新リリース情報を取得しています...");
@@ -337,24 +389,7 @@ pub fn install_reifu_from_release(
     let exe_bytes = extract_reifu_exe_from_zip(&zip_bytes, REIFU_MAX_UNPACKED_BYTES)?;
     check_cancelled(cancel)?;
 
-    let install_dir = PathBuf::from(&local_app_data)
-        .join("Programs")
-        .join("reifu");
-    let dest_exe = install_dir.join("reifu.exe");
-    atomic_write_bytes(&dest_exe, &exe_bytes)?;
-
-    let install_dir_str = install_dir.to_string_lossy().into_owned();
-    if append_dir_to_user_path(registry, env, &install_dir_str)? {
-        on_log(&format!(
-            "ユーザーの PATH に {install_dir_str} を追加しました"
-        ));
-    }
-
-    on_log(&format!(
-        "reifu.exe を {} に配置しました",
-        dest_exe.display()
-    ));
-    Ok(dest_exe.to_string_lossy().into_owned())
+    Ok((exe_bytes, assets.tag_name))
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<(), UiError> {

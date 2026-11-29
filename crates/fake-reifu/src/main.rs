@@ -61,6 +61,27 @@ fn main() -> ExitCode {
     };
 
     match subcmd {
+        "version" => handle_version(&args, effective_scenario),
+        "help" if args.get(1).is_some_and(|arg| arg == "version") => {
+            println!("Usage: reifu version --json");
+            if effective_scenario != "old_version" {
+                println!("  -check");
+            }
+            ExitCode::SUCCESS
+        }
+        "update" if has_flag(&args, "--json") => {
+            if effective_scenario == "update_error" {
+                eprintln!("この場所の reifu は更新できません");
+                return ExitCode::from(1);
+            }
+            let updated = effective_scenario != "up_to_date";
+            let to = if updated { "0.9.1" } else { "0.9.0" };
+            println!(
+                "{}",
+                json!({"from": "0.9.0", "to": to, "updated": updated, "path": "reifu.exe"})
+            );
+            ExitCode::SUCCESS
+        }
         "preset" => handle_preset(&args),
         "new" => handle_setup("new", &args, effective_scenario),
         "init" => handle_setup("init", &args, effective_scenario),
@@ -76,6 +97,29 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn handle_version(args: &[String], scenario: &str) -> ExitCode {
+    let current = match scenario {
+        "old_version" | "old_update_supported" => "0.8.9",
+        _ => "0.9.0",
+    };
+    if has_flag(args, "--check") {
+        if scenario == "check_error" || scenario == "old_version" {
+            eprintln!("確かめられませんでした");
+            return ExitCode::from(1);
+        }
+        let available = scenario != "up_to_date";
+        let latest = if available { "0.9.1" } else { current };
+        println!(
+            "{}",
+            json!({"current": current, "latest": latest, "update_available": available,
+            "url": "https://github.com/withnic/reifu/releases/tag/v0.9.1", "comparable": true})
+        );
+    } else {
+        println!("{}", json!({"version": current}));
+    }
+    ExitCode::SUCCESS
 }
 
 fn write_heavy_stderr() {

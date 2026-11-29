@@ -679,7 +679,7 @@ fn reifu_download_verifies_checksum_extracts_only_reifu_exe_and_handles_redirect
             kind: RegPathKind::RegExpandSz,
         }),
     );
-    let http = FakeHttpClient::default();
+    let http = Arc::new(FakeHttpClient::default());
 
     let exe_payload = b"MZ-fake-reifu-binary";
     let zip_bytes = make_zip(&[
@@ -711,7 +711,7 @@ fn reifu_download_verifies_checksum_extracts_only_reifu_exe_and_handles_redirect
         HttpResponse {
             status: 200,
             location: None,
-            body: release_json.into_bytes(),
+            body: release_json.clone().into_bytes(),
         },
     );
     http.add_route(
@@ -750,7 +750,7 @@ fn reifu_download_verifies_checksum_extracts_only_reifu_exe_and_handles_redirect
     let cancel = AtomicBool::new(false);
     let mut logs = Vec::new();
     let installed_path = install_reifu_from_release(
-        &http,
+        http.as_ref(),
         &reg,
         &env,
         ReifuArch::Amd64,
@@ -779,6 +779,94 @@ fn reifu_download_verifies_checksum_extracts_only_reifu_exe_and_handles_redirect
         .ends_with(&expected_dir.to_string_lossy().into_owned()));
     assert_eq!(reg.broadcasts(), 1);
     assert!(!logs.is_empty());
+
+    let legacy_exe = tmp.path().join("reifu.exe");
+    fs::write(&legacy_exe, b"MZ-old-reifu").unwrap();
+    let runner = FakeCommandRunner::new(
+        move |request| {
+            let stdout = match request.args.as_slice() {
+                [command, flag] if command == "version" && flag == "--json" => {
+                    let data = fs::read(&request.program).unwrap();
+                    if data == exe_payload {
+                        json!({"version": "1.2.3"}).to_string()
+                    } else {
+                        assert_eq!(data, b"MZ-old-reifu");
+                        json!({"version": "0.8.9"}).to_string()
+                    }
+                }
+                [command, target] if command == "help" && target == "version" => {
+                    "version --json".into()
+                }
+                other => panic!("unexpected command: {other:?}"),
+            };
+            Ok(ExecOutput {
+                exit_code: Some(0),
+                stdout,
+                stderr: String::new(),
+            })
+        },
+        |_, _, _| panic!("unexpected streaming request"),
+    );
+    let reg = Arc::new(reg);
+    let service =
+        SetupService::with_deps(Arc::new(env), reg.clone(), http.clone(), Arc::new(runner))
+            .with_arch(ReifuArch::Amd64);
+    let mut config = Config::default();
+    config.general.reifu_path = legacy_exe.to_string_lossy().into_owned();
+    let checked = service.check_reifu_update(&config).unwrap();
+    assert!(checked.required);
+    http.add_route(
+        REIFU_LATEST_RELEASE_URL,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: release_json
+                .replace(r#""tag_name":"v1.2.3""#, r#""tag_name":"v0.8.8""#)
+                .into_bytes(),
+        },
+    );
+    assert!(service
+        .update_reifu(&config)
+        .unwrap_err()
+        .message
+        .contains("以上の配布物を確認"));
+    assert_eq!(fs::read(&legacy_exe).unwrap(), b"MZ-old-reifu");
+    http.add_route(
+        REIFU_LATEST_RELEASE_URL,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: release_json.into_bytes(),
+        },
+    );
+    http.add_route(
+        redirected_checksums_url,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: format!("{}  reifu_1.2.3_windows_amd64.zip\n", "0".repeat(64)).into_bytes(),
+        },
+    );
+    assert!(service
+        .update_reifu(&config)
+        .unwrap_err()
+        .message
+        .contains("SHA-256"));
+    assert_eq!(fs::read(&legacy_exe).unwrap(), b"MZ-old-reifu");
+    http.add_route(
+        redirected_checksums_url,
+        HttpResponse {
+            status: 200,
+            location: None,
+            body: format!("{sha}  reifu_1.2.3_windows_amd64.zip\n").into_bytes(),
+        },
+    );
+    assert_eq!(
+        service.update_reifu(&config).unwrap(),
+        "reifu を v1.2.3 に更新しました"
+    );
+    assert_eq!(fs::read(&legacy_exe).unwrap(), exe_payload);
+    assert_eq!(reg.broadcasts(), 1);
 }
 
 #[test]

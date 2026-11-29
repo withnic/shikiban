@@ -1,3 +1,5 @@
+import type { UpdateNotice } from "./api";
+import { updateButton, updateMessage } from "./updates";
 import {
   type LaunchResult,
   type SetupCheckReport,
@@ -216,6 +218,9 @@ function describeSetupChanges(before: SetupCheckReport | null, after: SetupCheck
 
 export interface FirstRunSetupDialogOptions {
   initialState?: SetupStateEvent | null;
+  requiredReifuUpdate?: () => UpdateNotice | null;
+  updateBlockReason?: () => string;
+  onUpdateReifu?: (version: string) => Promise<string>;
   onStateChange?: (state: SetupStateEvent) => void;
   now?: () => number;
   onAgentLaunched?: (result: LaunchResult) => void;
@@ -244,6 +249,7 @@ export function showFirstRunSetupDialog(
   let statusNotice = "";
   let batchNotice = "";
   let checkNotice = "";
+  let updateNotice = "";
   let previousCheck: SetupCheckReport | null = null;
   let errorMessage = "";
   let gitNameDraft = report?.git_identity_name ?? "";
@@ -278,6 +284,7 @@ export function showFirstRunSetupDialog(
   }
 
   const timer = setInterval(syncProgress, 1000);
+  dialog.addEventListener("updates-changed", () => render());
 
   dialog.addEventListener(
     "close",
@@ -460,7 +467,10 @@ export function showFirstRunSetupDialog(
       titleGroup.append(disabledBadge);
     }
 
-    const statusBadge = dialogText("span", formatSetupItemStatusLabel(item));
+    const requiredUpdate = item.id === "reifu" && item.status === "ok"
+      ? options.requiredReifuUpdate?.() : null;
+    const statusBadge = dialogText("span", requiredUpdate
+      ? updateMessage("reifu", requiredUpdate) : formatSetupItemStatusLabel(item));
     statusBadge.className = `badge setup-status-badge setup-status-${item.status}`;
     titleGroup.append(statusBadge);
 
@@ -469,7 +479,20 @@ export function showFirstRunSetupDialog(
 
     const agentId = getSetupAgentId(item.id);
 
-    if (item.id === "git_identity") {
+    if (requiredUpdate) {
+      const reason = options.updateBlockReason?.() ?? "";
+      actions.append(updateButton("reifu", reason, () => {
+        if (!options.onUpdateReifu) return;
+        updateNotice = "";
+        errorMessage = "";
+        void options.onUpdateReifu(requiredUpdate.version).then((message) => {
+          updateNotice = message;
+        }).catch((error) => {
+          errorMessage = formatError(error).text;
+        }).finally(() => { if (!closed) render(); });
+      }));
+      if (reason) actions.append(dialogText("span", reason));
+    } else if (item.id === "git_identity") {
       if (item.status === "ok" && !editingGitIdentity) {
         const edit = dialogButton("変更", () => {
           gitNameDraft = report?.git_identity_name ?? "";
@@ -674,8 +697,9 @@ export function showFirstRunSetupDialog(
         children.push(hint);
       }
     }
-    if (checkNotice) {
-      const notice = dialogText("p", checkNotice);
+    for (const text of [checkNotice, updateNotice]) {
+      if (!text) continue;
+      const notice = dialogText("p", text);
       notice.setAttribute("role", "status");
       children.push(notice);
     }

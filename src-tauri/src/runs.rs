@@ -111,6 +111,11 @@ fn needs_confirmation(active_runs: usize, closing: bool) -> bool {
 }
 
 impl Runs {
+    pub fn busy(&self) -> CommandResult<bool> {
+        let registry = self.0 .0.lock().map_err(|_| lock_error())?;
+        Ok(registry.pending() != 0 || registry.closing)
+    }
+
     pub fn intercept_close(&self, window: &tauri::Window) -> bool {
         let (lock, _) = &*self.0;
         let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
@@ -164,7 +169,14 @@ pub async fn reifu_run_start(
         let key = normalize_path_key(&root);
         // Reserve the project so the reifu calls below can run without holding the locks
         // (the window close handler takes the registry lock on the main thread).
-        let (reservation, dismissed) = StartReservation::acquire(&runs, &key)?;
+        let updates = app.state::<crate::updates::Updates>();
+        let (reservation, dismissed) = {
+            let _gate = updates.allow_start()?;
+            StartReservation::acquire(&runs, &key)?
+        };
+        if recovery.is_some() || matches!(network, Some(NetworkChoice::Enable)) {
+            crate::setup::require_current_reifu(&app)?;
+        }
 
         let options = if let Some(recovery) = &recovery {
             recovery_options(&client, &reifu_path, &root, recovery)?

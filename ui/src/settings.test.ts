@@ -99,7 +99,7 @@ it("renders executable sources and disables rescanning while a search runs", asy
   }
 });
 
-it("includes a Setup button in settings that closes settings and opens setup", () => {
+it("checks for updates in settings and opens setup", async () => {
   const body = new TestElement();
   vi.stubGlobal("document", { body, createElement: () => new TestElement() });
   vi.stubGlobal("Option", class { constructor(public text: string, public value: string) {} });
@@ -124,7 +124,17 @@ it("includes a Setup button in settings that closes settings and opens setup", (
       run_defaults: { implementer: "claude", reviewer: "codex", no_review: false, notify: true },
       reifu_available: true,
     };
-    showSettings(response, onOpenSetup);
+    const checkUpdate = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(undefined);
+    showSettings(response, onOpenSetup, checkUpdate);
+    const check = body.find((el) => el.textContent === "更新を確かめる")!;
+    check.dispatchEvent(new Event("click"));
+    expect(check.disabled).toBe(true);
+    await vi.waitFor(() => expect(body.find((el) => el.textContent === "確かめられませんでした")).toBeDefined());
+    expect(check.disabled).toBe(false);
+    check.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(body.find((el) => el.textContent === "確認しました")).toBeDefined());
+    expect(checkUpdate).toHaveBeenCalledTimes(2);
     expect(body.find((el) => el.textContent === "プロジェクトを並べて置く上のフォルダーです。直下のプロジェクトが一覧に出て、New で作る場所の候補にもなります")).toBeDefined();
     const setupBtn = body.find((el) => el.textContent === "セットアップ")!;
     expect(setupBtn).toBeDefined();

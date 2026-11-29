@@ -112,6 +112,23 @@ pub const NPM_PACKAGE_CODEX: &str = "@openai/codex";
 pub const NPM_PACKAGE_GEMINI: &str = "@google/gemini-cli";
 
 /// reifu の最新リリース API URL（005 §3.6）。
+pub const MIN_REIFU_VERSION: &str = "0.9.0";
+
+pub fn compare_reifu_to_minimum(version: &str) -> Option<std::cmp::Ordering> {
+    fn numbers(version: &str) -> Option<[u64; 3]> {
+        let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+        let result = [
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ];
+        parts.next().is_none().then_some(result)
+    }
+    numbers(version)
+        .zip(numbers(MIN_REIFU_VERSION))
+        .map(|(current, minimum)| current.cmp(&minimum))
+}
+
 pub const REIFU_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/withnic/reifu/releases/latest";
 

@@ -55,6 +55,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
 |  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
+|  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
 | `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
@@ -120,7 +121,7 @@ shikiban/
   * New・導入では、ジャンクションを解決した対象の直下に `.git` がなければ、ドライブのルートまで最も近い親の `.git` ファイルまたはディレクトリを探す。プレビューで親を表示し、適用時にも reifu の起動前に再検査する。入れ子になる場合はユーザーの確認を必須とする。
 * **Tauri の権限・ネットワーク境界**:
   * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ。プロセス起動・ファイル読み取り・reifu ダウンロードはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
-  * CSP は `default-src 'self'` のまま変えない。外部への HTTPS 通信は Rust 側（`shikiban-infra::setup::reifu_download`）の reifu 取得のみとし、許可ホスト 4 種（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）への接続・リダイレクトのみを許可し、SHA-256 検証が完了するまでディスクに書かない。
+  * CSP は `default-src 'self'`。reifu の導入と旧版の置き換え（`shikiban-infra::setup::reifu_download`）は、許可ホスト 4 種（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）への接続・リダイレクトを許可し、SHA-256 検証が完了してから書き込む。shikiban 自身の配布元は Tauri の設定で固定し、配布物を公開鍵で検証してからインストーラーを起動する。
 * **OS / WSL 差異**:
   * パスは Windows 形式で扱い、`\\?\` は `dunce` で外す。UNC（`\\wsl$` を含む）は MVP では拒否する。
   * 生成・編集するファイルは UTF-8（BOM なし）・LF。
@@ -204,3 +205,7 @@ shikiban/
 * `2026-11-29`（仕様 009 §3.2）: shikiban はネットワーク無効時の既知のログ文字列と reifu の秘密情報検出を判定する。一般の原因調査は、プロジェクトを作業ディレクトリとする既定エージェントに依頼する。再開時には表示した報告書の内容と最新ランのフェーズを再確認し、同期が成功してから報告書を削除する。
 * `2026-11-29`（仕様 009 §3.3）: 一覧の種類は各プロジェクトの JSONC から直接読む。一覧を更新するたびにプロジェクトごとの reifu プロセスを起動するコストを避ける。
 * `2026-11-29`（仕様 009 §3.4）: `reifu_scan_unpushed(project)` は選択中のプロジェクトに対し reifu の検査結果を返す。終了コード 2 を検出ありとして扱い、UI には伏せた値を渡す。
+
+* `2026-11-29`（仕様 009 §3.5・§3.6）更新は利用者の操作で始める。ランの途中で reifu の挙動が変わることや、shikiban の再起動で作業が止まることを防ぎ、更新のタイミングを利用者が決められるようにする。Rust 側で更新・ランの開始・セットアップの導入を調停する。Tauri updater の IPC は WebView に公開せず、Rust の更新コマンドを通す。
+* `2026-11-29` shikiban は取得したインストーラーを起動して自身を置き換えるため、配置済みの公開鍵を信頼の起点として Tauri の署名検証を使う。reifu は既存の配布契約が提供する `checksums.txt` で SHA-256 を照合する。この照合は転送や配布物の不一致を検出し、配布元の真正性は GitHub への HTTPS に依存する。
+* `2026-11-29` 署名秘密鍵を失うと、既存の shikiban が信頼する鍵で新しいインストーラーに署名できない。別の鍵でリリースする場合は、新しい公開鍵を含む版を利用者が手動で入れ直してからアプリ内更新を再開する。署名用の秘密は Release のビルドステップだけに渡す。

@@ -5,6 +5,10 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "updater:deny-check",
+    "updater:deny-download",
+    "updater:deny-install",
+    "updater:deny-download-and-install"
   ]
 }

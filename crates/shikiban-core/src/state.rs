@@ -80,6 +80,10 @@ pub struct AppState {
     pub new_defaults: NewDefaults,
     #[serde(default)]
     pub run_defaults: RunDefaults,
+    #[serde(default)]
+    pub skipped_reifu_update: Option<String>,
+    #[serde(default)]
+    pub skipped_shikiban_update: Option<String>,
 }
 
 impl Default for AppState {
@@ -90,6 +94,8 @@ impl Default for AppState {
             selected: None,
             new_defaults: NewDefaults::default(),
             run_defaults: RunDefaults::default(),
+            skipped_reifu_update: None,
+            skipped_shikiban_update: None,
         }
     }
 }

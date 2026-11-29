@@ -98,7 +98,7 @@ export function executableSection(dialog: HTMLDialogElement): HTMLFieldSetElemen
   return section;
 }
 
-export function showSettings(response: ConfigResponse, onOpenSetup?: () => void): void {
+export function showSettings(response: ConfigResponse, onOpenSetup?: () => void, onCheckUpdate?: () => Promise<void>): void {
   const dialog = openDialog("設定");
   const executables = executableSection(dialog);
   let busy = false;
@@ -203,6 +203,20 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void)
     }
 
     const footer = document.createElement("footer");
+    if (onCheckUpdate) {
+      const updateStatus = dialogText("span", "");
+      updateStatus.setAttribute("role", "status");
+      const check = dialogButton("更新を確かめる", () => {
+        check.disabled = true;
+        updateStatus.textContent = "確認中…";
+        void onCheckUpdate().then(() => {
+          updateStatus.textContent = "確認しました";
+        }).catch(() => {
+          updateStatus.textContent = "確かめられませんでした";
+        }).finally(() => { check.disabled = false; });
+      });
+      footer.append(check, updateStatus);
+    }
     footer.append(...buttons);
     dialog.replaceChildren(dialogText("h2", "設定"), dialogText("p", response.config_path),
       form, executables, error, footer);

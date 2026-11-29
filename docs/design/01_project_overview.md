@@ -43,7 +43,7 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
 |  |  | `reifu logs` / `sync --import` / `preset export` / `hook verify` の GUI 化、`git push` など外部に影響する Git 操作 |
 |  |  | macOS / Linux 対応、タスクトレイ常駐、ログイン時の自動起動 |
 |  |  | UNC パス（`\\server\share`、`\\wsl$\...`）上のプロジェクト、`.gitignore` に従ったツリーの絞り込み |
-|  |  | 自動アップデート、インストーラーの署名、多言語対応（UI は日本語のみ） |
+|  |  | 無人での更新、Windows Authenticode 署名、多言語対応（UI は日本語のみ） |
 
 ## 4. 非機能要件・受け入れ基準
 
@@ -57,7 +57,7 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
   * エージェントの作業ディレクトリとツリーは、実在するローカルディレクトリの絶対パスで、プロジェクトの内側であることを正規化したうえで確かめる（シンボリックリンク・ジャンクションでの脱出を拒否）。例外はセットアップ画面の「ターミナルで起動」ボタンだけで、作業ディレクトリを `%USERPROFILE%` に固定し、最初の指示を渡さない（UI からパスを受け取らない）。
   * `reifu new` / `init` / `sync` と設計のコミットは、変更の内容（dry-run・コミット対象の一覧・reifu の警告）を表示してユーザーが確認したあとにだけ実行する。
   * Git の操作は `init` / `status` / `add` / `commit` と、セットアップ時の `config --global --get` / `config --global`（`user.name`・`user.email` のみ）に限る。`push` / `reset` などは実行しない。
-  * テレメトリなし。外部へのネットワーク通信は、セットアップ画面でユーザーが reifu の導入を実行したときの GitHub Releases からの取得（Rust 側のみ、許可ホスト限定、SHA-256 検証付き）だけに限る（エージェントや reifu・winget・npm 自体の通信は除く）。
+  * テレメトリなし。shikiban の外部通信は GitHub Releases からの reifu 導入・旧版更新と shikiban の更新確認・取得に限る。reifu の取得は許可ホスト限定・SHA-256 照合付き、shikiban は同梱の公開鍵でインストーラーを検証する（エージェントや reifu・winget・npm 自体の通信は除く）。
 * **配布・実行形態**: Tauri 2 のビルドで作る `shikiban.exe` と NSIS インストーラー。設定は `%APPDATA%\shikiban\config.toml`、状態は `%APPDATA%\shikiban\state.json`。
 * **完了条件（受け入れ基準）**: 詳細なチェックリストは `docs/specs/001_initial_mvp.md` を正本とする。
   - [x] 「New」から、reifu プロジェクトの作成と `git init` までが GUI だけでできる
@@ -70,3 +70,5 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
 ## ネットワーク・原因調査・公開前の確認（仕様 009）
 
 一覧とプロジェクトの見出しにプリセットを表示する。依存の取得が必要なプリセットでネットワークが無効なら、ラン開始前に確認する。停止・失敗したランは「原因を調べる」から、ネットワークの許可と再開、秘密情報の検出箇所の確認、エージェントへの調査依頼に進める。「公開前のチェック」は、未 push のコミットで検出された箇所と伏せた値を表示する。
+
+起動時に reifu（最低 v0.9.0）と shikiban の更新を確認する。画面上部はセットアップ、必須の reifu 更新、新しい reifu、新しい shikiban の順。更新は利用者が押したときだけ実行し、ランやセットアップの導入が終わるまで待つ。

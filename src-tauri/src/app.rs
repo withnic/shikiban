@@ -34,6 +34,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(crate::updates::Updates::default())
         .manage(crate::runs::Runs::default())
         .manage(crate::executables::DetectionGeneration::default())
         .manage(crate::setup::SetupManager::default())
@@ -77,6 +79,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             crate::executables::schedule(app.handle(), config.clone())?;
             crate::setup::schedule_check(app.handle(), config)?;
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::updates::check_shikiban_update(handle).await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -108,6 +114,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::settings::reload_config,
             crate::executables::detect_executables,
             crate::settings::open_config_file,
+            crate::updates::get_update_notices,
+            crate::updates::check_shikiban_update,
+            crate::updates::skip_update,
+            crate::updates::apply_update,
             crate::setup::setup_get_status,
             crate::setup::setup_check,
             crate::setup::setup_install_item,

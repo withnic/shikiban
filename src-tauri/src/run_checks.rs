@@ -366,6 +366,7 @@ pub(crate) async fn reifu_scan_unpushed(
 ) -> CommandResult<ScanReport> {
     run_blocking(move || {
         let (client, path, root) = target(&app, &project)?;
+        crate::setup::require_current_reifu(&app)?;
         client.scan(&path, &root, true)
     })
     .await

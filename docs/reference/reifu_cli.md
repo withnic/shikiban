@@ -248,3 +248,9 @@ type PhaseRunRecord struct {
 `secret_scan_failed` はフェーズ識別情報、`step`（`implement_commit` / `review_commit`）、`errors`、`warnings`、`rule_counts`（ルール ID → 件数）。検出値・ファイル名は含まない。続く `phase_failed` は `status: "failed"`。
 
 `reifu logs <dir> --json` は最新のラン記録を返す。フェーズ本文は `reifu logs <dir> --run <id> --phase <name>`、レビューは同じ引数に `--review` を付けて取得する。
+
+## バージョンの確認と更新（reifu 012）
+
+- `reifu version --json` の `version` は現在の版。開発ビルドでは `dev` の場合がある。
+- `reifu version --check --json` は `{"current":"0.9.0","latest":"0.9.1","update_available":true,"url":"https://github.com/withnic/reifu/releases/tag/v0.9.1","comparable":true}` を返す。比較できない版では `comparable` と `update_available` は偽。取得失敗は Exit 1 で診断は stderr。
+- `reifu update --json` は `{"from":"0.9.0","to":"0.9.1","updated":true,"path":"..."}` を返す。最新の場合は Exit 0 で `updated: false`。チェックサム不一致や配置先を更新できない場合は Exit 1 で診断は stderr。コンパニオン側でラン中の更新を防ぐ。

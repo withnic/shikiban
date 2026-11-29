@@ -150,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Build   # インス�
 | Go | reifu のインストール | `GoLang.Go` |
 | reifu | プロジェクトの作成・同期・ラン | `go install github.com/withnic/reifu/cmd/reifu@latest` |
 
-そのあと `npm ci` と `cargo fetch` で依存を取得し、`-Build` を付けたときは `npm run tauri build` を実行します。
+そのあと `npm ci` と `cargo fetch` で依存を取得し、`-Build` を付けたときはローカル用の設定でインストーラーを作ります。
 
 AI エージェント（Claude Code、Codex、Antigravity、Gemini CLI）とエディター（Zed、VS Code、GoLand）は入れません。使うものを各自で入れてください。PATH にないエディターも、よくあるインストール先なら shikiban が見つけます。
 
@@ -160,14 +160,14 @@ AI エージェント（Claude Code、Codex、Antigravity、Gemini CLI）とエ�
 
 ```powershell
 npm run tauri dev     # 開発モードで起動
-npm run tauri build   # target/release/bundle/nsis/ にインストーラーを作る
+npm run tauri build -- --config src-tauri/tauri.local-build.json # ローカル用の NSIS インストーラー
 ```
 
 初回のビルドでは、Tauri が NSIS などのバンドルツールを取得します。
 
 ### リリース
 
-`src-tauri/tauri.conf.json` の `version` と同じタグ（例: `v0.1.0`）を push すると、GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）がインストーラーをビルドし、`checksums.txt` と一緒に Releases に載せます。`Cargo.toml` の `version` と `package.json` の `version` も合わせてください。
+`src-tauri/tauri.conf.json` の `version` と同じタグ（例: `v0.1.0`）を push すると、GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）が NSIS インストーラーをビルドし、Tauri 更新用の署名 `.sig`、`latest.json`、これらを含む `checksums.txt` と一緒に Releases に載せます。署名用の GitHub Secrets は CI のビルド時だけ使います。`Cargo.toml` の `version` と `package.json` の `version` も合わせてください。
 
 依存ライブラリを変えたら（`Cargo.lock` か `package-lock.json` が変わったら）、`scripts\third-party-licenses.ps1` で `THIRD_PARTY_LICENSES.md` を作り直してコミットしてください。古いままだとリリースのワークフローが止まります。初回は cargo-about を `target\tools` に入れます。
 
@@ -189,4 +189,12 @@ npm run tauri build   # target/release/bundle/nsis/ にインストーラーを�
 
 停止・失敗時は「原因を調べる」を押します。ネットワークが原因と見られるときは、報告書を読んでから「ネットワークを許して続ける」を選べます。秘密情報の検出で止まったときは、伏せた値の一覧を確認して修正し、「再開」を選びます。エージェントへの調査指示は設定ファイルの `[prompts].investigate` で変更できます。
 
-「公開前のチェック」は未 push のコミットを reifu で検査します。検出された場所と伏せた値を表示します。検出箇所は、push 前にコミットをやり直して履歴から取り除いてください。ネットワーク設定の切り替えと秘密情報の検査には、対応する reifu が必要です。
+「公開前のチェック」は未 push のコミットを reifu で検査します。検出された場所と伏せた値を表示します。検出箇所は、push 前にコミットをやり直して履歴から取り除いてください。ネットワーク設定の切り替えと秘密情報の検査には reifu v0.9.0 以上が必要です。
+
+## reifu と shikiban の更新
+
+起動時に新しい版を確かめます。reifu はセットアップの「再確認」、shikiban は設定の「更新を確かめる」でも確認できます。「今回は見送る」はその版の知らせだけに適用されます。
+
+reifu が v0.9.0 より古いと、画面上部とセットアップの reifu 行に「更新が必要」が出ます。「更新する」を押すと reifu の更新機能を使い、対応前の版では初回導入と同じ SHA-256 照合付きの取得で置き換えます。パッケージマネージャーで入れた reifu から更新方法が案内された場合は、案内に従って更新してください。
+
+shikiban の「更新して再起動」はインストーラーの署名を検証してから実行します。ラン中やセットアップの導入中は、終わってから更新してください。

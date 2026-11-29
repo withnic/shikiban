@@ -8,6 +8,7 @@ mod run_checks;
 mod runs;
 mod settings;
 mod setup;
+mod updates;
 
 fn main() {
     if let Err(err) = app::run() {

@@ -1,4 +1,6 @@
 mod processes;
+mod updates;
+pub use updates::ReifuUpdateNotice;
 pub mod registry;
 pub mod reifu_download;
 pub mod runner;

@@ -2,6 +2,7 @@ import { canInvestigate, showInvestigation, showPublishCheck } from "./run_check
 import "./styles.css";
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { renderRunView, showRunDialog } from "./run_view";
+import { renderUpdateNotices, updateBlockReason } from "./updates";
 import { showSettings } from "./settings";
 import {
   applyFirstRunReport,
@@ -11,6 +12,13 @@ import {
 } from "./first_run_setup";
 import {
   type AgentDef,
+  type UpdateNotices,
+  type UpdateProduct,
+  applyUpdate,
+  checkShikibanUpdate,
+  getUpdateNotices,
+  onUpdatesChanged,
+  skipUpdate,
   type Config,
   type ConfigResponse,
   type RunDefaults,
@@ -103,6 +111,49 @@ let latestListRequestId = 0;
 let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: false, notify: true };
 const runUpdates = new Map<string, RunUpdate>();
 const runningProjects = new Set<string>();
+const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");
+let updateNotices: UpdateNotices = { reifu: null, shikiban: null };
+let updating = false;
+let updateNoticeRequest = 0;
+
+function currentUpdateBlockReason(): string {
+  return updateBlockReason(runningProjects.size > 0, latestSetupStateEvent?.installing_item != null, updating);
+}
+
+function renderUpdates(): void {
+  renderUpdateNotices(updateNoticesElement, updateNotices, currentUpdateBlockReason(),
+    (product, version) => {
+      void startUpdate(product, version).then((message) => showToast(toastContainer, message, "info"))
+        .catch(reportError);
+    },
+    (product, version) => { void skipUpdate(product, version).then(refreshUpdates).catch(reportError); });
+
+  document.getElementById("first-run-setup-dialog")?.dispatchEvent(new Event("updates-changed"));
+}
+
+async function refreshUpdates(): Promise<void> {
+  const request = ++updateNoticeRequest;
+  const next = await getUpdateNotices();
+  if (request === updateNoticeRequest) {
+    updateNotices = next;
+    renderUpdates();
+  }
+}
+
+async function startUpdate(product: UpdateProduct, version: string): Promise<string> {
+  const reason = currentUpdateBlockReason();
+  if (reason) throw new Error(reason);
+  updating = true;
+  renderUpdates();
+  try {
+    const result = await applyUpdate(product, version);
+    await refreshUpdates().catch(reportError);
+    return result;
+  } finally {
+    updating = false;
+    renderUpdates();
+  }
+}
 const cancelingRuns = new Set<string>();
 
 const treeStore: TreeStateStore = new Map();
@@ -267,6 +318,7 @@ function handleFirstRunState(state: SetupStateEvent): void {
   const decision = applyFirstRunReport(firstRunState, state.report);
   renderSetupBanner(setupIncompleteBanner, state.report, openFirstRunSetup, state);
   if (decision.shouldAutoOpen) openFirstRunSetup();
+  renderUpdates();
 }
 
 function openFirstRunSetup(): void {
@@ -275,6 +327,9 @@ function openFirstRunSetup(): void {
   firstRunState.dialogOpen = true;
   showFirstRunSetupDialog({
     initialState: latestSetupStateEvent,
+    requiredReifuUpdate: () => updateNotices.reifu?.required ? updateNotices.reifu : null,
+    updateBlockReason: currentUpdateBlockReason,
+    onUpdateReifu: (version) => startUpdate("reifu", version),
     onStateChange: handleFirstRunState,
     onAgentLaunched: (result) => {
       showToast(toastContainer, `${result.name} を起動しました`, "info");
@@ -877,6 +932,7 @@ function handleRunUpdate(update: RunUpdate): void {
     runningProjects.delete(key);
     cancelingRuns.delete(key);
   }
+  if (wasRunning !== update.running) renderUpdates();
   if (wasRunning !== update.running || !update.running) {
     renderProjectRows();
     // Invalidate the cached stage for projects that are refreshed on their next selection.
@@ -944,9 +1000,10 @@ async function init(): Promise<void> {
     onRunWarning(reportError),
     onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
     onSetupState(handleFirstRunState),
+    onUpdatesChanged(() => { void refreshUpdates().catch(reportError); }),
   ]).catch(reportError);
   settingsBtn.addEventListener("click", () => {
-    void getConfig().then((response) => showSettings(response, () => openFirstRunSetup())).catch(reportError);
+    void getConfig().then((response) => showSettings(response, () => openFirstRunSetup(), checkShikibanUpdate)).catch(reportError);
   });
   newProjectBtn.addEventListener("click", () => openSetup(null));
   addProjectBtn.addEventListener("click", () => {
@@ -966,6 +1023,8 @@ async function init(): Promise<void> {
     const formatted = formatError(err);
     showToast(toastContainer, formatted.text, "error");
   }
+
+  void refreshUpdates().catch(reportError);
 
   // 起動時のセットアップ確認がイベント購読より先に終わっていた場合も取りこぼさない。
   void setupGetStatus()

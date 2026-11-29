@@ -1,3 +1,5 @@
+import indexHtml from "../index.html?raw";
+import { renderUpdateNotices, updateBlockReason } from "./updates";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type SetupCheckReport,
@@ -757,5 +759,71 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     await vi.waitFor(() => expect(dialog.allText()).toContain("Bob <bob@example.com>"));
     expect(setupSetGitIdentity).toHaveBeenCalledExactlyOnceWith("Bob", "bob@example.com");
     expect(field("git-name")).toBeUndefined();
+  });
+});
+
+describe("update notices", () => {
+  const required = { current: "0.8.9", version: "0.9.0", required: true };
+  const reifu = { current: "0.9.0", version: "0.9.1", required: false };
+  const shikiban = { current: "0.1.3", version: "0.1.4" };
+
+  it("keeps setup before required or optional reifu and shikiban, with actions for each version", () => {
+    const { body } = setupDomStub();
+    const setup = new TestElement("div");
+    const updates = new TestElement("div");
+    body.append(setup, updates);
+    renderSetupBanner(setup as unknown as HTMLElement, makeReport({ has_missing_required: true }), vi.fn());
+    const apply = vi.fn();
+    const skip = vi.fn();
+    const host = updates as unknown as HTMLElement;
+    renderUpdateNotices(host, { reifu: required, shikiban }, "", apply, skip);
+    expect(indexHtml).toMatch(/id="setup-incomplete-banner"[\s\S]+id="update-notices"/);
+    expect(setup.hidden).toBe(false);
+    expect(updates.children[0]!.children.map((node) => node.textContent)).toEqual([
+      "reifu の更新が必要（今 v0.8.9、v0.9.0 以上が必要）", "更新する",
+    ]);
+    expect(updates.children[1]!.children.map((node) => node.textContent)).toEqual([
+      "shikiban の新しい版 v0.1.4 があります（今 v0.1.3）", "更新して再起動", "今回は見送る",
+    ]);
+    updates.children[0]!.children[1]!.click();
+    updates.children[1]!.children[1]!.click();
+    updates.children[1]!.children[2]!.click();
+    expect(apply.mock.calls).toEqual([["reifu", "0.9.0"], ["shikiban", "0.1.4"]]);
+    expect(skip.mock.calls).toEqual([["shikiban", "0.1.4"]]);
+    renderUpdateNotices(host, { reifu, shikiban }, "", apply, skip);
+    expect(updates.children[0]!.children[0]!.textContent).toBe("reifu の新しい版 v0.9.1 があります（今 v0.9.0）");
+    updates.children[0]!.children[2]!.click();
+    expect(skip).toHaveBeenLastCalledWith("reifu", "0.9.1");
+    renderUpdateNotices(host, { reifu: null, shikiban: null }, "", apply, skip);
+    expect(updates.children).toEqual([]);
+  });
+
+  it.each([
+    [true, false, "ランが終わってから更新できます"],
+    [false, true, "導入が終わってから更新できます"],
+  ])("disables both update buttons while work is active", (running, installing, text) => {
+    setupDomStub();
+    const container = new TestElement("div");
+    renderUpdateNotices(container as unknown as HTMLElement, { reifu, shikiban },
+      updateBlockReason(running, installing, false), vi.fn(), vi.fn());
+    for (const notice of container.children) {
+      expect(notice.children[1]!.disabled).toBe(true);
+      expect(notice.children.at(-1)!.textContent).toBe(text);
+    }
+  });
+
+  it("offers the required update on the setup row", () => {
+    setupDomStub();
+    const base = makeReport();
+    const report = { ...base, items: base.items.map((item) => item.id === "reifu"
+      ? { ...item, status: "ok" as const } : item) };
+    const onUpdateReifu = vi.fn().mockResolvedValue("reifu を v0.9.1 に更新しました");
+    const dialog = showFirstRunSetupDialog({
+      initialState: makeState(report), requiredReifuUpdate: () => required, onUpdateReifu,
+    }) as unknown as TestElement;
+    const row = dialog.find((node) => node.getAttribute("data-item-id") === "reifu")!;
+    expect(row.find((node) => node.textContent === "更新が必要（今 v0.8.9、v0.9.0 以上が必要）")).toBeDefined();
+    row.find((node) => node.textContent === "更新する")!.click();
+    expect(onUpdateReifu).toHaveBeenCalledWith("0.9.0");
   });
 });

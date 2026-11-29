@@ -204,6 +204,15 @@ impl SetupManager {
         Arc::clone(&self.service)
     }
 
+    pub(crate) fn is_installing(&self) -> CommandResult<bool> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| lock_error())?
+            .active
+            .is_some())
+    }
+
     pub fn snapshot_state(&self) -> CommandResult<Option<SetupStateEvent>> {
         Ok(self.state.lock().map_err(|_| lock_error())?.snapshot())
     }
@@ -461,8 +470,16 @@ fn copy_git_identity(report: &mut SetupCheckReport, source: &SetupCheckReport) {
         });
 }
 
+pub(crate) fn require_current_reifu(app: &AppHandle) -> CommandResult<()> {
+    let config = snapshot_config(app)?;
+    app.state::<SetupManager>()
+        .service()
+        .require_current_reifu(&config)
+}
+
 pub fn schedule_check<R: Runtime>(app: &AppHandle<R>, config: Config) -> CommandResult<()> {
     let generation = app.state::<SetupManager>().begin_check()?;
+    crate::updates::schedule_reifu(app, config.clone());
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<SetupManager>();
@@ -487,6 +504,7 @@ pub async fn setup_check(app: AppHandle) -> CommandResult<SetupStateEvent> {
     run_blocking(move || {
         let config = snapshot_config(&app)?;
         let manager = app.state::<SetupManager>();
+        crate::updates::schedule_reifu(&app, config.clone());
         manager.recheck(&config, |event| {
             let _ = app.emit("setup-state", event);
         })
@@ -498,9 +516,14 @@ async fn enqueue_install(app: AppHandle, item: Option<SetupItemId>) -> CommandRe
     run_blocking(move || {
         let config = snapshot_config(&app)?;
         let manager = app.state::<SetupManager>();
-        if manager.enqueue(item, &config, |event| {
-            let _ = app.emit("setup-state", event);
-        })? {
+        let updates = app.state::<crate::updates::Updates>();
+        let queued = {
+            let _gate = updates.allow_start()?;
+            manager.enqueue(item, &config, |event| {
+                let _ = app.emit("setup-state", event);
+            })?
+        };
+        if queued {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let manager = app.state::<SetupManager>();

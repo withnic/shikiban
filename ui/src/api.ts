@@ -555,3 +555,25 @@ export const onSetupState = (callback: (event: SetupStateEvent) => void) =>
   listen<SetupStateEvent>("setup-state", ({ payload }) => callback(payload));
 export const onSetupLog = (callback: (event: SetupLogEvent) => void) =>
   listen<SetupLogEvent>("setup-log", ({ payload }) => callback(payload));
+
+export type UpdateProduct = "reifu" | "shikiban";
+
+export interface UpdateNotice {
+  current: string;
+  version: string;
+  required?: boolean;
+}
+
+export interface UpdateNotices {
+  reifu: UpdateNotice | null;
+  shikiban: UpdateNotice | null;
+}
+
+export const getUpdateNotices = (): Promise<UpdateNotices> => invoke("get_update_notices");
+export const checkShikibanUpdate = (): Promise<void> => invoke("check_shikiban_update");
+export const onUpdatesChanged = (handle: () => void): Promise<() => void> =>
+  listen("updates-changed", handle);
+export const skipUpdate = (product: UpdateProduct, version: string): Promise<void> =>
+  invoke("skip_update", { product, version });
+export const applyUpdate = (product: UpdateProduct, version: string): Promise<string> =>
+  invoke("apply_update", { product, version });

@@ -117,7 +117,9 @@ enabled = true
   ],
   "selected": "C:\\Users\\me\\projects\\my-app",
   "new_defaults": { "parent": "C:\\Users\\me\\projects", "preset": "rust-cli", "agent": "claude" },
-  "run_defaults": { "implementer": "claude", "reviewer": "codex", "no_review": false, "notify": true }
+  "run_defaults": { "implementer": "claude", "reviewer": "codex", "no_review": false, "notify": true },
+  "skipped_reifu_update": null,
+  "skipped_shikiban_update": null
 }
 ```
 
@@ -127,6 +129,7 @@ enabled = true
 * 「New」の適用後は親フォルダーとプリセットを記憶する。「reifu を導入」の適用後はプリセットだけを更新する。reifu が成功し Git の初期化に失敗したときも、登録・選択と既定値の保存を行う。エージェントの既定値は選択を変更した時点で保存する。
 * New に前回の親フォルダーがなければ、`workspace_dirs` の先頭を使う。両方なければ場所を選ぶまで確認を無効にする。チェックを入れた場合は、作成・Git 初期化・状態の登録が成功したあとで正規化済みの親を `workspace_dirs` の末尾に保存する。重複と上限（20 件）を保存時にも確認する。設定保存のエラーは `workspace_error` で返し、登録済みプロジェクトを保持する。
 
+* `skipped_reifu_update` と `skipped_shikiban_update` は、それぞれ見送った版を `v` なしで保存する。省略時は未指定。reifu の必須更新には適用しない。
 * `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`--resume` と `--skip-completed` の既定値は最新ランと未完了フェーズから毎回判断し、`--allow-dirty` は毎回オフで確認を求める。
 
 ### 2.3 reifu の出力（読み取る型）
