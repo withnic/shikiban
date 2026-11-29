@@ -4139,7 +4139,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: fake-reifu 0.1.0, fake-winget 0.1.0, shikiban-core 0.1.0, shikiban-infra 0.1.0, shikiban 0.1.0, brotli-decompressor 6.4.0, cargo_toml 1.0.1, dpi 0.1.2, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-single-instance 2.5.5, tauri-plugin 2.7.4, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, webview2-com 0.39.1, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1, windows-version 0.1.7, windows 0.62.2
+Used by: fake-reifu 0.1.1, fake-winget 0.1.1, shikiban-core 0.1.1, shikiban-infra 0.1.1, shikiban 0.1.1, brotli-decompressor 6.4.0, cargo_toml 1.0.1, dpi 0.1.2, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-single-instance 2.5.5, tauri-plugin 2.7.4, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, webview2-com 0.39.1, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1, windows-version 0.1.7, windows 0.62.2
 
 ```text
 MIT License
