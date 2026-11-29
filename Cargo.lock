@@ -1011,14 +1011,14 @@ dependencies = [
 
 [[package]]
 name = "fake-reifu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "fake-winget"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
 ]
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "shikiban"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3434,7 +3434,7 @@ dependencies = [
 
 [[package]]
 name = "shikiban-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3444,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "shikiban-infra"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dunce",
  "junction",
