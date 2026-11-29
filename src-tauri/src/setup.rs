@@ -443,26 +443,12 @@ fn run_single_install(
         report: installing_report,
     });
 
-    let outcome = match service
-        .install_item(item, config, &mut |line| {
-            on_log(&SetupLogEvent {
-                item,
-                line: line.to_string(),
-            });
-        })
-        .and_then(|mut outcome| {
-            if item == SetupItemId::AgentGemini
-                && !outcome.cancelled
-                && outcome.item.status == SetupItemStatus::Ok
-            {
-                let config = enable_gemini()?;
-                outcome.report = service.check_all(&config);
-                if let Some(row) = outcome.report.items.iter().find(|row| row.id == item) {
-                    outcome.item = row.clone();
-                }
-            }
-            Ok(outcome)
-        }) {
+    let mut outcome = match service.install_item(item, config, &mut |line| {
+        on_log(&SetupLogEvent {
+            item,
+            line: line.to_string(),
+        });
+    }) {
         Ok(outcome) => outcome,
         Err(err) => {
             // 「導入中」の印を残さないよう、導入前の確認結果に戻して UI へ通知する。
@@ -476,6 +462,32 @@ fn run_single_install(
             return Err(err);
         }
     };
+
+    // 行から Gemini を入れたら設定で有効にする（006 §3.2）。
+    if item == SetupItemId::AgentGemini
+        && !outcome.cancelled
+        && outcome.item.status == SetupItemStatus::Ok
+    {
+        match enable_gemini() {
+            Ok(next_config) => {
+                outcome.report = service.check_all(&next_config);
+                if let Some(row) = outcome.report.items.iter().find(|row| row.id == item) {
+                    outcome.item = row.clone();
+                }
+            }
+            Err(err) => {
+                // 導入自体は済んでいるので、導入前ではなく導入後の確認結果を残してから失敗を返す。
+                manager.finish_install(Some(outcome.report.clone()));
+                reset_guard.disarm();
+                on_state(&SetupStateEvent {
+                    installing_item: None,
+                    batch_running: false,
+                    report: outcome.report,
+                });
+                return Err(err);
+            }
+        }
+    }
 
     manager.finish_install(Some(outcome.report.clone()));
     reset_guard.disarm();
@@ -1056,6 +1068,64 @@ mod tests {
         assert!(!serde_json::to_string(&manager.snapshot_state().unwrap())
             .unwrap()
             .contains(MARKER));
+    }
+
+    #[test]
+    fn gemini_install_keeps_post_install_report_when_enabling_fails() {
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let npm_dir = tmp.path().join("appdata").join("npm");
+        std::fs::create_dir_all(&npm_dir).unwrap();
+        std::fs::write(npm_dir.join("npm.cmd"), []).unwrap();
+        env.set("PATH", npm_dir.display().to_string());
+        env.set("GEMINI_API_KEY", "present".into());
+        let gemini_shim = npm_dir.join("gemini.cmd");
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(move |_req, _cancel, _on_line| {
+                std::fs::write(&gemini_shim, []).unwrap();
+                StreamingOutcome::Exited(Some(0))
+            }),
+        });
+        let service = Arc::new(SetupService::with_deps(
+            env,
+            Arc::new(StubRegistry::new()),
+            Arc::new(FailingHttp),
+            runner,
+        ));
+        let manager = SetupManager::with_service(service);
+        let config = Config::default();
+
+        let mut states = Vec::new();
+        let err = run_single_install(
+            &manager,
+            SetupItemId::AgentGemini,
+            &config,
+            |event| states.push(event.clone()),
+            |_| {},
+            || {
+                Err(UiError::new(
+                    ErrorCode::ConfigInvalid,
+                    "設定ファイルが外部で変更されています",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid);
+
+        // 導入は済んでいるので、導入前（未導入）の結果に戻さない。
+        let gemini_status = |report: &SetupCheckReport| {
+            report
+                .items
+                .iter()
+                .find(|row| row.id == SetupItemId::AgentGemini)
+                .map(|row| row.status)
+        };
+        let last = states.last().unwrap();
+        assert_eq!(last.installing_item, None);
+        assert_eq!(gemini_status(&last.report), Some(SetupItemStatus::Ok));
+        let cached = manager.snapshot_state().unwrap().unwrap();
+        assert_eq!(cached.installing_item, None);
+        assert_eq!(gemini_status(&cached.report), Some(SetupItemStatus::Ok));
     }
 
     #[test]

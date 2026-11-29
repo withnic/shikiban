@@ -60,6 +60,12 @@
       "at": "2026-11-28T22:15:32Z",
       "source": "run",
       "run_id": "20261128T201254Z-372cc7bffc2a84ae"
+    },
+    "11_gemini_lower_priority": {
+      "status": "completed",
+      "at": "2026-11-29T04:52:44Z",
+      "source": "run",
+      "run_id": "20261129T044207Z-1f64e3b07bbf3906"
     }
   }
 }
