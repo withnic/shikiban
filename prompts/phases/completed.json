@@ -95,6 +95,11 @@
       "status": "completed",
       "at": "2026-11-29T13:34:49Z",
       "source": "manual"
+    },
+    "17_agent_limits": {
+      "status": "completed",
+      "at": "2026-11-29T15:32:57Z",
+      "source": "manual"
     }
   }
 }
