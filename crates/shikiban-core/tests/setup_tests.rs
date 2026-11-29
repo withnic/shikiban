@@ -18,6 +18,7 @@ use shikiban_core::setup::{
 
 fn complete_probe() -> SetupProbeResult {
     SetupProbeResult {
+        gemini_api_key_present: false,
         winget_path: Some(r"C:\Local\Microsoft\WindowsApps\winget.exe".into()),
         git_path: Some(r"C:\Program Files\Git\cmd\git.exe".into()),
         git_identity: GitIdentityProbe {
@@ -134,7 +135,10 @@ fn evaluates_item_statuses_ok_missing_and_unavailable() {
     assert_eq!(status_of(SetupItemId::WindowsTerminal), SetupItemStatus::Ok);
 
     // winget なし・npm なし・ツール全欠落時の判定
-    let empty_report = evaluate_setup(&SetupProbeResult::default());
+    let empty_report = evaluate_setup(&SetupProbeResult {
+        gemini_api_key_present: true,
+        ..SetupProbeResult::default()
+    });
     assert!(empty_report.has_missing_required);
     assert!(!empty_report.winget_available);
     assert!(!empty_report.npm_available);
@@ -772,4 +776,53 @@ fn plan_agent_for_login_sets_userprofile_cwd_and_never_passes_prompt() {
     )
     .unwrap_err();
     assert!(matches!(unc_err, LaunchError::PathOutsideRoot(_)));
+}
+
+#[test]
+fn gemini_visibility_and_required_agent_status_are_independent() {
+    let mut probe = complete_probe();
+    for agent in &mut probe.agents {
+        agent.path = None;
+        agent.enabled = false;
+    }
+
+    for (key_present, installed, enabled, visible) in [
+        (false, false, false, false),
+        (true, false, false, true),
+        (false, true, false, true),
+        (false, false, true, true),
+        (false, true, true, true),
+    ] {
+        probe.gemini_api_key_present = key_present;
+        let gemini = probe
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == "gemini")
+            .unwrap();
+        gemini.enabled = enabled;
+        gemini.path = installed.then(|| r"C:\Tools\gemini.exe".into());
+
+        let report = evaluate_setup(&probe);
+        let mut agent_rows = report
+            .items
+            .iter()
+            .filter(|row| row.requirement == SetupRequirement::RequiredAnyAgent);
+        let last_agent = agent_rows.next_back().unwrap();
+        assert_eq!(
+            last_agent.id,
+            if visible {
+                SetupItemId::AgentGemini
+            } else {
+                SetupItemId::AgentAntigravity
+            }
+        );
+        assert_eq!(
+            report
+                .items
+                .iter()
+                .any(|row| row.id == SetupItemId::AgentGemini),
+            visible
+        );
+        assert_eq!(report.has_missing_required, !(installed && enabled));
+    }
 }

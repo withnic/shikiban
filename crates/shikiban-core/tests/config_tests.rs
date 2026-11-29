@@ -91,17 +91,17 @@ fn defaults_match_design_spec() {
     assert_eq!(cfg.agents[1].prompt_args, vec!["{prompt}"]);
     assert!(cfg.agents[1].enabled);
 
-    assert_eq!(cfg.agents[2].id, "gemini");
-    assert_eq!(cfg.agents[2].name, "Gemini");
-    assert_eq!(cfg.agents[2].command, vec!["gemini"]);
+    assert_eq!(cfg.agents[2].id, "antigravity");
+    assert_eq!(cfg.agents[2].name, "Antigravity");
+    assert_eq!(cfg.agents[2].command, vec!["agy"]);
     assert_eq!(cfg.agents[2].prompt_args, vec!["-i", "{prompt}"]);
     assert!(cfg.agents[2].enabled);
 
-    assert_eq!(cfg.agents[3].id, "antigravity");
-    assert_eq!(cfg.agents[3].name, "Antigravity");
-    assert_eq!(cfg.agents[3].command, vec!["agy"]);
+    assert_eq!(cfg.agents[3].id, "gemini");
+    assert_eq!(cfg.agents[3].name, "Gemini");
+    assert_eq!(cfg.agents[3].command, vec!["gemini"]);
     assert_eq!(cfg.agents[3].prompt_args, vec!["-i", "{prompt}"]);
-    assert!(cfg.agents[3].enabled);
+    assert!(!cfg.agents[3].enabled);
 
     assert_eq!(cfg.editors.len(), 3);
     assert_eq!(cfg.editors[0].id, "zed");
@@ -156,7 +156,7 @@ command = ["nvim"]
     let agent_ids: Vec<&str> = cfg.agents.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(
         agent_ids,
-        vec!["claude", "codex", "gemini", "antigravity", "custom1"]
+        vec!["claude", "codex", "antigravity", "gemini", "custom1"]
     );
     assert_eq!(cfg.agents[1].name, "Codex Custom");
     assert_eq!(cfg.agents[1].command, vec![r"C:\Tools\codex.exe"]);
@@ -576,4 +576,19 @@ fn validates_tree_hidden_and_multibyte_syntax_errors() {
         }
         other => panic!("expected Parse error, got {other:?}"),
     }
+}
+
+#[test]
+fn enabling_gemini_saves_an_explicit_override() {
+    let mut config = Config::default();
+    assert!(!serialize_config(&config).contains("gemini"));
+    config.agents[3].enabled = true;
+
+    let saved = serialize_config(&config);
+    assert!(saved.contains("id = \"gemini\""));
+    assert!(saved.contains("enabled = true"));
+    assert_eq!(
+        parse_config(&saved, &FakeFsProbe::default()).unwrap(),
+        config
+    );
 }

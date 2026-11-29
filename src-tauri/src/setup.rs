@@ -17,8 +17,8 @@ use shikiban_infra::launch::OsLauncher;
 use shikiban_infra::setup::{InstallOutcome, SetupService};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-use crate::app::ManagedRuntime;
-use crate::commands::{run_blocking, LaunchResult};
+use crate::app::{AppRuntime, ManagedRuntime};
+use crate::commands::{config_response, run_blocking, LaunchResult};
 use crate::error::{lock_error, CommandResult};
 
 /// セットアップ画面へ送る導入状態の変化イベント（005 §3.2・§3.3）。
@@ -269,7 +269,16 @@ pub async fn setup_install_item(
             |log_event| {
                 let _ = app.emit("setup-log", log_event);
             },
+            || {
+                let managed = app.state::<ManagedRuntime>();
+                let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
+                if enable_installed_gemini(&mut runtime)? {
+                    let _ = app.emit("config-changed", config_response(&runtime));
+                }
+                Ok(runtime.config.clone())
+            },
         )?;
+        let config = snapshot_config(&app)?;
         let _ = app.emit("setup-checked", &outcome.report);
         let _ = crate::executables::schedule(&app, config);
         Ok(outcome)
@@ -366,6 +375,23 @@ fn snapshot_config<R: Runtime>(app: &AppHandle<R>) -> CommandResult<Config> {
     Ok(guard.config.clone())
 }
 
+fn enable_installed_gemini(runtime: &mut AppRuntime) -> CommandResult<bool> {
+    let mut config = runtime.config.clone();
+    let gemini = config
+        .agents
+        .iter_mut()
+        .find(|agent| agent.id == "gemini")
+        .ok_or_else(|| UiError::new(ErrorCode::ConfigInvalid, "Gemini の定義が見つかりません"))?;
+    if gemini.enabled {
+        return Ok(false);
+    }
+    crate::settings::ensure_config_can_be_saved(runtime)?;
+    gemini.enabled = true;
+    runtime.config_store.save(&config, &OsFsProbe)?;
+    runtime.config = config;
+    Ok(true)
+}
+
 fn mark_item_installing(report: &SetupCheckReport, item: SetupItemId) -> SetupCheckReport {
     let mut next = report.clone();
     if let Some(row) = next.items.iter_mut().find(|row| row.id == item) {
@@ -395,6 +421,7 @@ fn run_single_install(
     config: &Config,
     mut on_state: impl FnMut(&SetupStateEvent),
     mut on_log: impl FnMut(&SetupLogEvent),
+    enable_gemini: impl FnOnce() -> CommandResult<Config>,
 ) -> CommandResult<InstallOutcome> {
     if setup_item_spec(item).install == InstallMethod::GitIdentityForm {
         return Err(UiError::new(
@@ -416,12 +443,26 @@ fn run_single_install(
         report: installing_report,
     });
 
-    let outcome = match service.install_item(item, config, &mut |line| {
-        on_log(&SetupLogEvent {
-            item,
-            line: line.to_string(),
-        });
-    }) {
+    let outcome = match service
+        .install_item(item, config, &mut |line| {
+            on_log(&SetupLogEvent {
+                item,
+                line: line.to_string(),
+            });
+        })
+        .and_then(|mut outcome| {
+            if item == SetupItemId::AgentGemini
+                && !outcome.cancelled
+                && outcome.item.status == SetupItemStatus::Ok
+            {
+                let config = enable_gemini()?;
+                outcome.report = service.check_all(&config);
+                if let Some(row) = outcome.report.items.iter().find(|row| row.id == item) {
+                    outcome.item = row.clone();
+                }
+            }
+            Ok(outcome)
+        }) {
         Ok(outcome) => outcome,
         Err(err) => {
             // 「導入中」の印を残さないよう、導入前の確認結果に戻して UI へ通知する。
@@ -695,17 +736,27 @@ mod tests {
 
     struct StubRegistry {
         user_path: Mutex<Option<RegPathValue>>,
+        vars: Mutex<HashMap<String, String>>,
     }
 
     impl StubRegistry {
         fn new() -> Self {
             Self {
                 user_path: Mutex::new(None),
+                vars: Mutex::new(HashMap::new()),
             }
         }
     }
 
     impl PathRegistry for StubRegistry {
+        fn nonempty_environment_value(&self, name: &str) -> Option<bool> {
+            self.vars
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|value| !value.is_empty())
+        }
+
         fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError> {
             Ok(None)
         }
@@ -896,6 +947,118 @@ mod tests {
     }
 
     #[test]
+    fn gemini_setup_rechecks_environment_and_installs_without_exposing_the_key() {
+        const MARKER: &str = "test-gemini-key-that-must-stay-private";
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let registry = Arc::new(StubRegistry::new());
+        let npm_dir = tmp.path().join("appdata").join("npm");
+        std::fs::create_dir_all(&npm_dir).unwrap();
+        let npm = npm_dir.join("npm.cmd");
+        std::fs::write(&npm, []).unwrap();
+        env.set("PATH", npm_dir.display().to_string());
+        let gemini_shim = npm_dir.join("gemini.cmd");
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(move |req, _cancel, on_line| {
+                assert_eq!(Path::new(&req.program), npm);
+                assert_eq!(req.args, ["install", "-g", "@google/gemini-cli"]);
+                assert!(req.env.iter().all(|(_, value)| !value.contains(MARKER)));
+                std::fs::write(&gemini_shim, []).unwrap();
+                on_line("Gemini CLI installed");
+                StreamingOutcome::Exited(Some(0))
+            }),
+        });
+        let service = Arc::new(SetupService::with_deps(
+            env.clone(),
+            registry.clone(),
+            Arc::new(FailingHttp),
+            runner,
+        ));
+        let manager = SetupManager::with_service(Arc::clone(&service));
+        let config = Config::default();
+        let visible = || {
+            service
+                .check_all(&config)
+                .items
+                .iter()
+                .any(|row| row.id == SetupItemId::AgentGemini)
+        };
+
+        assert!(!visible());
+        for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+            env.set(key, String::new());
+            assert!(!visible(), "empty {key}");
+            env.set(key, MARKER.into());
+            assert!(visible(), "nonempty {key}");
+            assert!(!format!("{:?}", service.probe(&config)).contains(MARKER));
+            env.set(key, String::new());
+        }
+        assert!(!visible());
+        registry
+            .vars
+            .lock()
+            .unwrap()
+            .insert("GOOGLE_API_KEY".into(), MARKER.into());
+        assert!(visible());
+        registry
+            .vars
+            .lock()
+            .unwrap()
+            .insert("GOOGLE_API_KEY".into(), String::new());
+        assert!(!visible());
+        registry
+            .vars
+            .lock()
+            .unwrap()
+            .insert("GEMINI_API_KEY".into(), MARKER.into());
+        assert!(visible());
+
+        let mut runtime = AppRuntime {
+            config: config.clone(),
+            config_error: None,
+            state_warning: None,
+            state: Default::default(),
+            config_store: shikiban_infra::store::ConfigStore::new(tmp.path()),
+            state_store: shikiban_infra::store::StateStore::new(tmp.path()),
+            reifu_client: shikiban_infra::reifu_client::ReifuClient::new(),
+            git_client: shikiban_infra::git_client::GitClient::new(),
+        };
+        let mut states = Vec::new();
+        let mut logs = Vec::new();
+        let outcome = run_single_install(
+            &manager,
+            SetupItemId::AgentGemini,
+            &config,
+            |event| states.push(event.clone()),
+            |event| logs.push(event.clone()),
+            || {
+                assert!(enable_installed_gemini(&mut runtime)?);
+                Ok(runtime.config.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.item.status, SetupItemStatus::Ok);
+        assert!(outcome.item.enabled);
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0].installing_item, Some(SetupItemId::AgentGemini));
+        assert_eq!(states[1].report, outcome.report);
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].line, "Gemini CLI installed");
+        let saved = runtime.config_store.load(&OsFsProbe).unwrap();
+        assert_eq!(saved, runtime.config);
+        assert!(saved
+            .agents
+            .iter()
+            .any(|agent| agent.id == "gemini" && agent.enabled));
+        assert!(!serde_json::to_string(&outcome).unwrap().contains(MARKER));
+        assert!(!serde_json::to_string(&states).unwrap().contains(MARKER));
+        assert!(!serde_json::to_string(&logs).unwrap().contains(MARKER));
+        assert!(!serde_json::to_string(&manager.snapshot_state().unwrap())
+            .unwrap()
+            .contains(MARKER));
+    }
+
+    #[test]
     fn single_install_emits_installing_logs_and_post_install_state() {
         let tmp = tempdir().unwrap();
         let env = Arc::new(StubEnv::from_root(tmp.path()));
@@ -939,6 +1102,7 @@ mod tests {
             &Config::default(),
             |ev| states.push(ev.clone()),
             |ev| logs.push(ev.clone()),
+            || unreachable!("Git install does not enable Gemini"),
         )
         .expect("install succeeds");
 
@@ -1021,6 +1185,7 @@ mod tests {
             &Config::default(),
             |ev| states.push(ev.clone()),
             |_| {},
+            || unreachable!("Git install does not enable Gemini"),
         )
         .unwrap_err();
         release_tx.send(()).unwrap();

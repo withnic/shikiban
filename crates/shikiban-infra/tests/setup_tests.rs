@@ -1368,12 +1368,13 @@ fn streaming_runner_handles_timeout_pre_cancel_and_batch_npm_install() {
     assert_eq!(pre_cancelled, StreamingOutcome::Cancelled);
 
     // 3. npm.cmd（.cmd バッチ経由）による Gemini CLI 導入フローと stderr 付き git 失敗
+    const KEY_MARKER: &str = "fake-key-that-must-not-reach-npm";
     let gemini_shim = appdata.join(r"npm\gemini.cmd");
     let npm_cmd = create_file(
         &pf,
         "nodejs/npm.cmd",
         format!(
-            "@echo off\r\necho npm args: %*\r\nmkdir \"{}\" 2>nul\r\necho @echo off> \"{}\"\r\n",
+            "@echo off\r\necho npm args: %*\r\nif defined GEMINI_API_KEY echo %GEMINI_API_KEY%\r\nif defined GOOGLE_API_KEY echo %GOOGLE_API_KEY%\r\nmkdir \"{}\" 2>nul\r\necho @echo off> \"{}\"\r\n",
             gemini_shim.parent().unwrap().display(),
             gemini_shim.display()
         )
@@ -1387,6 +1388,10 @@ fn streaming_runner_handles_timeout_pre_cancel_and_batch_npm_install() {
         Arc::new(FakeHttpClient::default()),
         Arc::new(OsSetupCommandRunner),
     );
+    let service_gemini = service_gemini.with_extra_env(vec![
+        ("GEMINI_API_KEY".into(), KEY_MARKER.into()),
+        ("GOOGLE_API_KEY".into(), KEY_MARKER.into()),
+    ]);
     let mut gemini_logs = Vec::new();
     let gemini_outcome = service_gemini
         .install_item(SetupItemId::AgentGemini, &Config::default(), &mut |line| {
@@ -1397,6 +1402,7 @@ fn streaming_runner_handles_timeout_pre_cancel_and_batch_npm_install() {
     assert!(gemini_logs
         .iter()
         .any(|l| l.contains("install -g @google/gemini-cli")));
+    assert!(gemini_logs.iter().all(|line| !line.contains(KEY_MARKER)));
 }
 
 #[test]

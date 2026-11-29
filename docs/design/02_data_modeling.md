@@ -9,7 +9,7 @@
 | プロジェクト | shikiban が扱う 1 つのフォルダー。正規化済みのローカル絶対パス（`\\?\` を付けない形）で識別する。エージェントの作業ディレクトリとツリーはこの内側に限る |
 | 登録済みプロジェクト | `state.json` の `projects` にあるもの。「New」「reifu を導入」「フォルダーを追加」で登録され、「一覧から外す」で登録だけ消える |
 | ワークスペースフォルダー | 設定の `workspace_dirs`。直下（1 階層だけ）で `.reifu.jsonc` を持つフォルダーを一覧に自動で出す |
-| エージェント定義（`AgentDef`） | 対話を始められる AI エージェント 1 種類。`id`・表示名・コマンド配列・最初の指示の渡し方（`prompt_args`）。内蔵は `claude` / `codex` / `gemini` / `antigravity` |
+| エージェント定義（`AgentDef`） | 対話を始められる AI エージェント 1 種類。`id`・表示名・コマンド配列・最初の指示の渡し方（`prompt_args`）。内蔵は `claude` / `codex` / `antigravity` / `gemini`。Gemini の既定は無効 |
 | 最初の指示（`prompt`） | 対話の開始時にエージェントへ渡す固定の文字列。設定の `[prompts]` にある `phase0` / `add_feature` のどちらか。プロンプトファイルの中身ではなく「このファイルを読んで従って」という短い指示 |
 | エディター定義（`EditorDef`） | 「エディターで開く」の対象 1 種類。`id`・表示名・コマンド配列（最後にプロジェクトのパスを足して起動）。内蔵は `zed` / `vscode` / `goland` |
 | 起動先（`Launcher`） | エージェントを動かす場所。`windows_terminal`（新規タブ）と、その代わりの `console`（新しいコンソールウィンドウ） |
@@ -66,18 +66,18 @@ prompt_args = ["{prompt}"]
 enabled = true
 
 [[agents]]
-id = "gemini"
-name = "Gemini"
-command = ["gemini"]
-prompt_args = ["-i", "{prompt}"]
-enabled = true
-
-[[agents]]
 id = "antigravity"
 name = "Antigravity"
 command = ["agy"]
 prompt_args = ["-i", "{prompt}"]  # agy 1.5.18 の --prompt-interactive
 enabled = true
+
+[[agents]]
+id = "gemini"
+name = "Gemini"
+command = ["gemini"]
+prompt_args = ["-i", "{prompt}"]
+enabled = false
 
 [[editors]]
 id = "zed"

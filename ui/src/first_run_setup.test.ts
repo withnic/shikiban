@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type SetupCheckReport,
   type SetupLogEvent,
@@ -257,6 +257,10 @@ function setupDomStub() {
   return { body };
 }
 
+beforeEach(() => {
+  vi.mocked(setupCheck).mockImplementation(async () => makeReport());
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -373,7 +377,9 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     const dialog = showFirstRunSetupDialog({
       initialState: { installing_item: null, batch_running: false, report },
     }) as unknown as TestElement;
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
+    });
 
     const text = body.allText();
     // 管理者権限・ログイン不可・minimal プリセットの説明が表示される。
@@ -395,6 +401,12 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     // Gemini の行は npm がないとボタン無効＋理由表示。
     const geminiRow = dialog.find((el) => el.getAttribute("data-item-id") === "agent_gemini")!;
     expect(geminiRow.allText()).toContain("先に Node.js を入れてください");
+    expect(geminiRow.allText()).toContain("API キー（GEMINI_API_KEY など）");
+    expect(geminiRow.allText()).toContain("Google アカウントでのログインには Antigravity");
+    const agentList = dialog.find((el) => el.children.includes(geminiRow))!;
+    expect(agentList.children.map((row) => row.getAttribute("data-item-id"))).toEqual([
+      "agent_claude", "agent_codex", "agent_antigravity", "agent_gemini",
+    ]);
     const geminiInstallBtn = geminiRow.find(
       (el) => el.tag === "button" && el.getAttribute("data-action") === "install",
     )!;
@@ -441,7 +453,9 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     const dialog = showFirstRunSetupDialog({
       initialState: { installing_item: null, batch_running: false, report },
     }) as unknown as TestElement;
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
+    });
 
     const reifuRow = dialog.find((el) => el.getAttribute("data-item-id") === "reifu")!;
     const reifuBtn = reifuRow.find((el) => el.getAttribute("data-action") === "install")!;
@@ -507,7 +521,9 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     const dialog = showFirstRunSetupDialog({
       initialState: { installing_item: null, batch_running: false, report: makeReport() },
     }) as unknown as TestElement;
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
+    });
 
     expect(dialog.allText()).toContain("GitHub の noreply アドレスでもかまいません");
     const nameInput = dialog.find((el) => el.getAttribute("data-field") === "git-name")!;
@@ -527,6 +543,25 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     expect(dialog.allText()).toContain("Alice <alice@users.noreply.github.com>");
     expect(dialog.find((el) => el.getAttribute("data-field") === "git-name")).toBeUndefined();
     expect(dialog.find((el) => el.getAttribute("data-field") === "git-email")).toBeUndefined();
+  });
+
+  it("refreshes a cached report on open and removes an ineligible Gemini row from the DOM", async () => {
+    setupDomStub();
+    vi.mocked(onSetupState).mockResolvedValue(vi.fn());
+    vi.mocked(onSetupLog).mockResolvedValue(vi.fn());
+    const report = makeReport();
+    vi.mocked(setupCheck).mockResolvedValue({
+      ...report,
+      items: report.items.filter((item) => item.id !== "agent_gemini"),
+    });
+    const dialog = showFirstRunSetupDialog({
+      initialState: { installing_item: null, batch_running: false, report },
+    }) as unknown as TestElement;
+    const geminiRow = () => dialog.find((el) => el.getAttribute("data-item-id") === "agent_gemini");
+    expect(geminiRow()).toBeDefined();
+    await vi.waitFor(() => expect(geminiRow()).toBeUndefined());
+    expect(setupCheck).toHaveBeenCalledOnce();
+    expect(dialog.allText()).not.toContain("GEMINI_API_KEY");
   });
 
   it("falls back to setupGetStatus / setupCheck when opened without initial state", async () => {

@@ -36,6 +36,7 @@ pub use reifu_download::{
 };
 pub use runner::{OsSetupCommandRunner, SetupCommandRunner, StreamingOutcome, StreamingRequest};
 
+const GEMINI_API_KEY_NAMES: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 導入 1 回分の結果（導入後の PATH 取り直しと再確認を含む）。
@@ -208,7 +209,14 @@ impl SetupService {
         };
         let wt_path = self.resolve_program("wt.exe");
 
+        let gemini_api_key_present = GEMINI_API_KEY_NAMES.iter().any(|name| {
+            self.registry
+                .nonempty_environment_value(name)
+                .unwrap_or_else(|| self.env.has_nonempty_var(name))
+        });
+
         SetupProbeResult {
+            gemini_api_key_present,
             winget_path,
             git_path,
             git_identity,
@@ -320,7 +328,11 @@ impl SetupService {
             ));
         }
 
-        let probe = self.probe(config);
+        let mut probe = self.probe(config);
+        let hide_gemini = item_id == SetupItemId::AgentGemini
+            && !shikiban_core::setup::show_gemini_in_setup(&probe);
+        // インストール中に表示条件が消えても、呼び出し元には導入結果を返す。
+        probe.gemini_api_key_present |= hide_gemini;
         let mut report = evaluate_setup(&probe);
         let cancelled = matches!(step_result, StepRunResult::Cancelled);
 
@@ -351,6 +363,9 @@ impl SetupService {
             .find(|r| r.id == item_id)
             .cloned()
             .expect("item exists in report");
+        if hide_gemini {
+            report.items.retain(|row| row.id != item_id);
+        }
 
         Ok(InstallOutcome {
             item,

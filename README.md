@@ -10,7 +10,7 @@ shikiban は、reifu のプロジェクト作成、設計の対話、コミッ�
    * インストーラーには署名がないため、Windows SmartScreen の警告が出ることがあります。「詳細情報」→「実行」で進めます
 2. スタートメニューから shikiban を起動します
 3. 必要なツールが足りなければ、セットアップ画面が自動で開きます。画面のボタンから次のものを入れます（すでに入っているものはスキップできます）
-   * **必須**: Git for Windows（winget）、Git の名前とメールアドレス（`user.name` / `user.email`。GitHub の noreply アドレスでもかまいません）、reifu（[reifu の Releases](https://github.com/withnic/reifu/releases) から `checksums.txt` の SHA-256 を検証して `%LOCALAPPDATA%\Programs\reifu` に配置し、ユーザーの PATH に追加）、使う AI エージェント 1 つ以上（Claude Code / Codex / Antigravity / Gemini）
+   * **必須**: Git for Windows（winget）、Git の名前とメールアドレス（`user.name` / `user.email`。GitHub の noreply アドレスでもかまいません）、reifu（[reifu の Releases](https://github.com/withnic/reifu/releases) から `checksums.txt` の SHA-256 を検証して `%LOCALAPPDATA%\Programs\reifu` に配置し、ユーザーの PATH に追加）、有効な AI エージェント 1 つ以上（Claude Code / Codex / Antigravity。Gemini は条件付きで表示）
    * **任意（使うプリセットに応じて）**: 作るアプリの検証（テスト・lint）に使うツール
 
      | ツール | 入るもの | 対応するプリセット |
@@ -21,6 +21,8 @@ shikiban は、reifu のプロジェクト作成、設計の対話、コミッ�
      | Windows Terminal | Windows Terminal（推奨） | 対話用 |
 
      `minimal` プリセットだけを使うなら追加のツールは要りません。shikiban 自体をビルドするためのツールも要りません。
+
+セットアップの Gemini 行は、空でない `GEMINI_API_KEY` または `GOOGLE_API_KEY` がある、Gemini CLI が見つかる、設定で Gemini が有効のいずれかの場合に、エージェントの最後に表示されます。行から導入すると設定でも有効になります。Google アカウントでログインする場合は Antigravity を使います。
 
 ### 使い始める前に
 
@@ -106,7 +108,7 @@ enabled = true
 | `[[agents]]` / `[[editors]]` | `id` は識別子、`name` は表示名、`command` は実行ファイルと固定引数の配列、`enabled` は有効・無効 |
 | `agents.prompt_args` | `command` の後ろに付ける引数。`{prompt}` を最初の指示に置き換える。空配列なら指示なしの起動だけが可能 |
 
-内蔵のエージェントは Claude、Codex、Gemini、Antigravity、エディターは Zed、VS Code、GoLand です。同じ `id` の定義を記述すると、その内蔵定義が置き換わります。別の `id` の定義は追加されます。上の Cursor の例では `cursor` が PATH に必要です。エディターのコマンドにはプロジェクトのパスが最後の引数として渡ります。
+内蔵エージェントは Claude、Codex、Antigravity、Gemini の順です。Gemini は API キーで Gemini CLI を使う人向けで、既定では無効です。設定から有効にできます。内蔵エディターは Zed、VS Code、GoLand です。同じ `id` の定義を記述すると、その内蔵定義が置き換わります。別の `id` の定義は追加されます。上の Cursor の例では `cursor` が PATH に必要です。エディターのコマンドにはプロジェクトのパスが最後の引数として渡ります。
 
 ## 開発
 
@@ -144,7 +146,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Build   # インス�
 
 そのあと `npm ci` と `cargo fetch` で依存を取得し、`-Build` を付けたときは `npm run tauri build` を実行します。
 
-AI エージェント（Claude Code、Codex、Gemini CLI、Antigravity）とエディター（Zed、VS Code、GoLand）は入れません。使うものを各自で入れてください。PATH にないエディターも、よくあるインストール先なら shikiban が見つけます。
+AI エージェント（Claude Code、Codex、Antigravity、Gemini CLI）とエディター（Zed、VS Code、GoLand）は入れません。使うものを各自で入れてください。PATH にないエディターも、よくあるインストール先なら shikiban が見つけます。
 
 終わったら新しいターミナルを開いてください（更新された PATH を読み込むため）。
 

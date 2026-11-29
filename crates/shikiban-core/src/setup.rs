@@ -427,6 +427,7 @@ pub struct SetupProbeResult {
     pub git_identity: GitIdentityProbe,
     pub reifu_path: Option<String>,
     pub agents: Vec<AgentProbe>,
+    pub gemini_api_key_present: bool,
     pub rust: RustProbe,
     pub go_path: Option<String>,
     pub node: NodeProbe,
@@ -458,6 +459,15 @@ pub struct SetupCheckReport {
     pub git_identity_email: Option<String>,
 }
 
+/// Gemini の導入行を表示する条件（006 §3.2）。
+pub fn show_gemini_in_setup(probe: &SetupProbeResult) -> bool {
+    probe.gemini_api_key_present
+        || probe
+            .agents
+            .iter()
+            .any(|agent| agent.id == "gemini" && (agent.enabled || agent.path.is_some()))
+}
+
 /// 確認した生データから各行の状態と「必須が欠けているか」を純粋に判定する（005 §3.2・§3.4）。
 pub fn evaluate_setup(probe: &SetupProbeResult) -> SetupCheckReport {
     let winget_available = probe.winget_path.is_some();
@@ -477,8 +487,10 @@ pub fn evaluate_setup(probe: &SetupProbeResult) -> SetupCheckReport {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
+    let show_gemini = show_gemini_in_setup(probe);
     let items: Vec<SetupItemState> = SETUP_ITEMS
         .iter()
+        .filter(|spec| spec.id != SetupItemId::AgentGemini || show_gemini)
         .map(|spec| {
             evaluate_single_item(
                 spec,
@@ -592,6 +604,7 @@ fn evaluate_single_item(
             }
         }
         SetupItemId::AgentGemini => {
+            enabled = false;
             let found_agent = probe.agents.iter().find(|a| a.id == "gemini");
             if let Some(a) = found_agent {
                 enabled = a.enabled;

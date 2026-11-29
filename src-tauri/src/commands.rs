@@ -1495,6 +1495,13 @@ mod tests {
         let mut runtime = test_runtime(store_dir.path());
         add_project_in_runtime(&mut runtime, &proj_path, "2026-11-28T07:00:00Z").unwrap();
 
+        runtime
+            .config
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == "gemini")
+            .unwrap()
+            .enabled = true;
         let snapshot = prepare_agent_launch_snapshot(&runtime, "gemini").unwrap();
         let launcher = RecordingLauncher::new(true);
         let fake_resolver = |_: &str| Ok(r"C:\Tools\gemini.exe".to_string());

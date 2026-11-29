@@ -455,6 +455,13 @@ fn command_not_found(program: &str, searched: &[String]) -> UiError {
 /// 単発の子プロセスを `CREATE_NO_WINDOW` で起動し、stdout / stderr を並行読み取りして完了を待つ。
 /// タイムアウト超過時はプロセスを強制終了し、`ExecError::Timeout` を返す。
 pub fn run_command(req: &ExecRequest) -> Result<ExecOutput, ExecError> {
+    run_command_without_env(req, &[])
+}
+
+pub(crate) fn run_command_without_env(
+    req: &ExecRequest,
+    excluded_vars: &[&str],
+) -> Result<ExecOutput, ExecError> {
     let mut cmd = Command::new(&req.program);
     cmd.args(&req.args)
         .stdin(Stdio::null())
@@ -466,6 +473,10 @@ pub fn run_command(req: &ExecRequest) -> Result<ExecOutput, ExecError> {
     }
     for (k, v) in &req.env {
         cmd.env(k, v);
+    }
+
+    for name in excluded_vars {
+        cmd.env_remove(name);
     }
 
     #[cfg(windows)]

@@ -133,18 +133,18 @@ pub fn builtin_agents() -> Vec<AgentDef> {
             enabled: true,
         },
         AgentDef {
-            id: "gemini".to_string(),
-            name: "Gemini".to_string(),
-            command: vec!["gemini".to_string()],
-            prompt_args: vec!["-i".to_string(), "{prompt}".to_string()],
-            enabled: true,
-        },
-        AgentDef {
             id: "antigravity".to_string(),
             name: "Antigravity".to_string(),
             command: vec!["agy".to_string()],
             prompt_args: vec!["-i".to_string(), "{prompt}".to_string()],
             enabled: true,
+        },
+        AgentDef {
+            id: "gemini".to_string(),
+            name: "Gemini".to_string(),
+            command: vec!["gemini".to_string()],
+            prompt_args: vec!["-i".to_string(), "{prompt}".to_string()],
+            enabled: false,
         },
     ]
 }

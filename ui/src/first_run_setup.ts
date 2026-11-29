@@ -187,7 +187,7 @@ export function showFirstRunSetupDialog(
   let report: SetupCheckReport | null = options.initialState?.report ?? null;
   let installingItem: SetupItemId | null = options.initialState?.installing_item ?? null;
   let batchRunning = options.initialState?.batch_running ?? false;
-  let checking = report === null;
+  let checking = !batchRunning && installingItem === null;
   let cancelling = false;
   let savingGitIdentity = false;
   let launchingAgentId: string | null = null;
@@ -378,7 +378,7 @@ export function showFirstRunSetupDialog(
   }
 
   async function runLaunchAgent(agentId: string): Promise<void> {
-    if (isBusyInstalling() || launchingAgentId !== null) return;
+    if (isBusyInstalling() || checking || launchingAgentId !== null) return;
     launchingAgentId = agentId;
     errorMessage = "";
     render();
@@ -443,7 +443,7 @@ export function showFirstRunSetupDialog(
         void runLaunchAgent(agentId);
       });
       launchBtn.setAttribute("data-action", "launch-agent");
-      launchBtn.disabled = isBusyInstalling() || launchingAgentId !== null;
+      launchBtn.disabled = busy || launchingAgentId !== null;
       actions.append(launchBtn);
     } else if (item.status !== "ok") {
       const installBtn = dialogButton(
@@ -470,6 +470,12 @@ export function showFirstRunSetupDialog(
       const detailEl = dialogText("div", item.detail);
       detailEl.className = "setup-row-detail";
       row.append(detailEl);
+    }
+
+    if (item.id === "agent_gemini") {
+      const hint = dialogText("p", "API キー（GEMINI_API_KEY など）で使う人向けです。Google アカウントでのログインには Antigravity を使ってください。");
+      hint.className = "setup-hint";
+      row.append(hint);
     }
 
     if (item.reason !== null) {
@@ -543,7 +549,7 @@ export function showFirstRunSetupDialog(
 
     const loginNote = dialogText(
       "p",
-      "エージェントを入れたあと一度起動してログインしてください。ログインしたかどうかは shikiban からは分かりません。",
+      "ログインが必要なエージェントは、導入後に一度起動してログインしてください。ログインしたかどうかは shikiban からは分かりません。",
     );
     loginNote.className = "setup-note";
 
@@ -688,13 +694,11 @@ export function showFirstRunSetupDialog(
         void setupGetStatus()
           .then((cached) => {
             if (closed) return;
+            checking = false;
             if (cached !== null) {
-              checking = false;
               applyStateEvent(cached);
-            } else {
-              checking = false;
-              void runRecheck();
             }
+            void runRecheck();
           })
           .catch((error: unknown) => {
             if (closed) return;
@@ -702,6 +706,9 @@ export function showFirstRunSetupDialog(
             errorMessage = formatError(error).text;
             render();
           });
+      } else {
+        checking = false;
+        void runRecheck();
       }
     })
     .catch((error: unknown) => {

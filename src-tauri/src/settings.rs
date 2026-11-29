@@ -45,11 +45,7 @@ impl SettingsInput {
     }
 }
 
-fn apply_settings(
-    runtime: &mut AppRuntime,
-    settings: SettingsInput,
-    on_changed: impl FnOnce(&ConfigResponse),
-) -> CommandResult<ConfigResponse> {
+pub(crate) fn ensure_config_can_be_saved(runtime: &AppRuntime) -> CommandResult<()> {
     if let Some(error) = &runtime.config_error {
         return Err(UiError::new(
             ErrorCode::ConfigInvalid,
@@ -64,6 +60,15 @@ fn apply_settings(
             "設定ファイルが外部で変更されています。再読み込みしてから保存してください",
         ));
     }
+    Ok(())
+}
+
+fn apply_settings(
+    runtime: &mut AppRuntime,
+    settings: SettingsInput,
+    on_changed: impl FnOnce(&ConfigResponse),
+) -> CommandResult<ConfigResponse> {
+    ensure_config_can_be_saved(runtime)?;
     let config = settings.into_config(&runtime.config)?;
     runtime.config_store.save(&config, &OsFsProbe)?;
     runtime.config = config;

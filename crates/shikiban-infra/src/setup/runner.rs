@@ -9,7 +9,7 @@ use shikiban_core::launch::{contains_cmd_unsafe_chars, is_batch_script};
 
 #[cfg(windows)]
 use crate::exec::CREATE_NO_WINDOW;
-use crate::exec::{run_command, ExecError, ExecOutput, ExecRequest};
+use crate::exec::{run_command_without_env, ExecError, ExecOutput, ExecRequest};
 use crate::launch::build_direct_or_cmd_command;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
@@ -54,7 +54,7 @@ pub struct OsSetupCommandRunner;
 
 impl SetupCommandRunner for OsSetupCommandRunner {
     fn run_capture(&self, req: &ExecRequest) -> Result<ExecOutput, ExecError> {
-        run_command(req)
+        run_command_without_env(req, &super::GEMINI_API_KEY_NAMES)
     }
 
     fn run_streaming(
@@ -74,6 +74,11 @@ impl SetupCommandRunner for OsSetupCommandRunner {
 
         for (k, v) in &req.env {
             cmd.env(k, v);
+        }
+
+        // セットアップの子プロセスの出力を画面に流すため、API キーは継承させない。
+        for name in super::GEMINI_API_KEY_NAMES {
+            cmd.env_remove(name);
         }
 
         #[cfg(windows)]

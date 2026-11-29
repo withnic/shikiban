@@ -6,7 +6,7 @@
 
 1. 普段使っているターミナルを開き、このリポジトリで `npm run tauri dev` を実行する。shikiban のウィンドウが開く。
 2. 試験用の親フォルダーを決める。**Git リポジトリの外**にする（例: `C:\Users\<you>\scratch`。中に入れ子のリポジトリができないように）。
-3. PATH で `reifu` / `git` / `wt` / `claude` / `codex` / `gemini` / `agy` / `zed` / `code` / `goland` が見つかるかを確認しておく（`where.exe claude` など）。見つからないものは、設定の「設定ファイルを開く」で `command` に絶対パスを書く。
+3. PATH で `reifu` / `git` / `wt` / `claude` / `codex` / `agy` / `zed` / `code` / `goland` が見つかるかを確認しておく（`where.exe claude` など）。見つからないものは、設定の「設定ファイルを開く」で `command` に絶対パスを書く。
 
 ## 1. New と git init
 
@@ -25,10 +25,10 @@
    - [ ] Windows Terminal に新しいタブが開き、Claude が対話モードで起動する
    - [ ] 作業ディレクトリが `e2e-a` になっている
    - [ ] 何も貼り付けずに、Claude が `prompts/phase0.md` を読んで Phase 0 の対話を始める
-3. タブを閉じ、Codex・Gemini・Antigravity でも 1〜2 を繰り返す。
+3. タブを閉じ、Codex・Antigravity でも 1〜2 を繰り返す。API キーで Gemini CLI を使う場合は、設定で Gemini を有効にして同じ手順を繰り返す。
    - [ ] Codex
-   - [ ] Gemini（`gemini -i "<指示>"`）
    - [ ] Antigravity（`agy -i "<指示>"`）。起動の仕方が違えば、内蔵定義（`docs/design/02` §2.1）を直す機能追加にする
+   - [ ] Gemini（`gemini -i "<指示>"`、API キー利用時）
 
 ## 3. 設計のコミット
 
@@ -80,6 +80,13 @@
 6. `npm run tauri build` を実行する。
    - [ ] `target/release/bundle/nsis/` にセットアップの EXE ができる（フェーズ 5 のレビューで確認済み。ここでは任意）
 
-## 8. 後片付け
+## 8. Gemini のセットアップ（006）
+
+- [ ] 設定に Claude → Codex → Antigravity → Gemini の順で並び、既定では Gemini だけ無効になっている
+- [ ] API キー環境変数が未設定または空で、Gemini CLI が未導入かつ設定で無効なら、セットアップ画面に行が出ない
+- [ ] 空でない `GEMINI_API_KEY` または `GOOGLE_API_KEY`、Gemini CLI の導入済み、設定で有効のどれかを満たして画面を開き直すか再確認すると、エージェントの最後に行が出る。API キー利用者向けで、Google アカウントでのログインには Antigravity を使うという案内が出る
+- [ ] セットアップの行から Gemini CLI を導入すると設定で有効になり、アプリを開き直しても有効のままになる
+
+## 9. 後片付け
 
 * 一覧から `e2e-a` / `e2e-b` を外し（登録の解除だけでファイルは残る）、試験用の親フォルダーごと手で消す。

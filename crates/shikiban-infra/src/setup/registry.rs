@@ -22,6 +22,11 @@ pub struct RegPathValue {
 
 /// レジストリの `Path` 読み書きと `WM_SETTINGCHANGE` 送信を抽象化する trait。
 pub trait PathRegistry: Send + Sync {
+    /// ユーザー、マシンの順で、登録値が空でないかを調べる。
+    fn nonempty_environment_value(&self, _name: &str) -> Option<bool> {
+        None
+    }
+
     fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError>;
     fn read_user_path(&self) -> Result<Option<RegPathValue>, UiError>;
     fn write_user_path(&self, value: &RegPathValue) -> Result<(), UiError>;
@@ -32,6 +37,9 @@ pub trait PathRegistry: Send + Sync {
 /// テストで実 OS の環境変数・`PATH`・Program Files に触れないために使う。
 pub trait SetupEnv: Send + Sync {
     fn get_var(&self, key: &str) -> Option<String>;
+    fn has_nonempty_var(&self, name: &str) -> bool {
+        self.get_var(name).is_some_and(|value| !value.is_empty())
+    }
     fn set_path(&self, new_path: &str);
     fn dir_exists(&self, path: &str) -> bool;
     fn canonical_file(&self, path: &Path) -> Option<String>;
@@ -50,6 +58,21 @@ pub struct OsSetupEnv;
 impl SetupEnv for OsSetupEnv {
     fn get_var(&self, key: &str) -> Option<String> {
         env::var(key).ok()
+    }
+
+    fn has_nonempty_var(&self, name: &str) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
+
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: 名前は NUL 終端。長さだけを問い合わせ、値のバッファは渡さない。
+            unsafe { GetEnvironmentVariableW(name.as_ptr(), std::ptr::null_mut(), 0) > 1 }
+        }
+        #[cfg(not(windows))]
+        {
+            env::var_os(name).is_some_and(|value| !value.is_empty())
+        }
     }
 
     fn set_path(&self, new_path: &str) {
@@ -116,6 +139,9 @@ mod win_impl {
     use std::io::ErrorKind;
 
     use windows_sys::Win32::Foundation::{LPARAM, WPARAM};
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
     };
@@ -131,6 +157,34 @@ mod win_impl {
     const PATH_VALUE_NAME: &str = "Path";
 
     impl PathRegistry for WinPathRegistry {
+        fn nonempty_environment_value(&self, name: &str) -> Option<bool> {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            [
+                (HKEY_CURRENT_USER, USER_ENV_SUBKEY),
+                (HKEY_LOCAL_MACHINE, MACHINE_ENV_SUBKEY),
+            ]
+            .into_iter()
+            .find_map(|(root, subkey)| {
+                let key = RegKey::predef(root)
+                    .open_subkey_with_flags(subkey, KEY_READ)
+                    .ok()?;
+                let mut bytes = 0;
+                // SAFETY: キーは呼び出し中有効。名前は NUL 終端で、サイズだけを取得する。
+                let status = unsafe {
+                    RegGetValueW(
+                        key.raw_handle() as _,
+                        std::ptr::null(),
+                        name.as_ptr(),
+                        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        &mut bytes,
+                    )
+                };
+                (status == 0).then_some(bytes > 2)
+            })
+        }
+
         fn read_machine_path(&self) -> Result<Option<RegPathValue>, UiError> {
             let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
             read_path_value(&hklm, MACHINE_ENV_SUBKEY, "マシンの PATH")
