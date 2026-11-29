@@ -14,7 +14,8 @@ use crate::app::ManagedRuntime;
 use crate::commands::{require_selected_project, run_blocking, selected_project_target};
 use crate::error::{lock_error, CommandResult};
 use crate::run_checks::{
-    recovery_options, restore_blocked_report, start_checked_run, NetworkChoice, RunRecovery,
+    prepare_checked_run, recovery_options, restore_blocked_report, start_prepared_run,
+    NetworkChoice, RunRecovery,
 };
 
 #[derive(Default)]
@@ -22,10 +23,68 @@ struct RunRegistry {
     active: HashMap<String, RunCancel>,
     closing: bool,
     network_dismissed: HashSet<String>,
+    /// Projects whose start is checking the network or clearing the report outside the locks.
+    starting: HashSet<String>,
+}
+
+impl RunRegistry {
+    fn pending(&self) -> usize {
+        self.active.len() + self.starting.len()
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct Runs(Arc<(Mutex<RunRegistry>, Condvar)>);
+
+/// Marks a project as starting until the run is registered or the start fails.
+struct StartReservation {
+    runs: Runs,
+    key: String,
+    armed: bool,
+}
+
+impl StartReservation {
+    /// Returns the reservation and whether the network check was dismissed for the project.
+    fn acquire(runs: &Runs, key: &str) -> CommandResult<(Self, bool)> {
+        let (lock, _) = &*runs.0;
+        let mut registry = lock.lock().map_err(|_| lock_error())?;
+        if registry.closing {
+            return Err(UiError::new(ErrorCode::Busy, "アプリを終了しています"));
+        }
+        if registry.active.contains_key(key) || registry.starting.contains(key) {
+            return Err(UiError::new(
+                ErrorCode::Busy,
+                "このプロジェクトではランを実行中です",
+            ));
+        }
+        registry.starting.insert(key.to_owned());
+        let dismissed = registry.network_dismissed.contains(key);
+        let reservation = Self {
+            runs: runs.clone(),
+            key: key.to_owned(),
+            armed: true,
+        };
+        Ok((reservation, dismissed))
+    }
+
+    /// Releases the reservation while the caller holds the registry lock.
+    fn release(mut self, registry: &mut RunRegistry, runs: &Runs) {
+        self.armed = false;
+        registry.starting.remove(&self.key);
+        runs.0 .1.notify_all();
+    }
+}
+
+impl Drop for StartReservation {
+    fn drop(&mut self) {
+        if self.armed {
+            let (lock, changed) = &*self.runs.0;
+            let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
+            registry.starting.remove(&self.key);
+            changed.notify_all();
+        }
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct RunUpdate<'a> {
@@ -55,7 +114,7 @@ impl Runs {
     pub fn intercept_close(&self, window: &tauri::Window) -> bool {
         let (lock, _) = &*self.0;
         let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
-        if !needs_confirmation(registry.active.len(), registry.closing) {
+        if !needs_confirmation(registry.pending(), registry.closing) {
             // Block a concurrent IPC start once closing is allowed to proceed.
             registry.closing = true;
             return false;
@@ -84,9 +143,15 @@ pub async fn reifu_run_start(
     app: AppHandle,
 ) -> CommandResult<RunStart> {
     run_blocking(move || {
-        let runtime = app.state::<ManagedRuntime>();
-        let mut runtime = runtime.0.lock().map_err(|_| lock_error())?;
-        let root = selected_project_target(&runtime, &project)?;
+        let managed = app.state::<ManagedRuntime>();
+        let (client, reifu_path, root) = {
+            let runtime = managed.0.lock().map_err(|_| lock_error())?;
+            (
+                runtime.reifu_client.clone(),
+                runtime.config.general.reifu_path.clone(),
+                selected_project_target(&runtime, &project)?,
+            )
+        };
         // Events carry the path the UI uses so that a junction-registered project still matches.
         let shown = project;
         if !std::path::Path::new(&root).join(".reifu.jsonc").is_file() {
@@ -96,42 +161,42 @@ pub async fn reifu_run_start(
             ));
         }
         let runs = app.state::<Runs>().inner().clone();
-        let (lock, _) = &*runs.0;
-        let mut registry = lock.lock().map_err(|_| lock_error())?;
-        if registry.closing {
-            return Err(UiError::new(ErrorCode::Busy, "アプリを終了しています"));
-        }
         let key = normalize_path_key(&root);
-        if registry.active.contains_key(&key) {
-            return Err(UiError::new(
-                ErrorCode::Busy,
-                "このプロジェクトではランを実行中です",
-            ));
-        }
+        // Reserve the project so the reifu calls below can run without holding the locks
+        // (the window close handler takes the registry lock on the main thread).
+        let (reservation, dismissed) = StartReservation::acquire(&runs, &key)?;
 
         let options = if let Some(recovery) = &recovery {
-            recovery_options(
-                &runtime.reifu_client,
-                &runtime.config.general.reifu_path,
-                &root,
-                recovery,
-            )?
+            recovery_options(&client, &reifu_path, &root, recovery)?
         } else {
             options
                 .ok_or_else(|| UiError::new(ErrorCode::UnsafeArgument, "ランの設定がありません"))?
         };
-        let Some(run) = start_checked_run(
-            &runtime.reifu_client,
-            &runtime.config.general.reifu_path,
+        let Some(options) = prepare_checked_run(
+            &client,
+            &reifu_path,
             &root,
             &options,
             network,
-            registry.network_dismissed.contains(&key),
+            dismissed,
             recovery.as_ref(),
         )?
         else {
             return Ok(RunStart::ConfirmNetwork);
         };
+
+        let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
+        let (lock, _) = &*runs.0;
+        let mut registry = lock.lock().map_err(|_| lock_error())?;
+        reservation.release(&mut registry, &runs);
+        if registry.closing {
+            if let Some(recovery) = &recovery {
+                restore_blocked_report(&root, recovery)?;
+            }
+            return Err(UiError::new(ErrorCode::Busy, "アプリを終了しています"));
+        }
+        // Restores the cleared report itself when reifu fails to start.
+        let run = start_prepared_run(&client, &reifu_path, &root, &options, recovery.as_ref())?;
         if matches!(network, Some(NetworkChoice::KeepDisabled)) {
             registry.network_dismissed.insert(key.clone());
         }
@@ -266,7 +331,7 @@ pub async fn reifu_cancel_and_exit(app: AppHandle) -> CommandResult<()> {
             cancel.cancel();
         }
         let (mut registry, _) = changed
-            .wait_timeout_while(registry, RUN_CANCEL_GRACE, |r| !r.active.is_empty())
+            .wait_timeout_while(registry, RUN_CANCEL_GRACE, |r| r.pending() > 0)
             .map_err(|_| lock_error())?;
         let mut failure = None;
         for cancel in registry.active.values() {
@@ -287,7 +352,40 @@ pub async fn reifu_cancel_and_exit(app: AppHandle) -> CommandResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cancel_keys, needs_confirmation};
+    use super::{cancel_keys, needs_confirmation, Runs, StartReservation};
+    use shikiban_core::error::ErrorCode;
+
+    #[test]
+    fn start_reservation_blocks_a_second_start_and_counts_for_close_until_released() {
+        let runs = Runs::default();
+        let (first, dismissed) = StartReservation::acquire(&runs, r"c:\work\app").unwrap();
+        assert!(!dismissed);
+        let err = StartReservation::acquire(&runs, r"c:\work\app")
+            .err()
+            .expect("second start is busy");
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(runs.0 .0.lock().unwrap().pending(), 1);
+        assert!(StartReservation::acquire(&runs, r"c:\work\other").is_ok());
+        // Dropping the other reservation (an early return) releases it.
+        assert_eq!(runs.0 .0.lock().unwrap().pending(), 1);
+
+        {
+            let mut registry = runs.0 .0.lock().unwrap();
+            registry
+                .network_dismissed
+                .insert(r"c:\work\next".to_owned());
+            first.release(&mut registry, &runs);
+            assert_eq!(registry.pending(), 0);
+        }
+        let (_next, dismissed) = StartReservation::acquire(&runs, r"c:\work\next").unwrap();
+        assert!(dismissed);
+
+        runs.0 .0.lock().unwrap().closing = true;
+        let err = StartReservation::acquire(&runs, r"c:\work\app")
+            .err()
+            .expect("closing rejects new starts");
+        assert_eq!(err.code, ErrorCode::Busy);
+    }
 
     #[test]
     fn cancel_targets_the_selected_project_through_a_junction_path() {

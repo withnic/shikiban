@@ -188,6 +188,7 @@ pub(crate) enum NetworkChoice {
     KeepDisabled,
 }
 
+#[cfg(test)]
 pub(crate) fn start_checked_run(
     client: &ReifuClient,
     executable: &str,
@@ -197,6 +198,27 @@ pub(crate) fn start_checked_run(
     dismissed: bool,
     recovery: Option<&RunRecovery>,
 ) -> CommandResult<Option<RunningReifu>> {
+    let Some(options) = prepare_checked_run(
+        client, executable, root, options, network, dismissed, recovery,
+    )?
+    else {
+        return Ok(None);
+    };
+    start_prepared_run(client, executable, root, &options, recovery).map(Some)
+}
+
+/// Runs the network check, the network change and the report removal before a run.
+/// Returns `None` when the user must confirm the network first.
+/// This calls reifu, so callers must not hold the runtime or run registry locks.
+pub(crate) fn prepare_checked_run(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    options: &RunOptions,
+    network: Option<NetworkChoice>,
+    dismissed: bool,
+    recovery: Option<&RunRecovery>,
+) -> CommandResult<Option<RunOptions>> {
     use shikiban_core::reifu::{args_run, network_prompt_needed};
 
     let mut options = options.clone();
@@ -223,8 +245,19 @@ pub(crate) fn start_checked_run(
     if let Some(recovery) = recovery {
         clear_blocked_report(root, recovery)?;
     }
-    match client.start_run(executable, root, &options) {
-        Ok(run) => Ok(Some(run)),
+    Ok(Some(options))
+}
+
+/// Starts a run prepared by [`prepare_checked_run`] and restores the cleared report on failure.
+pub(crate) fn start_prepared_run(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    options: &RunOptions,
+    recovery: Option<&RunRecovery>,
+) -> CommandResult<RunningReifu> {
+    match client.start_run(executable, root, options) {
+        Ok(run) => Ok(run),
         Err(err) => {
             if let Some(recovery) = recovery {
                 restore_blocked_report(root, recovery)?;
