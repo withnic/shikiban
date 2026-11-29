@@ -106,6 +106,12 @@ pub(crate) enum Investigation {
     CodexTrust {
         recovery: RunRecovery,
     },
+    /// エージェントの利用の上限で止まった（reifu 016）。`until` がなければ復帰する時刻は不明。
+    UsageLimit {
+        phase: String,
+        agent: String,
+        until: Option<String>,
+    },
     Secrets {
         phase: String,
         scan: ScanReport,
@@ -315,6 +321,15 @@ fn inspect(
             report,
         });
     };
+    if phase.failure_kind.as_deref() == Some("usage_limit") {
+        if let Some(agent) = phase.limit_agent.clone() {
+            return Ok(Investigation::UsageLimit {
+                phase: phase.name.clone(),
+                agent,
+                until: phase.limit_until.clone(),
+            });
+        }
+    }
     if phase.status == PhaseStatus::Failed
         && (secret_scan
             .is_some_and(|reason| reason.run_id == run.run_id && reason.phase == phase.name)
@@ -392,6 +407,24 @@ pub(crate) async fn reifu_trust_codex(project: String, app: AppHandle) -> Comman
         let (client, path, root) = target(&app, &project)?;
         crate::setup::require_current_reifu(&app)?;
         client.trust_codex(&path, &root)
+    })
+    .await
+}
+
+/// 利用の上限を解除する（課金でリセットしたとき・復帰する時刻を読み違えたとき）。
+#[tauri::command]
+pub(crate) async fn reifu_clear_limit(agent: String, app: AppHandle) -> CommandResult<()> {
+    run_blocking(move || {
+        let (client, path) = {
+            let state = app.state::<ManagedRuntime>();
+            let runtime = state.0.lock().map_err(|_| lock_error())?;
+            (
+                runtime.reifu_client.clone(),
+                runtime.config.general.reifu_path.clone(),
+            )
+        };
+        crate::setup::require_current_reifu(&app)?;
+        client.clear_limit(&path, &agent)
     })
     .await
 }
@@ -666,6 +699,62 @@ mod tests {
         let unknown = client("ok", &[("FAKE_REIFU_CODEX_TRUST", "unknown")]);
         unknown.trust_codex(fake_reifu_executable(), root).unwrap();
         assert!(dir.path().join(".fake-codex-trusted").is_file());
+    }
+
+    #[test]
+    fn usage_limit_is_reported_before_network_and_status_carries_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        // 上限の前にネットワークの失敗のログがあっても、上限として出す。
+        let limited = client(
+            "usage_limit",
+            &[("FAKE_REIFU_PHASE_LOG", "npm ERR! code EACCES")],
+        );
+        let Investigation::UsageLimit {
+            phase,
+            agent,
+            until,
+        } = inspect(&limited, bin, root, None).unwrap()
+        else {
+            panic!("expected usage limit investigation");
+        };
+        assert_eq!(
+            (phase.as_str(), agent.as_str(), until.as_deref()),
+            ("02_launch", "codex", Some("2026-11-29T14:30:00Z"))
+        );
+
+        let limits = dir.path().join("limits.json");
+        std::fs::write(
+            &limits,
+            r#"{"codex":{"detected_at":"2026-11-29T13:11:25Z","until":"2026-11-29T14:30:00Z","message":"m"},"claude":{"detected_at":"2026-11-29T13:00:00Z","message":"m"}}"#,
+        )
+        .unwrap();
+        let args = dir.path().join("args.json");
+        let with_limits = client(
+            "ok",
+            &[
+                ("FAKE_REIFU_AGENT_LIMITS", limits.to_str().unwrap()),
+                ("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap()),
+            ],
+        );
+        let status = with_limits.status(bin, root).unwrap();
+        assert_eq!(
+            status.agent_limits["codex"].until.as_deref(),
+            Some("2026-11-29T14:30:00Z")
+        );
+        assert_eq!(status.agent_limits["claude"].until, None);
+
+        with_limits.clear_limit(bin, "codex").unwrap();
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        assert_eq!(recorded, ["limits", "clear", "codex", "--json"]);
+        let status = with_limits.status(bin, root).unwrap();
+        assert!(!status.agent_limits.contains_key("codex"));
+        assert!(with_limits.clear_limit(bin, "cursor").is_err());
+
+        let none = client("ok", &[]).status(bin, root).unwrap();
+        assert!(none.agent_limits.is_empty());
     }
 
     #[test]

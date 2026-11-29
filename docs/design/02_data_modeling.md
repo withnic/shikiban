@@ -269,3 +269,9 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `status --json` の `codex` は任意。`codex.trust`（`trusted`・`untrusted`・`unknown`）がないとき（古い reifu・Codex を使わない）は信頼の確認をしない。
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `codex_prompt_handled: true` を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。
+
+## 利用の上限のデータ（仕様 012）
+
+* `status --json` の `agent_limits` は任意（古い reifu・上限中のエージェントがないときは出ない）。キーは reifu のエージェントの名前（`claude`・`codex`・`gemini`・`agy`）で、値は `detected_at`・`until`（RFC 3339。ないときは復帰する時刻が不明）・`message`。shikiban の設定のエージェントは reifu の名前に直して照らし合わせる（`antigravity` とコマンドが `agy` のものは `agy`）。
+* フェーズの記録（`logs --json`）の `failure_kind: "usage_limit"` と `limit_agent`・`limit_until` から、調査の `usage_limit`（`phase`・`agent`・`until`）を返す。ネットワーク・秘密情報・Codex の信頼より先に判定する。
+* `reifu_clear_limit(agent)` は `reifu limits clear <agent> --json` を呼ぶ。プロジェクトは渡さない。組み込みの 4 つ以外の名前は reifu を呼ばずに断る。

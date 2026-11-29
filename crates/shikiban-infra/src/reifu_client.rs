@@ -256,6 +256,27 @@ impl ReifuClient {
         Ok(())
     }
 
+    /// 利用の上限を解除する（課金でリセットしたときなど）。上限はアカウントごとなので、プロジェクトは要らない。
+    pub fn clear_limit(&self, configured_path: &str, agent: &str) -> Result<(), UiError> {
+        if !shikiban_core::reifu::LIMIT_AGENTS.contains(&agent) {
+            return Err(UiError::new(
+                ErrorCode::UnsafeArgument,
+                format!("上限を解除できないエージェントです: {agent}"),
+            ));
+        }
+        self.run_once(
+            configured_path,
+            ReifuCommandKind::LimitsClear,
+            ["limits", "clear", agent, "--json"]
+                .map(str::to_owned)
+                .into(),
+            self.timeouts.standard,
+            None,
+            "reifu limits clear",
+        )?;
+        Ok(())
+    }
+
     pub fn enable_network(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {
         let (out, _) = self.run_once(
             configured_path,

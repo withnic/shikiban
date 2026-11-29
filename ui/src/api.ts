@@ -214,6 +214,12 @@ export interface RunnerStatus {
   pending_phases?: string[] | null;
 }
 
+export interface AgentLimit {
+  detected_at: string;
+  until?: string | null;
+  message: string;
+}
+
 export interface StatusReport {
   root: string;
   env: string | null;
@@ -223,6 +229,8 @@ export interface StatusReport {
   skills: LinkReport[];
   targets: Record<string, TargetReport>;
   runner: RunnerStatus;
+  /** 利用の上限中のエージェント（reifu 016）。 */
+  agent_limits?: Record<string, AgentLimit>;
 }
 
 export interface SyncReport {
@@ -435,6 +443,7 @@ export interface ScanReport {
 
 export type Investigation =
   | { cause: "network" | "codex_trust"; recovery: RunRecovery }
+  | { cause: "usage_limit"; phase: string; agent: string; until: string | null }
   | { cause: "secrets"; phase: string; scan: ScanReport }
   | { cause: "unknown"; phase: string | null; report: string | null };
 
@@ -443,6 +452,8 @@ export const codexTrustStatus = (project: string) =>
   invoke<CodexTrust | null>("reifu_codex_trust_status", { project });
 export const trustCodex = (project: string) =>
   invoke<void>("reifu_trust_codex", { project });
+/** 利用の上限を解除する（課金でリセットしたときなど）。 */
+export const clearAgentLimit = (agent: string) => invoke<void>("reifu_clear_limit", { agent });
 export const onCodexTrustWarning = (callback: (message: string) => void) =>
   listen<string>("codex-trust-warning", ({ payload }) => callback(payload));
 

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { codexTrustStatus, investigateRun, scanUnpushed, startRun, trustCodex } from "./api";
+import { clearAgentLimit, codexTrustStatus, investigateRun, scanUnpushed, startRun, trustCodex } from "./api";
 import { buildProjectRows, presetLabel, renderProjectList } from "./projects";
 import { renderProjectView } from "./project_view";
-import { canInvestigate, checkNewProjectTrust, showInvestigation, showPublishCheck, startWithNetworkCheck } from "./run_checks";
+import { canInvestigate, checkNewProjectTrust, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
+import { agentLimits, setAgentLimits } from "./limits";
 
 vi.mock(import("./api"), async (importOriginal) => ({
   ...await importOriginal(), startRun: vi.fn(), investigateRun: vi.fn(), scanUnpushed: vi.fn(),
-  codexTrustStatus: vi.fn(), trustCodex: vi.fn(),
+  codexTrustStatus: vi.fn(), trustCodex: vi.fn(), clearAgentLimit: vi.fn(),
 }));
 
 class Element extends EventTarget {
@@ -167,6 +168,35 @@ it("offers to trust Codex and resume when the network failure happened without t
   await settle();
   expect(startRun).toHaveBeenCalledWith("demo", undefined, undefined, recovery);
   expect(started).toHaveBeenCalledOnce();
+});
+
+it("explains a usage limit before anything else and clears it after confirmation", async () => {
+  const now = new Date(2026, 10, 29, 21, 16);
+  const until = new Date(2026, 10, 29, 23, 30).toISOString();
+  expect(usageLimitMessage("codex", until, now)).toBe(
+    "codex の利用の上限に達しました（あと 2:14、23:30 に復帰）。「再開」で実装担当を変えて続けるか、復帰してから再開してください。課金でリセットしたときは「上限を解除」を押してください。",
+  );
+  expect(usageLimitMessage("codex", null, now)).toContain("（復帰する時刻は不明）");
+  expect(usageLimitMessage("codex", until, new Date(2026, 10, 29, 23, 31))).toContain("復帰する時刻を過ぎたので");
+
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  setAgentLimits({ codex: { detected_at: "", until: later, message: "m" } });
+  vi.mocked(investigateRun).mockResolvedValue({ cause: "usage_limit", phase: "02_launch", agent: "codex", until: later });
+  vi.mocked(clearAgentLimit).mockResolvedValue(undefined);
+  const launch = vi.fn().mockResolvedValue(undefined);
+  showInvestigation("demo", null, launch, vi.fn());
+  await settle();
+  const investigation = currentDialog();
+  expect(investigation.text).toContain("codex の利用の上限に達しました");
+  expect(launch).not.toHaveBeenCalled();
+  click("上限を解除");
+  expect(currentDialog().text).toContain("codex の上限を解除します。課金でリセットしたとき");
+  expect(clearAgentLimit).not.toHaveBeenCalled();
+  click("上限を解除");
+  await settle();
+  expect(clearAgentLimit).toHaveBeenCalledWith("codex");
+  expect(agentLimits()).toEqual({});
+  expect(investigation.open).toBe(false);
 });
 
 it("offers investigation for failed and blocked runs and resumes with the displayed report", async () => {

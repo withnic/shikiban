@@ -58,7 +58,8 @@ import {
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
-import { renderProjectView, resolveDefaultAgentId } from "./project_view";
+import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
+import { onAgentLimitsChanged, setAgentLimits } from "./limits";
 import {
   buildProjectRows,
   findSelectedProject,
@@ -498,6 +499,12 @@ function renderDetail(project: ProjectListItem | null): void {
   }
 }
 
+onAgentLimitsChanged(() => {
+  if (currentConfig !== null) {
+    applyAgentLimits(projectDetailEl, currentConfig.agents.filter((agent) => agent.enabled));
+  }
+});
+
 async function refreshProjectStatus(
   projectPath: string,
   silentError: boolean,
@@ -518,6 +525,10 @@ async function refreshProjectStatus(
     const res = await getProjectStatus();
     if (reifuState.statusGeneration !== reqGen) {
       return;
+    }
+    if (res.status) {
+      // 上限はアカウントごとなので、どのプロジェクトで読んだ値でも全体に使う。
+      setAgentLimits(res.status.agent_limits);
     }
     if (normalizePathKey(res.project) === normalizePathKey(projectPath)) {
       reifuState.statusRes = res;

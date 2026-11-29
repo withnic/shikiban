@@ -113,6 +113,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::commit_apply,
             commands::set_default_agent,
             crate::run_checks::reifu_codex_trust_status,
+            crate::run_checks::reifu_clear_limit,
             crate::run_checks::reifu_trust_codex,
             crate::run_checks::reifu_investigate,
             crate::run_checks::reifu_scan_unpushed,

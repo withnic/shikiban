@@ -1,6 +1,37 @@
 import { presetLabel } from "./projects";
 import type { AgentDef, Config, EditorDef, ProjectListItem } from "./api";
 import { type ProjectTreeState, renderFileTree } from "./tree";
+import { activeLimit, agentLabel, agentLimits, limitBlocker, reifuAgentName } from "./limits";
+import { clearLimitButton } from "./limit_actions";
+
+/**
+ * エージェントの選択肢に利用の上限を反映する（残り時間・起動ボタン・「上限を解除」）。
+ * 上限が変わったときと 1 分ごとに、作り直さずに呼び直す。
+ */
+export function applyAgentLimits(root: ParentNode, agents: readonly AgentDef[], now: Date = new Date()): void {
+  const select = root.querySelector<HTMLSelectElement>("#agent-select");
+  const launch = root.querySelector<HTMLButtonElement>("#launch-agent-btn");
+  const hint = root.querySelector<HTMLElement>("#agent-limit");
+  if (select === null || launch === null || hint === null) return;
+  const limits = agentLimits();
+  for (const option of Array.from(select.options)) {
+    const agent = agents.find((a) => a.id === option.value);
+    if (agent === undefined) continue;
+    option.textContent = agentLabel(agent.name, activeLimit(limits, reifuAgentName(agent), now), now);
+  }
+  const selected = agents.find((a) => a.id === select.value);
+  const reifuName = selected === undefined ? "" : reifuAgentName(selected);
+  const limit = selected === undefined ? null : activeLimit(limits, reifuName, now);
+  launch.disabled = limit !== null;
+  hint.hidden = limit === null;
+  if (selected === undefined || limit === null) {
+    hint.replaceChildren();
+    return;
+  }
+  const text = document.createElement("span");
+  text.textContent = limitBlocker(selected.name, limit, now);
+  hint.replaceChildren(text, clearLimitButton(reifuName, selected.name));
+}
 
 /**
  * 有効なエージェントの中から既定選択 ID を決定する。
@@ -134,6 +165,7 @@ export function renderProjectView(
       }
 
       select.addEventListener("change", () => {
+        applyAgentLimits(agentGroup, enabledAgents);
         callbacks.onSelectAgent(select.value);
       });
 
@@ -146,10 +178,17 @@ export function renderProjectView(
         callbacks.onLaunchAgent(select.value);
       });
 
-      agentGroup.append(label, select, launchBtn);
+      const limitHint = document.createElement("div");
+      limitHint.id = "agent-limit";
+      limitHint.className = "action-hint agent-limit";
+      limitHint.setAttribute("role", "status");
+      limitHint.hidden = true;
+
+      agentGroup.append(label, select, launchBtn, limitHint);
     }
 
     toolbar.appendChild(agentGroup);
+    applyAgentLimits(agentGroup, enabledAgents);
 
     const menu = document.createElement("details");
     menu.id = "project-menu";

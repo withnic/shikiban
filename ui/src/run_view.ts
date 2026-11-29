@@ -1,29 +1,48 @@
 import { startWithNetworkCheck } from "./run_checks";
-import { type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
+import { type AgentLimit, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
+import { activeLimit, agentLabel, agentLimits, limitBlocker, onAgentLimitsChanged } from "./limits";
+import { clearLimitButton } from "./limit_actions";
 import { formatError } from "./toast";
 
-export function agentChoices(agents: readonly AgentStatus[], preferred: string) {
-  const available = agents.filter((agent) => agent.available);
+/**
+ * 担当の選択肢。上限中のエージェントは残り時間を付けて選べなくする。
+ * 選んであった担当が上限中なら、その選択は残す（理由は runStartBlocker で出し、復帰すると押せるようになる）。
+ */
+export function agentChoices(
+  agents: readonly AgentStatus[],
+  preferred: string,
+  limits: Readonly<Record<string, AgentLimit>> = {},
+  now: Date = new Date(),
+) {
+  const usable = agents.filter((agent) => agent.available && activeLimit(limits, agent.name, now) === null);
+  const preferredAgent = agents.find((agent) => agent.name === preferred && agent.available);
   return {
-    options: agents.map(({ name, available }) => ({
-      value: name,
-      label: available ? name : `${name}（利用不可）`,
-      disabled: !available,
-    })),
-    selected: available.find((agent) => agent.name === preferred)?.name ?? available[0]?.name ?? "",
+    options: agents.map(({ name, available }) => {
+      const limit = activeLimit(limits, name, now);
+      return {
+        value: name,
+        label: !available ? `${name}（利用不可）` : agentLabel(name, limit, now),
+        disabled: !available || limit !== null,
+      };
+    }),
+    selected: preferredAgent?.name ?? usable[0]?.name ?? "",
   };
+}
+
+function fillAgentSelect(select: HTMLSelectElement, agents: readonly AgentStatus[], preferred: string): void {
+  const choices = agentChoices(agents, preferred, agentLimits());
+  select.replaceChildren(...choices.options.map((choice) => {
+    const option = new Option(choice.label, choice.value);
+    option.disabled = choice.disabled;
+    return option;
+  }));
+  select.value = choices.selected;
 }
 
 function agentSelect(agents: readonly AgentStatus[], preferred: string): HTMLSelectElement {
   const select = document.createElement("select");
-  const choices = agentChoices(agents, preferred);
-  for (const choice of choices.options) {
-    const option = new Option(choice.label, choice.value);
-    option.disabled = choice.disabled;
-    select.add(option);
-  }
-  select.value = choices.selected;
+  fillAgentSelect(select, agents, preferred);
   return select;
 }
 
@@ -62,8 +81,26 @@ export interface RunStartChoice {
   confirmDirty: boolean;
 }
 
+/** 選んだ担当のうち、上限中のもの（実装担当が先）。 */
+export function limitedAgent(
+  choice: Pick<RunStartChoice, "implementer" | "mode" | "reviewer">,
+  limits: Readonly<Record<string, AgentLimit>>,
+  now: Date = new Date(),
+): { agent: string; limit: AgentLimit } | null {
+  const used = [choice.implementer, ...(choice.mode === "other" ? [choice.reviewer] : [])];
+  for (const agent of used) {
+    const limit = agent ? activeLimit(limits, agent, now) : null;
+    if (limit !== null) return { agent, limit };
+  }
+  return null;
+}
+
 /** 「run 開始」を押せない理由。押せるときは空文字。 */
-export function runStartBlocker(choice: RunStartChoice): string {
+export function runStartBlocker(
+  choice: RunStartChoice,
+  limits: Readonly<Record<string, AgentLimit>> = {},
+  now: Date = new Date(),
+): string {
   if (!choice.implementer) return "利用可能な実装担当がいません。";
   if (choice.mode === "other") {
     if (!choice.reviewer) return "別のレビュー担当を選んでください。";
@@ -71,6 +108,8 @@ export function runStartBlocker(choice: RunStartChoice): string {
       return "レビュー担当が実装担当と同じです。「実装担当と同じ」にするか、別の担当を選んでください。";
     }
   }
+  const limited = limitedAgent(choice, limits, now);
+  if (limited !== null) return limitBlocker(limited.agent, limited.limit, now);
   if (choice.allowDirty && !choice.confirmDirty) return "未コミットの変更がある状態で実行することを確認してください。";
   return "";
 }
@@ -108,6 +147,8 @@ export function showRunDialog(
   message.setAttribute("role", "alert");
   const blocker = dialogText("p", "");
   blocker.className = "run-start-blocker";
+  const limitActions = document.createElement("div");
+  limitActions.className = "limit-actions";
 
   let starting = false;
   const start = dialogButton("run 開始", () => {
@@ -141,15 +182,19 @@ export function showRunDialog(
     reviewerField.hidden = !other;
     confirmation.hidden = !allowDirty.checked;
     if (!allowDirty.checked) confirmDirty.checked = false;
-    const reason = runStartBlocker({
+    const choice = {
       implementer: implementer.value,
       mode: mode.value,
       reviewer: reviewer.value,
       allowDirty: allowDirty.checked,
       confirmDirty: confirmDirty.checked,
-    });
+    };
+    const reason = runStartBlocker(choice, agentLimits());
     blocker.textContent = reason;
     blocker.hidden = reason === "";
+    const limited = limitedAgent(choice, agentLimits());
+    limitActions.replaceChildren(...(limited === null ? [] : [clearLimitButton(limited.agent, limited.agent)]));
+    limitActions.hidden = limited === null;
     start.disabled = starting || reason !== "";
     cancel.disabled = starting;
   }
@@ -159,6 +204,13 @@ export function showRunDialog(
   });
   dialog.addEventListener("change", update);
   dialog.addEventListener("cancel", (event) => { if (starting) event.preventDefault(); });
+  // 残り時間を 1 分ごとに更新し、復帰や解除で選べるようにする。
+  const stopLimits = onAgentLimitsChanged(() => {
+    fillAgentSelect(implementer, runner.agents, implementer.value);
+    fillAgentSelect(reviewer, runner.agents, reviewer.value);
+    update();
+  });
+  dialog.addEventListener("close", stopLimits, { once: true });
   const footer = document.createElement("footer");
   footer.append(cancel, start);
   dialog.append(
@@ -174,6 +226,7 @@ export function showRunDialog(
     confirmation,
     dialogField("通知（--notify）", notify),
     blocker,
+    limitActions,
     message,
     footer,
   );

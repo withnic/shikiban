@@ -255,6 +255,12 @@ type PhaseRunRecord struct {
 - `reifu codex trust <dir> --json` は、登録したら `{"trust":"trusted","changed":true,"config_path":"…","backup_path":"…"}` を返す（設定を新しく作ったときは `backup_path` なし）。信頼済みは `changed: false` で Exit 0。明示的な `untrusted` は `trust: "untrusted"` で Exit 1（書き換えない）。読み書きの失敗も Exit 1。
 - `reifu run` は組み込みの Codex に `-c sandbox_workspace_write.network_access=<値>` と `-c approval_policy="<値>"` を渡すので、信頼していなくてもネットワークの設定は効く。`run_started` と `run_plan` に `codex_trust` が入る（Codex を使うときだけ）。
 
+## 利用の上限（reifu 016）
+
+- `status --json` の `agent_limits` は上限中のエージェントがあるときだけ出る: `{"agent_limits":{"codex":{"detected_at":"…","until":"2026-11-29T14:30:00Z","message":"…"}}}`。`until` がないときは復帰する時刻が不明。上限は利用者ごと（`os.UserCacheDir()/reifu/agent-limits.json`）なので、どのプロジェクトでも同じ。
+- 上限で止まったフェーズは、`logs --json` のフェーズの記録と `phase_failed` に `failure_kind: "usage_limit"`・`limit_agent`・`limit_until` が入る。上限中のエージェントでランを始めると、reifu は Exit 1 で断り、`--stream-json` では `run_failed` に同じフィールドが入る。
+- `reifu limits clear <agent> --json` は `{"agent":"codex","cleared":true}` を返す（記録がなければ `cleared: false`）。組み込み以外のエージェントは Exit 1。プリセットの `deny_commands` に `reifu limits clear*` があるので、エージェントからは呼べない。
+
 ## バージョンの確認と更新（reifu 012）
 
 - `reifu version --json` の `version` は現在の版。開発ビルドでは `dev` の場合がある。

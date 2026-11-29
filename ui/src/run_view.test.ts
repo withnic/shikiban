@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -14,6 +14,17 @@ describe("run agent choices", () => {
     expect(choices.selected).toBe("codex");
     expect(agentChoices(agents, "custom").selected).toBe("custom");
     expect(agentChoices(agents.slice(0, 1), "claude").selected).toBe("");
+  });
+
+  it("disables limited agents with the time left and keeps a limited preferred agent", () => {
+    const now = new Date(2026, 10, 29, 21, 16);
+    const limits = { codex: { detected_at: "", until: new Date(2026, 10, 29, 23, 30).toISOString(), message: "m" } };
+    const choices = agentChoices(agents, "custom", limits, now);
+    expect(choices.options[1]).toEqual({ value: "codex", label: "codex（上限中・あと 2:14、23:30 に復帰）", disabled: true });
+    expect(choices.selected).toBe("custom");
+    expect(agentChoices(agents, "codex", limits, now).selected).toBe("codex");
+    expect(agentChoices(agents, "claude", limits, now).selected).toBe("custom");
+    expect(agentChoices(agents, "codex", limits, new Date(2026, 10, 29, 23, 30)).options[1]!.disabled).toBe(false);
   });
 });
 
@@ -100,6 +111,13 @@ describe("run start blocker", () => {
     expect(runStartBlocker({ ...base, mode: "other", reviewer: "claude" })).toContain("レビュー担当が実装担当と同じです");
     expect(runStartBlocker({ ...base, mode: "other" })).toBe("");
     expect(runStartBlocker({ ...base, allowDirty: true })).toContain("確認してください");
+    const now = new Date(2026, 10, 29, 21, 16);
+    const limits = { claude: { detected_at: "", message: "m" } };
+    expect(runStartBlocker(base, limits, now)).toContain("claude は利用の上限中です（復帰する時刻は不明）");
+    const codexFirst = { ...base, implementer: "codex", reviewer: "claude" };
+    expect(runStartBlocker({ ...codexFirst, mode: "other" }, limits, now)).toContain("claude は利用の上限中です");
+    expect(runStartBlocker({ ...codexFirst, mode: "none" }, limits, now)).toBe("");
+    expect(limitedAgent({ implementer: "claude", mode: "none", reviewer: "" }, limits, now)?.agent).toBe("claude");
     expect(runStartBlocker({ ...base, allowDirty: true, confirmDirty: true })).toBe("");
   });
 

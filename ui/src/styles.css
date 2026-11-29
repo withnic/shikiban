@@ -1232,3 +1232,17 @@ body {
   margin: 0;
   color: var(--warning);
 }
+
+/* 利用の上限（reifu 016）: 理由の横に「上限を解除」を置く */
+.agent-limit,
+.limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-limit[hidden],
+.limit-actions[hidden] {
+  display: none;
+}

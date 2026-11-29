@@ -90,6 +90,7 @@ fn main() -> ExitCode {
         "logs" => handle_logs(&args, effective_scenario),
         "status" => handle_status(&args, effective_scenario),
         "codex" => handle_codex_trust(&args),
+        "limits" => handle_limits_clear(&args),
         "sync" => handle_sync(&args, effective_scenario),
         "link" => handle_link(&args, effective_scenario),
         "run" => handle_run(&args, effective_scenario, sleep_ms),
@@ -369,6 +370,9 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
     if let Some(trust) = codex_trust(&root) {
         report["codex"] = json!({ "trust": trust });
     }
+    if let Some(limits) = agent_limits() {
+        report["agent_limits"] = limits;
+    }
     println!("{report}");
     ExitCode::SUCCESS
 }
@@ -444,8 +448,14 @@ fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
                 "implementer": "codex", "reviewer": "claude",
                 "phases": [
                     {"name": "01_foundation", "file": "prompts/phases/01_foundation.md", "status": "completed"},
-                    {"name": "02_launch", "file": "prompts/phases/02_launch.md",
-                     "status": if scenario == "recovery" { "blocked" } else { "failed" }, "error": error}
+                    if scenario == "usage_limit" {
+                        json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
+                               "error": "implement with \"codex\": codex hit its usage limit; try again after 2026-11-29T14:30:00Z",
+                               "failure_kind": "usage_limit", "limit_agent": "codex", "limit_until": "2026-11-29T14:30:00Z"})
+                    } else {
+                        json!({"name": "02_launch", "file": "prompts/phases/02_launch.md",
+                               "status": if scenario == "recovery" { "blocked" } else { "failed" }, "error": error})
+                    }
                 ]
             })
         );
@@ -836,6 +846,43 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
 
 /// `FAKE_REIFU_CODEX_TRUST`（`trusted`・`untrusted`・`unknown`）で `status --json` の `codex.trust` を返す。
 /// `codex trust` で登録したあと（`<root>/.fake-codex-trusted` がある）は `trusted`。
+/// `FAKE_REIFU_AGENT_LIMITS` は、上限の JSON（`{"codex":{...}}`）を置いたファイルのパス。
+fn agent_limits() -> Option<Value> {
+    let path = env::var("FAKE_REIFU_AGENT_LIMITS").ok()?;
+    let limits: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    limits
+        .as_object()
+        .is_some_and(|limits| !limits.is_empty())
+        .then_some(limits)
+}
+
+fn handle_limits_clear(args: &[String]) -> ExitCode {
+    let (Some("clear"), Some(agent)) = (args.get(1).map(String::as_str), args.get(2)) else {
+        eprintln!("expected limits clear <agent> --json");
+        return ExitCode::from(1);
+    };
+    if !has_flag(args, "--json") {
+        eprintln!("expected limits clear <agent> --json");
+        return ExitCode::from(1);
+    }
+    let mut cleared = false;
+    if let Ok(path) = env::var("FAKE_REIFU_AGENT_LIMITS") {
+        let mut limits: Value = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({}));
+        if let Some(map) = limits.as_object_mut() {
+            cleared = map.remove(agent).is_some();
+        }
+        if fs::write(&path, limits.to_string()).is_err() {
+            eprintln!("cannot write the limits file");
+            return ExitCode::from(1);
+        }
+    }
+    println!("{}", json!({"agent": agent, "cleared": cleared}));
+    ExitCode::SUCCESS
+}
+
 fn codex_trust(root: &str) -> Option<String> {
     let trust = env::var("FAKE_REIFU_CODEX_TRUST").ok()?;
     if std::path::Path::new(root)

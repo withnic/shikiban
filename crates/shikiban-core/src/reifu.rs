@@ -86,6 +86,7 @@ pub enum ReifuCommandKind {
     Scan,
     Network,
     CodexTrust,
+    LimitsClear,
     Logs,
     Run,
 }
@@ -515,7 +516,28 @@ pub struct StatusReport {
     pub sandbox: Option<SandboxStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexStatus>,
+    /// 利用の上限中のエージェント（reifu 016。アカウントごとなので全プロジェクトで同じ）。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub agent_limits: BTreeMap<String, AgentLimit>,
 }
+
+/// reifu が残した利用の上限。`until` がないときは復帰する時刻が分からない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLimit {
+    #[serde(default)]
+    pub detected_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// 上限を解除できるエージェント（reifu の組み込みの名前）。
+pub const LIMIT_AGENTS: [&str; 4] = ["claude", "codex", "gemini", "agy"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexStatus {
@@ -627,6 +649,13 @@ pub struct PhaseRunRecord {
     pub resume_step: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// `usage_limit` のとき、エージェントの利用の上限で止まった（reifu 016）。
+    #[serde(default)]
+    pub failure_kind: Option<String>,
+    #[serde(default)]
+    pub limit_agent: Option<String>,
+    #[serde(default)]
+    pub limit_until: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

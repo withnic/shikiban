@@ -3,6 +3,30 @@ import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { normalizePathKey } from "./projects";
 import { formatError } from "./toast";
 import { renderVersionDetails, type Versions } from "./versions";
+import { activeLimit, agentLimits, describeLimit, onAgentLimitsChanged } from "./limits";
+import { clearLimitButton } from "./limit_actions";
+
+/** 上限中のエージェントの一覧と「上限を解除」。上限が変わったときと 1 分ごとに描き直す。 */
+export function limitsSection(dialog: HTMLDialogElement): HTMLFieldSetElement {
+  const section = document.createElement("fieldset");
+  const rows = document.createElement("ul");
+  const render = () => {
+    const now = new Date();
+    const limits = agentLimits();
+    const active = Object.keys(limits).sort().filter((agent) => activeLimit(limits, agent, now) !== null);
+    rows.replaceChildren(...active.map((agent) => {
+      const row = document.createElement("li");
+      row.append(dialogText("span", `${agent}（${describeLimit(limits[agent]!, now)}）`), clearLimitButton(agent, agent));
+      return row;
+    }));
+    section.hidden = active.length === 0;
+  };
+  section.append(dialogText("legend", "利用の上限"), rows);
+  render();
+  const stop = onAgentLimitsChanged(render);
+  dialog.addEventListener("close", stop, { once: true });
+  return section;
+}
 
 export function validateSettings(settings: SettingsInput): string {
   const { general, tree } = settings;
@@ -157,7 +181,7 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void,
     form.className = "settings-fields";
     form.append(workspace, dialogField("起動先", launcher), dialogField("reifu のパス（空欄は自動検出）", reifu),
       dialogField("Git のパス（空欄は自動検出）", git),
-      dialogField("ツリーで隠す名前（1 行に 1 件）", hidden), agents.group, editors.group);
+      dialogField("ツリーで隠す名前（1 行に 1 件）", hidden), agents.group, limitsSection(dialog), editors.group);
 
     const save = dialogButton("保存", () => {
       const settings: SettingsInput = {

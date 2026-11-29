@@ -2,6 +2,8 @@ import { codexTrustStatus, trustCodex, investigateRun, scanUnpushed, startRun, t
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
 import { normalizePathKey } from "./projects";
+import { describeLimit } from "./limits";
+import { clearLimitButton } from "./limit_actions";
 
 
 export function canInvestigate(stage: Stage | undefined, result: RunUpdate["progress"]["result"] | undefined): boolean {
@@ -181,6 +183,11 @@ export function showInvestigation(
         }, true));
         break;
       }
+      case "usage_limit": {
+        body.append(dialogText("p", usageLimitMessage(result.agent, result.until)));
+        footer.append(clearLimitButton(result.agent, result.agent, () => dialog.close()));
+        break;
+      }
       case "secrets": {
         body.append(dialogText("p", "秘密情報か個人情報が見つかったので、コミットしていません。"));
         const findings = document.createElement("div");
@@ -196,4 +203,14 @@ export function showInvestigation(
   }).catch((err: unknown) => {
     body.replaceChildren(dialogText("pre", formatError(err).text));
   });
+}
+
+/** 上限で止まったときの説明。復帰の時刻を過ぎていれば、そのまま再開できると伝える。 */
+export function usageLimitMessage(agent: string, until: string | null, now: Date = new Date()): string {
+  const reset = until === null ? null : Date.parse(until);
+  if (reset !== null && !Number.isNaN(reset) && reset <= now.getTime()) {
+    return `${agent} の利用の上限で止まりました。復帰する時刻を過ぎたので、「再開」で同じところから続けられます。`;
+  }
+  const detail = describeLimit({ detected_at: "", until, message: "" }, now).replace(/^上限中・/, "");
+  return `${agent} の利用の上限に達しました（${detail}）。「再開」で実装担当を変えて続けるか、復帰してから再開してください。課金でリセットしたときは「上限を解除」を押してください。`;
 }

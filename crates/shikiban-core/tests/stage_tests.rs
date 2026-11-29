@@ -6,6 +6,7 @@ use shikiban_core::stage::{determine_stage, NextActionKind, Stage, StageInput};
 fn make_status(runner: RunnerStatus) -> StatusReport {
     StatusReport {
         codex: None,
+        agent_limits: Default::default(),
         sandbox: None,
         root: r"C:\projects\sample".to_string(),
         env: Some("windows".to_string()),
