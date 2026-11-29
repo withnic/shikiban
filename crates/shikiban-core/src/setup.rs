@@ -146,7 +146,7 @@ pub const POST_INSTALL_NOT_FOUND_REASON: &str =
 
 /// 導入を中止したときの案内（005 §3.3）。
 pub const INSTALL_CANCELLED_REASON: &str =
-    "導入を中止しました（winget が起動したインストーラーは止まらないことがあります）";
+    "中止しました。winget が起動したインストーラーは裏で続いていることがあります。少し待ってから『再確認』してください";
 
 /// セットアップ画面で扱う固定の項目種別（005 §3.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -385,6 +385,7 @@ pub enum SetupItemStatus {
     Ok,
     Missing,
     Installing,
+    Queued,
     Failed,
     Unavailable,
 }
@@ -453,6 +454,7 @@ pub struct SetupItemState {
 pub struct SetupCheckReport {
     pub items: Vec<SetupItemState>,
     pub has_missing_required: bool,
+    pub has_enabled_agent: bool,
     pub winget_available: bool,
     pub npm_available: bool,
     pub git_identity_name: Option<String>,
@@ -506,6 +508,7 @@ pub fn evaluate_setup(probe: &SetupProbeResult) -> SetupCheckReport {
     let missing_required = has_missing_required(&items, &probe.agents);
 
     SetupCheckReport {
+        has_enabled_agent: has_enabled_agent(&items, &probe.agents),
         items,
         has_missing_required: missing_required,
         winget_available,
@@ -523,11 +526,11 @@ pub fn has_missing_required(items: &[SetupItemState], agents: &[AgentProbe]) -> 
         .filter(|item| item.requirement == SetupRequirement::Required)
         .any(|item| item.status != SetupItemStatus::Ok);
 
-    if core_required_missing {
-        return true;
-    }
+    core_required_missing || !has_enabled_agent(items, agents)
+}
 
-    let has_enabled_agent = if agents.is_empty() {
+fn has_enabled_agent(items: &[SetupItemState], agents: &[AgentProbe]) -> bool {
+    if agents.is_empty() {
         items
             .iter()
             .filter(|item| item.requirement == SetupRequirement::RequiredAnyAgent)
@@ -536,9 +539,7 @@ pub fn has_missing_required(items: &[SetupItemState], agents: &[AgentProbe]) -> 
         agents
             .iter()
             .any(|agent| agent.enabled && agent.path.is_some())
-    };
-
-    !has_enabled_agent
+    }
 }
 
 fn evaluate_single_item(

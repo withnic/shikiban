@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -8,8 +8,8 @@ use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::launch::{plan_agent_for_login, Launcher};
 use shikiban_core::path_policy::{resolve_project_dir, FsProbe};
 use shikiban_core::setup::{
-    installable_missing_required_items, is_setup_agent_id, setup_item_spec, InstallMethod,
-    SetupCheckReport, SetupItemId, SetupItemStatus,
+    installable_missing_required_items, is_setup_agent_id, SetupCheckReport, SetupItemId,
+    SetupItemState, SetupItemStatus,
 };
 use shikiban_infra::exec::resolve_executable;
 use shikiban_infra::fs::OsFsProbe;
@@ -21,34 +21,149 @@ use crate::app::{AppRuntime, ManagedRuntime};
 use crate::commands::{config_response, run_blocking, LaunchResult};
 use crate::error::{lock_error, CommandResult};
 
-/// セットアップ画面へ送る導入状態の変化イベント（005 §3.2・§3.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupStateEvent {
+    pub revision: u64,
     pub installing_item: Option<SetupItemId>,
-    pub batch_running: bool,
+    pub queue: Vec<SetupItemId>,
+    pub progress: HashMap<SetupItemId, SetupProgress>,
+    pub logs: Vec<SetupLogEvent>,
+    pub cancelling: bool,
+    pub finished: bool,
+    pub failed: bool,
     pub report: SetupCheckReport,
 }
 
-/// セットアップ導入時の 1 行分のログイベント（005 §3.3）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupProgress {
+    pub started_at_ms: u64,
+    pub last_line: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupLogEvent {
+    pub revision: u64,
     pub item: SetupItemId,
     pub line: String,
 }
 
-#[derive(Default)]
-struct SetupRuntimeState {
-    latest_report: Option<SetupCheckReport>,
-    installing_item: Option<SetupItemId>,
-    batch_running: bool,
-    batch_cancel: Option<Arc<AtomicBool>>,
-    check_generation: u64,
+struct ActiveItem {
+    row: SetupItemState,
+    cancel: Arc<AtomicBool>,
+    identity_revision: u64,
 }
 
-/// セットアップ確認・導入・中止の状態を保持する Tauri マネージド状態。
+#[derive(Default)]
+struct SetupRuntimeState {
+    report: Option<SetupCheckReport>,
+    active: Option<ActiveItem>,
+    queue: VecDeque<SetupItemState>,
+    progress: HashMap<SetupItemId, SetupProgress>,
+    results: HashMap<SetupItemId, SetupItemState>,
+    logs: VecDeque<SetupLogEvent>,
+    revision: u64,
+    check_generation: u64,
+    identity_revision: u64,
+    finished: bool,
+    failed: bool,
+}
+
+impl SetupRuntimeState {
+    fn snapshot(&self) -> Option<SetupStateEvent> {
+        let mut report = self.report.clone()?;
+        for row in &mut report.items {
+            if let Some(result) = self.results.get(&row.id) {
+                row.status = result.status;
+                row.reason.clone_from(&result.reason);
+            }
+        }
+        for (request, status) in self
+            .queue
+            .iter()
+            .map(|row| (row, SetupItemStatus::Queued))
+            .chain(
+                self.active
+                    .iter()
+                    .map(|active| (&active.row, SetupItemStatus::Installing)),
+            )
+        {
+            if let Some(row) = report.items.iter_mut().find(|row| row.id == request.id) {
+                row.status = status;
+                row.reason = None;
+            } else {
+                let mut row = request.clone();
+                row.status = status;
+                row.reason = None;
+                report.items.push(row);
+            }
+        }
+        Some(SetupStateEvent {
+            revision: self.revision,
+            installing_item: self.active.as_ref().map(|active| active.row.id),
+            queue: self.queue.iter().map(|row| row.id).collect(),
+            progress: self.progress.clone(),
+            logs: self.logs.iter().cloned().collect(),
+            cancelling: self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.cancel.load(Ordering::Acquire)),
+            finished: self.finished,
+            failed: self.failed,
+            report,
+        })
+    }
+
+    fn publish(&mut self, mut emit: impl FnMut(&SetupStateEvent)) {
+        self.revision += 1;
+        if let Some(event) = self.snapshot() {
+            emit(&event);
+        }
+    }
+
+    fn replace_report(&mut self, report: SetupCheckReport) {
+        self.results.retain(|id, _| {
+            !report
+                .items
+                .iter()
+                .any(|row| row.id == *id && row.status == SetupItemStatus::Ok)
+        });
+        self.report = Some(report);
+    }
+
+    fn start_next(&mut self) {
+        if let Some(report) = &self.report {
+            self.queue.retain(|request| {
+                !report
+                    .items
+                    .iter()
+                    .any(|row| row.id == request.id && row.status == SetupItemStatus::Ok)
+            });
+        }
+        self.active = self.queue.pop_front().map(|row| {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            self.progress.insert(
+                row.id,
+                SetupProgress {
+                    started_at_ms: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                    last_line: None,
+                },
+            );
+            ActiveItem {
+                row,
+                cancel: Arc::new(AtomicBool::new(false)),
+                identity_revision: self.identity_revision,
+            }
+        });
+    }
+}
+
 pub struct SetupManager {
     service: Arc<SetupService>,
     state: Mutex<SetupRuntimeState>,
+    identity_write: Mutex<()>,
 }
 
 impl Default for SetupManager {
@@ -66,6 +181,7 @@ impl SetupManager {
         Self {
             service,
             state: Mutex::new(SetupRuntimeState::default()),
+            identity_write: Mutex::new(()),
         }
     }
 
@@ -74,150 +190,255 @@ impl SetupManager {
     }
 
     pub fn snapshot_state(&self) -> CommandResult<Option<SetupStateEvent>> {
-        let guard = self.state.lock().map_err(|_| lock_error())?;
-        Ok(guard.latest_report.clone().map(|report| SetupStateEvent {
-            installing_item: guard.installing_item,
-            batch_running: guard.batch_running,
-            report,
-        }))
-    }
-
-    pub fn cancel_install(&self) -> CommandResult<bool> {
-        let batch_cancelled = {
-            let guard = self.state.lock().map_err(|_| lock_error())?;
-            if let Some(flag) = guard.batch_cancel.as_ref() {
-                flag.store(true, Ordering::Release);
-                true
-            } else {
-                false
-            }
-        };
-        let item_cancelled = self.service.cancel_install();
-        Ok(batch_cancelled || item_cancelled)
+        Ok(self.state.lock().map_err(|_| lock_error())?.snapshot())
     }
 
     fn begin_check(&self) -> CommandResult<u64> {
-        let mut guard = self.state.lock().map_err(|_| lock_error())?;
-        if guard.installing_item.is_some() || guard.batch_running {
-            return Err(UiError::new(
-                ErrorCode::Busy,
-                "導入の実行中は再確認できません",
-            ));
-        }
-        guard.check_generation += 1;
-        Ok(guard.check_generation)
+        let mut state = self.state.lock().map_err(|_| lock_error())?;
+        state.check_generation += 1;
+        Ok(state.check_generation)
     }
 
-    fn begin_background_check(&self) -> CommandResult<Option<u64>> {
-        let mut guard = self.state.lock().map_err(|_| lock_error())?;
-        if guard.installing_item.is_some() || guard.batch_running {
-            return Ok(None);
+    fn finish_check(
+        &self,
+        generation: u64,
+        report: SetupCheckReport,
+        emit: impl FnMut(&SetupStateEvent),
+    ) -> CommandResult<SetupStateEvent> {
+        let mut state = self.state.lock().map_err(|_| lock_error())?;
+        if state.check_generation == generation || state.report.is_none() {
+            state.replace_report(report);
+            state.publish(emit);
         }
-        guard.check_generation += 1;
-        Ok(Some(guard.check_generation))
+        state.snapshot().ok_or_else(lock_error)
     }
 
-    fn finish_check(&self, generation: u64, report: &SetupCheckReport) -> CommandResult<bool> {
-        let mut guard = self.state.lock().map_err(|_| lock_error())?;
-        if guard.installing_item.is_some()
-            || guard.batch_running
-            || guard.check_generation != generation
+    /// Returns true to the caller that starts the worker.
+    fn enqueue(
+        &self,
+        item: Option<SetupItemId>,
+        config: &Config,
+        emit: impl FnMut(&SetupStateEvent),
+    ) -> CommandResult<bool> {
+        let initial = if self.snapshot_state()?.is_none() {
+            Some(self.service.check_all(config))
+        } else {
+            None
+        };
+        let mut state = self.state.lock().map_err(|_| lock_error())?;
+        if state.report.is_none() {
+            state.report = initial;
+        }
+        let snapshot = state.snapshot().ok_or_else(lock_error)?;
+        let targets = match item {
+            Some(SetupItemId::GitIdentity) => {
+                return Err(UiError::new(
+                    ErrorCode::SetupFailed,
+                    "Git の名前とメールアドレスは入力欄から設定してください",
+                ))
+            }
+            Some(id) => vec![id],
+            None => installable_missing_required_items(&snapshot.report),
+        };
+        let was_active = state.active.is_some();
+        let mut added = false;
+        for row in targets
+            .into_iter()
+            .filter_map(|id| snapshot.report.items.iter().find(|row| row.id == id))
         {
-            return Ok(false);
+            if !matches!(
+                row.status,
+                SetupItemStatus::Missing | SetupItemStatus::Failed
+            ) {
+                continue;
+            }
+            state.results.remove(&row.id);
+            state.queue.push_back(row.clone());
+            added = true;
         }
-        guard.latest_report = Some(report.clone());
-        Ok(true)
+        if added {
+            if !was_active {
+                state.finished = false;
+                state.failed = false;
+                state.start_next();
+            }
+            state.publish(emit);
+        }
+        Ok(added && !was_active)
     }
 
-    fn begin_single_install(&self, item: SetupItemId) -> CommandResult<Option<SetupCheckReport>> {
-        let mut guard = self.state.lock().map_err(|_| lock_error())?;
-        if guard.installing_item.is_some() || guard.batch_running {
-            return Err(UiError::new(ErrorCode::Busy, "別の項目を導入中です"));
+    fn cancel(
+        &self,
+        item: Option<SetupItemId>,
+        emit: impl FnMut(&SetupStateEvent),
+    ) -> CommandResult<bool> {
+        let mut state = self.state.lock().map_err(|_| lock_error())?;
+        let changed = if let Some(item) = item {
+            let before = state.queue.len();
+            state.queue.retain(|row| row.id != item);
+            state.queue.len() != before
+        } else if let Some(active) = state.active.as_ref() {
+            active.cancel.store(true, Ordering::Release);
+            state.queue.clear();
+            true
+        } else {
+            false
+        };
+        if changed {
+            state.publish(emit);
         }
-        guard.installing_item = Some(item);
-        guard.batch_running = false;
-        guard.batch_cancel = None;
-        Ok(guard.latest_report.clone())
+        Ok(changed)
     }
 
-    fn begin_batch_install(&self) -> CommandResult<Arc<AtomicBool>> {
-        let mut guard = self.state.lock().map_err(|_| lock_error())?;
-        if guard.installing_item.is_some() || guard.batch_running {
-            return Err(UiError::new(ErrorCode::Busy, "別の項目を導入中です"));
+    fn record_log(&self, item: SetupItemId, line: &str, mut emit: impl FnMut(&SetupLogEvent)) {
+        if let Ok(mut state) = self.state.lock() {
+            state.revision += 1;
+            let event = SetupLogEvent {
+                revision: state.revision,
+                item,
+                line: line.to_owned(),
+            };
+            state.progress.entry(item).or_default().last_line = Some(event.line.clone());
+            if state.logs.len() == 500 {
+                state.logs.pop_front();
+            }
+            state.logs.push_back(event.clone());
+            drop(state);
+            emit(&event);
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        guard.installing_item = None;
-        guard.batch_running = true;
-        guard.batch_cancel = Some(Arc::clone(&cancel));
-        Ok(cancel)
     }
 
-    fn set_active_item(&self, item: Option<SetupItemId>, report: Option<SetupCheckReport>) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.installing_item = item;
-            if let Some(rep) = report {
-                guard.latest_report = Some(rep);
+    fn drain(
+        &self,
+        mut config: Config,
+        mut on_state: impl FnMut(&SetupStateEvent),
+        mut on_log: impl FnMut(&SetupLogEvent),
+        mut enable_gemini: impl FnMut() -> CommandResult<Config>,
+        mut on_finished: impl FnMut(&Config, CommandResult<InstallOutcome>),
+    ) -> CommandResult<()> {
+        loop {
+            let (item, cancel, identity_revision) = {
+                let state = self.state.lock().map_err(|_| lock_error())?;
+                let Some(active) = &state.active else {
+                    return Ok(());
+                };
+                (
+                    active.row.id,
+                    Arc::clone(&active.cancel),
+                    active.identity_revision,
+                )
+            };
+            let mut installed =
+                self.service
+                    .install_item_with_cancel(item, &config, cancel, &mut |line| {
+                        self.record_log(item, line, &mut on_log);
+                    });
+            let mut enable_error = None;
+            if let Ok(outcome) = &mut installed {
+                if item == SetupItemId::AgentGemini
+                    && !outcome.cancelled
+                    && outcome.item.status == SetupItemStatus::Ok
+                {
+                    match enable_gemini() {
+                        Ok(next) => {
+                            config = next;
+                            outcome.report = self.service.check_all(&config);
+                            if let Some(row) =
+                                outcome.report.items.iter().find(|row| row.id == item)
+                            {
+                                outcome.item = row.clone();
+                            }
+                        }
+                        Err(err) => enable_error = Some(err),
+                    }
+                }
+            }
+            let done = {
+                let mut state = self.state.lock().map_err(|_| lock_error())?;
+                state.check_generation += 1;
+                match &installed {
+                    Ok(outcome) => {
+                        let mut report = outcome.report.clone();
+                        if state.identity_revision != identity_revision {
+                            if let Some(current) = &state.report {
+                                copy_git_identity(&mut report, current);
+                            }
+                        }
+                        state.replace_report(report);
+                        if outcome.item.status == SetupItemStatus::Failed
+                            || (outcome.cancelled && outcome.item.status != SetupItemStatus::Ok)
+                        {
+                            state.results.insert(item, outcome.item.clone());
+                        }
+                        if let Some(err) = &enable_error {
+                            let mut row = outcome.item.clone();
+                            row.reason = Some(err.message.clone());
+                            state.results.insert(item, row);
+                        }
+                        state.failed |= outcome.item.status == SetupItemStatus::Failed
+                            || enable_error.is_some();
+                    }
+                    Err(err) => {
+                        let mut row = state.active.as_ref().expect("active item").row.clone();
+                        row.status = SetupItemStatus::Failed;
+                        row.reason = Some(err.message.clone());
+                        state.results.insert(item, row);
+                        state.failed = true;
+                    }
+                }
+                state.start_next();
+                state.finished = state.active.is_none();
+                state.publish(&mut on_state);
+                state.finished
+            };
+            on_finished(&config, enable_error.map_or(installed, Err));
+            if done {
+                return Ok(());
             }
         }
     }
-
-    fn finish_install(&self, report: Option<SetupCheckReport>) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.installing_item = None;
-            guard.batch_running = false;
-            guard.batch_cancel = None;
-            if let Some(rep) = report {
-                guard.latest_report = Some(rep);
-            }
-        }
-    }
 }
 
-struct InstallStateResetGuard<'a> {
-    manager: &'a SetupManager,
-    disarmed: bool,
+fn copy_git_identity(report: &mut SetupCheckReport, source: &SetupCheckReport) {
+    use shikiban_core::setup::SetupRequirement;
+    report
+        .git_identity_name
+        .clone_from(&source.git_identity_name);
+    report
+        .git_identity_email
+        .clone_from(&source.git_identity_email);
+    if let (Some(target), Some(identity)) = (
+        report
+            .items
+            .iter_mut()
+            .find(|row| row.id == SetupItemId::GitIdentity),
+        source
+            .items
+            .iter()
+            .find(|row| row.id == SetupItemId::GitIdentity),
+    ) {
+        *target = identity.clone();
+    }
+    report.has_missing_required = !report.has_enabled_agent
+        || report.items.iter().any(|row| {
+            row.requirement == SetupRequirement::Required && row.status != SetupItemStatus::Ok
+        });
 }
 
-impl<'a> InstallStateResetGuard<'a> {
-    fn new(manager: &'a SetupManager) -> Self {
-        Self {
-            manager,
-            disarmed: false,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.disarmed = true;
-    }
-}
-
-impl Drop for InstallStateResetGuard<'_> {
-    fn drop(&mut self) {
-        if !self.disarmed {
-            self.manager.finish_install(None);
-        }
-    }
-}
-
-/// 起動時や設定変更時にバックグラウンドで全項目を確認し、結果を UI へ送る（起動を待たせない）。
 pub fn schedule_check<R: Runtime>(app: &AppHandle<R>, config: Config) -> CommandResult<()> {
-    let manager = app.state::<SetupManager>();
-    let Some(generation) = manager.begin_background_check()? else {
-        return Ok(());
-    };
+    let generation = app.state::<SetupManager>().begin_check()?;
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<SetupManager>();
-        let service = manager.service();
-        let report = service.check_all(&config);
-        if let Ok(true) = manager.finish_check(generation, &report) {
-            let _ = app.emit("setup-checked", &report);
-        }
+        let report = manager.service.check_all(&config);
+        let _ = manager.finish_check(generation, report, |event| {
+            let _ = app.emit("setup-state", event);
+            let _ = app.emit("setup-checked", &event.report);
+        });
     });
     Ok(())
 }
 
-/// 直近のセットアップ確認・導入状態を返す（起動時の確認が先に終わっていた場合の取りこぼし防止）。
 #[tauri::command]
 pub fn setup_get_status(
     manager: State<'_, SetupManager>,
@@ -225,124 +446,111 @@ pub fn setup_get_status(
     manager.snapshot_state()
 }
 
-/// 全項目を確認し、結果をキャッシュして UI へ通知する。
 #[tauri::command]
-pub async fn setup_check(app: AppHandle) -> CommandResult<SetupCheckReport> {
+pub async fn setup_check(app: AppHandle) -> CommandResult<SetupStateEvent> {
     run_blocking(move || {
         let config = snapshot_config(&app)?;
         let manager = app.state::<SetupManager>();
         let generation = manager.begin_check()?;
-        let service = manager.service();
-        let report = service.check_all(&config);
-        if manager.finish_check(generation, &report)? {
-            let _ = app.emit("setup-checked", &report);
-            let _ = app.emit(
-                "setup-state",
-                SetupStateEvent {
-                    installing_item: None,
-                    batch_running: false,
-                    report: report.clone(),
-                },
-            );
-        }
-        Ok(report)
+        let report = manager.service.check_all(&config);
+        manager.finish_check(generation, report, |event| {
+            let _ = app.emit("setup-state", event);
+        })
     })
     .await
 }
 
-/// 指定した 1 項目を導入する（項目の種類 `SetupItemId` のみを受け取る）。
+async fn enqueue_install(app: AppHandle, item: Option<SetupItemId>) -> CommandResult<()> {
+    run_blocking(move || {
+        let config = snapshot_config(&app)?;
+        let manager = app.state::<SetupManager>();
+        if manager.enqueue(item, &config, |event| {
+            let _ = app.emit("setup-state", event);
+        })? {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let manager = app.state::<SetupManager>();
+                let _ = manager.drain(
+                    config,
+                    |event| {
+                        let _ = app.emit("setup-state", event);
+                    },
+                    |event| {
+                        let _ = app.emit("setup-log", event);
+                    },
+                    || {
+                        let managed = app.state::<ManagedRuntime>();
+                        let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
+                        if enable_installed_gemini(&mut runtime)? {
+                            let _ = app.emit("config-changed", config_response(&runtime));
+                        }
+                        Ok(runtime.config.clone())
+                    },
+                    |config, _| {
+                        let _ = crate::executables::schedule(&app, config.clone());
+                    },
+                );
+            });
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
-pub async fn setup_install_item(
+pub async fn setup_install_item(item: SetupItemId, app: AppHandle) -> CommandResult<()> {
+    enqueue_install(app, Some(item)).await
+}
+
+#[tauri::command]
+pub async fn setup_install_required(app: AppHandle) -> CommandResult<()> {
+    enqueue_install(app, None).await
+}
+
+#[tauri::command]
+pub fn setup_cancel_install(
+    app: AppHandle,
+    manager: State<'_, SetupManager>,
+) -> CommandResult<bool> {
+    manager.cancel(None, |event| {
+        let _ = app.emit("setup-state", event);
+    })
+}
+
+#[tauri::command]
+pub fn setup_cancel_queued(
     item: SetupItemId,
     app: AppHandle,
-) -> CommandResult<InstallOutcome> {
-    run_blocking(move || {
-        let config = snapshot_config(&app)?;
-        let manager = app.state::<SetupManager>();
-        let outcome = run_single_install(
-            &manager,
-            item,
-            &config,
-            |state_event| {
-                let _ = app.emit("setup-state", state_event);
-            },
-            |log_event| {
-                let _ = app.emit("setup-log", log_event);
-            },
-            || {
-                let managed = app.state::<ManagedRuntime>();
-                let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
-                if enable_installed_gemini(&mut runtime)? {
-                    let _ = app.emit("config-changed", config_response(&runtime));
-                }
-                Ok(runtime.config.clone())
-            },
-        )?;
-        let config = snapshot_config(&app)?;
-        let _ = app.emit("setup-checked", &outcome.report);
-        let _ = crate::executables::schedule(&app, config);
-        Ok(outcome)
+    manager: State<'_, SetupManager>,
+) -> CommandResult<bool> {
+    manager.cancel(Some(item), |event| {
+        let _ = app.emit("setup-state", event);
     })
-    .await
 }
 
-/// 足りない必須項目を表の上から順に 1 つずつ導入する（005 §3.3）。
-#[tauri::command]
-pub async fn setup_install_required(app: AppHandle) -> CommandResult<SetupCheckReport> {
-    run_blocking(move || {
-        let config = snapshot_config(&app)?;
-        let manager = app.state::<SetupManager>();
-        let report = run_batch_required_install(
-            &manager,
-            &config,
-            |state_event| {
-                let _ = app.emit("setup-state", state_event);
-            },
-            |log_event| {
-                let _ = app.emit("setup-log", log_event);
-            },
-            || {
-                let _ = crate::executables::schedule(&app, config.clone());
-            },
-        )?;
-        let _ = app.emit("setup-checked", &report);
-        let _ = crate::executables::schedule(&app, config);
-        Ok(report)
-    })
-    .await
-}
-
-/// 実行中の導入（単体・まとめて）に中止を送る。
-#[tauri::command]
-pub fn setup_cancel_install(manager: State<'_, SetupManager>) -> CommandResult<bool> {
-    manager.cancel_install()
-}
-
-/// Git のグローバルな `user.name` と `user.email` を設定して全項目を再確認する（005 §3.5）。
 #[tauri::command]
 pub async fn setup_set_git_identity(
     name: String,
     email: String,
     app: AppHandle,
-) -> CommandResult<SetupCheckReport> {
+) -> CommandResult<SetupStateEvent> {
     run_blocking(move || {
         let config = snapshot_config(&app)?;
         let manager = app.state::<SetupManager>();
-        let generation = manager.begin_check()?;
-        let service = manager.service();
-        let report = service.set_git_identity(&config, &name, &email)?;
-        if manager.finish_check(generation, &report)? {
-            let _ = app.emit("setup-checked", &report);
-            let _ = app.emit(
-                "setup-state",
-                SetupStateEvent {
-                    installing_item: None,
-                    batch_running: false,
-                    report: report.clone(),
-                },
-            );
+        let _write = manager.identity_write.lock().map_err(|_| lock_error())?;
+        let report = manager.service.set_git_identity(&config, &name, &email)?;
+        let mut state = manager.state.lock().map_err(|_| lock_error())?;
+        state.check_generation += 1;
+        state.identity_revision += 1;
+        if let Some(current) = state.report.as_mut() {
+            copy_git_identity(current, &report);
+        } else {
+            state.replace_report(report);
         }
-        Ok(report)
+        state.publish(|event| {
+            let _ = app.emit("setup-state", event);
+        });
+        state.snapshot().ok_or_else(lock_error)
     })
     .await
 }
@@ -390,193 +598,6 @@ fn enable_installed_gemini(runtime: &mut AppRuntime) -> CommandResult<bool> {
     runtime.config_store.save(&config, &OsFsProbe)?;
     runtime.config = config;
     Ok(true)
-}
-
-fn mark_item_installing(report: &SetupCheckReport, item: SetupItemId) -> SetupCheckReport {
-    let mut next = report.clone();
-    if let Some(row) = next.items.iter_mut().find(|row| row.id == item) {
-        row.status = SetupItemStatus::Installing;
-        row.reason = None;
-    }
-    next
-}
-
-fn apply_prior_batch_failures(
-    report: &mut SetupCheckReport,
-    failures: &HashMap<SetupItemId, String>,
-) {
-    for (id, reason) in failures {
-        if let Some(row) = report.items.iter_mut().find(|row| row.id == *id) {
-            if row.status != SetupItemStatus::Ok {
-                row.status = SetupItemStatus::Failed;
-                row.reason = Some(reason.clone());
-            }
-        }
-    }
-}
-
-fn run_single_install(
-    manager: &SetupManager,
-    item: SetupItemId,
-    config: &Config,
-    mut on_state: impl FnMut(&SetupStateEvent),
-    mut on_log: impl FnMut(&SetupLogEvent),
-    enable_gemini: impl FnOnce() -> CommandResult<Config>,
-) -> CommandResult<InstallOutcome> {
-    if setup_item_spec(item).install == InstallMethod::GitIdentityForm {
-        return Err(UiError::new(
-            ErrorCode::SetupFailed,
-            "Git の名前とメールアドレスは入力欄から設定してください",
-        ));
-    }
-
-    let cached_report = manager.begin_single_install(item)?;
-    let mut reset_guard = InstallStateResetGuard::new(manager);
-    let service = manager.service();
-
-    let base_report = cached_report.unwrap_or_else(|| service.check_all(config));
-    let installing_report = mark_item_installing(&base_report, item);
-    manager.set_active_item(Some(item), Some(installing_report.clone()));
-    on_state(&SetupStateEvent {
-        installing_item: Some(item),
-        batch_running: false,
-        report: installing_report,
-    });
-
-    let mut outcome = match service.install_item(item, config, &mut |line| {
-        on_log(&SetupLogEvent {
-            item,
-            line: line.to_string(),
-        });
-    }) {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            // 「導入中」の印を残さないよう、導入前の確認結果に戻して UI へ通知する。
-            manager.finish_install(Some(base_report.clone()));
-            reset_guard.disarm();
-            on_state(&SetupStateEvent {
-                installing_item: None,
-                batch_running: false,
-                report: base_report,
-            });
-            return Err(err);
-        }
-    };
-
-    // 行から Gemini を入れたら設定で有効にする（006 §3.2）。
-    if item == SetupItemId::AgentGemini
-        && !outcome.cancelled
-        && outcome.item.status == SetupItemStatus::Ok
-    {
-        match enable_gemini() {
-            Ok(next_config) => {
-                outcome.report = service.check_all(&next_config);
-                if let Some(row) = outcome.report.items.iter().find(|row| row.id == item) {
-                    outcome.item = row.clone();
-                }
-            }
-            Err(err) => {
-                // 導入自体は済んでいるので、導入前ではなく導入後の確認結果を残してから失敗を返す。
-                manager.finish_install(Some(outcome.report.clone()));
-                reset_guard.disarm();
-                on_state(&SetupStateEvent {
-                    installing_item: None,
-                    batch_running: false,
-                    report: outcome.report,
-                });
-                return Err(err);
-            }
-        }
-    }
-
-    manager.finish_install(Some(outcome.report.clone()));
-    reset_guard.disarm();
-    on_state(&SetupStateEvent {
-        installing_item: None,
-        batch_running: false,
-        report: outcome.report.clone(),
-    });
-    Ok(outcome)
-}
-
-fn run_batch_required_install(
-    manager: &SetupManager,
-    config: &Config,
-    mut on_state: impl FnMut(&SetupStateEvent),
-    mut on_log: impl FnMut(&SetupLogEvent),
-    mut on_item_finished: impl FnMut(),
-) -> CommandResult<SetupCheckReport> {
-    let cancel = manager.begin_batch_install()?;
-    let mut reset_guard = InstallStateResetGuard::new(manager);
-    let service = manager.service();
-
-    let mut current_report = service.check_all(config);
-    let targets = installable_missing_required_items(&current_report);
-    let mut prior_failures: HashMap<SetupItemId, String> = HashMap::new();
-
-    for item in targets {
-        if cancel.load(Ordering::Acquire) {
-            break;
-        }
-        let installing_report = mark_item_installing(&current_report, item);
-        manager.set_active_item(Some(item), Some(installing_report.clone()));
-        on_state(&SetupStateEvent {
-            installing_item: Some(item),
-            batch_running: true,
-            report: installing_report,
-        });
-
-        let outcome = match service.install_item(item, config, &mut |line| {
-            on_log(&SetupLogEvent {
-                item,
-                line: line.to_string(),
-            });
-        }) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                // 「導入中」の印を残さないよう、直前の確認結果に戻して UI へ通知する。
-                manager.finish_install(Some(current_report.clone()));
-                reset_guard.disarm();
-                on_state(&SetupStateEvent {
-                    installing_item: None,
-                    batch_running: false,
-                    report: current_report,
-                });
-                return Err(err);
-            }
-        };
-        on_item_finished();
-
-        if outcome.item.status == SetupItemStatus::Failed {
-            if let Some(reason) = outcome.item.reason.clone() {
-                prior_failures.insert(item, reason);
-            }
-        } else {
-            prior_failures.remove(&item);
-        }
-
-        current_report = outcome.report;
-        apply_prior_batch_failures(&mut current_report, &prior_failures);
-        manager.set_active_item(None, Some(current_report.clone()));
-        on_state(&SetupStateEvent {
-            installing_item: None,
-            batch_running: true,
-            report: current_report.clone(),
-        });
-
-        if outcome.cancelled || cancel.load(Ordering::Acquire) {
-            break;
-        }
-    }
-
-    manager.finish_install(Some(current_report.clone()));
-    reset_guard.disarm();
-    on_state(&SetupStateEvent {
-        installing_item: None,
-        batch_running: false,
-        report: current_report.clone(),
-    });
-    Ok(current_report)
 }
 
 fn prepare_setup_agent_login(
@@ -640,6 +661,28 @@ fn execute_setup_agent_login_launch(
         cwd: plan.cwd,
         mode: plan.mode,
     })
+}
+
+#[cfg(test)]
+fn run_single_install(
+    manager: &SetupManager,
+    item: SetupItemId,
+    config: &Config,
+    mut on_state: impl FnMut(&SetupStateEvent),
+    on_log: impl FnMut(&SetupLogEvent),
+    enable_gemini: impl FnOnce() -> CommandResult<Config>,
+) -> CommandResult<InstallOutcome> {
+    let mut enable_gemini = Some(enable_gemini);
+    let mut result = None;
+    assert!(manager.enqueue(Some(item), config, &mut on_state)?);
+    manager.drain(
+        config.clone(),
+        on_state,
+        on_log,
+        || enable_gemini.take().unwrap()(),
+        |_, outcome| result = Some(outcome),
+    )?;
+    result.unwrap()
 }
 
 #[cfg(test)]
@@ -1264,7 +1307,6 @@ mod tests {
         assert_eq!(err.code, ErrorCode::Busy);
         let last = states.last().expect("final state event is emitted");
         assert_eq!(last.installing_item, None);
-        assert!(!last.batch_running);
         assert!(last
             .report
             .items
@@ -1281,6 +1323,142 @@ mod tests {
     }
 
     #[test]
+    fn queue_runs_in_order_after_failure_and_timeout_with_rechecks_during_installation() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use SetupItemId::{AgentAntigravity, AgentCodex, Git, Go, NodeJs, Reifu};
+
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("winget.exe"), []).unwrap();
+        std::fs::write(bin.join("git.exe"), []).unwrap();
+        env.set("PATH", bin.display().to_string());
+        let node_bin = bin.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let registry = Arc::new(StubRegistry::new());
+        *registry.user_path.lock().unwrap() = Some(RegPathValue {
+            value: bin.display().to_string(),
+            kind: shikiban_infra::setup::RegPathKind::RegSz,
+        });
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(move |req, _, log| {
+                let index = req.args.iter().position(|arg| arg == "--id").unwrap();
+                let package = req.args[index + 1].as_str();
+                recorded.lock().unwrap().push(package.to_owned());
+                match package {
+                    "Google.AntigravityCLI" => {
+                        log("Waiting for winget");
+                        started_tx.send(()).unwrap();
+                        release_rx
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap();
+                        StreamingOutcome::Exited(Some(1))
+                    }
+                    "OpenAI.Codex" => StreamingOutcome::TimedOut { timeout_secs: 1 },
+                    "OpenJS.NodeJS.LTS" => {
+                        std::fs::write(node_bin.join("node.exe"), []).unwrap();
+                        std::fs::write(node_bin.join("npm.cmd"), []).unwrap();
+                        StreamingOutcome::Exited(Some(0))
+                    }
+                    _ => panic!("unexpected install: {package}"),
+                }
+            }),
+        });
+        let manager = SetupManager::with_service(Arc::new(SetupService::with_deps(
+            env,
+            registry,
+            Arc::new(FailingHttp),
+            runner,
+        )));
+        let config = Config::default();
+        assert!(manager
+            .enqueue(Some(AgentAntigravity), &config, |_| {})
+            .unwrap());
+
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                manager.drain(config.clone(), |_| {}, |_| {}, || unreachable!(), |_, _| {})
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let state = manager.snapshot_state().unwrap().unwrap();
+            assert_eq!(state.installing_item, Some(AgentAntigravity));
+            assert!(state.progress[&AgentAntigravity].started_at_ms > 0);
+            assert_eq!(
+                state.progress[&AgentAntigravity].last_line.as_deref(),
+                Some("Waiting for winget")
+            );
+            assert_eq!(state.logs[0].line, "Waiting for winget");
+            for item in [AgentCodex, Go, NodeJs, AgentCodex, AgentAntigravity, Git] {
+                assert!(!manager.enqueue(Some(item), &config, |_| {}).unwrap());
+            }
+            assert!(manager.cancel(Some(Go), |_| {}).unwrap());
+            assert!(!manager.cancel(Some(Go), |_| {}).unwrap());
+            assert!(!manager.enqueue(None, &config, |_| {}).unwrap());
+            assert!(!manager.enqueue(None, &config, |_| {}).unwrap());
+
+            let generation = manager.begin_check().unwrap();
+            let checked = manager
+                .finish_check(generation, manager.service.check_all(&config), |_| {})
+                .unwrap();
+            assert_eq!(checked.queue, [AgentCodex, NodeJs, Reifu]);
+            let status = |item| {
+                checked
+                    .report
+                    .items
+                    .iter()
+                    .find(|row| row.id == item)
+                    .unwrap()
+                    .status
+            };
+            assert_eq!(status(AgentAntigravity), SetupItemStatus::Installing);
+            assert_eq!(status(AgentCodex), SetupItemStatus::Queued);
+            assert_eq!(status(NodeJs), SetupItemStatus::Queued);
+            assert_eq!(status(Reifu), SetupItemStatus::Queued);
+            assert_eq!(status(Go), SetupItemStatus::Missing);
+            assert_eq!(status(Git), SetupItemStatus::Ok);
+            // Remove reifu so this test exercises only the fake winget runner.
+            assert!(manager.cancel(Some(Reifu), |_| {}).unwrap());
+
+            release_tx.send(()).unwrap();
+            worker.join().unwrap().unwrap();
+        });
+
+        let state = manager.snapshot_state().unwrap().unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["Google.AntigravityCLI", "OpenAI.Codex", "OpenJS.NodeJS.LTS"]
+        );
+        assert!(state.finished);
+        assert!(state.failed);
+        assert_eq!(state.installing_item, None);
+        assert!(state.queue.is_empty());
+        for (item, expected) in [
+            (AgentAntigravity, SetupItemStatus::Failed),
+            (AgentCodex, SetupItemStatus::Failed),
+            (NodeJs, SetupItemStatus::Ok),
+        ] {
+            assert_eq!(
+                state
+                    .report
+                    .items
+                    .iter()
+                    .find(|row| row.id == item)
+                    .unwrap()
+                    .status,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn batch_required_install_runs_in_table_order_and_stops_when_cancelled() {
         let tmp = tempdir().unwrap();
         let env = Arc::new(StubEnv::from_root(tmp.path()));
@@ -1290,16 +1468,21 @@ mod tests {
         env.set("PATH", bin_dir.display().to_string());
 
         let registry = Arc::new(StubRegistry::new());
+        *registry.user_path.lock().unwrap() = Some(RegPathValue {
+            value: bin_dir.display().to_string(),
+            kind: shikiban_infra::setup::RegPathKind::RegSz,
+        });
         let seen_packages = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen_clone = Arc::clone(&seen_packages);
         let runner = Arc::new(FakeRunner {
-            on_stream: Box::new(move |req, _cancel, on_line| {
+            on_stream: Box::new(move |req, cancel, on_line| {
                 if let Some(idx) = req.args.iter().position(|a| a == "--id") {
                     if let Some(pkg) = req.args.get(idx + 1) {
                         seen_clone.lock().unwrap().push(pkg.clone());
                     }
                 }
                 on_line("cancelled by user");
+                assert!(cancel.load(Ordering::Acquire));
                 StreamingOutcome::Cancelled
             }),
         });
@@ -1312,15 +1495,26 @@ mod tests {
         ));
         let manager = SetupManager::with_service(service);
 
-        let mut finished_count = 0usize;
-        let report = run_batch_required_install(
-            &manager,
-            &Config::default(),
-            |_ev| {},
-            |_log| {},
-            || finished_count += 1,
-        )
-        .expect("batch completes gracefully on cancel");
+        let config = Config::default();
+        assert!(manager.enqueue(None, &config, |_| {}).unwrap());
+        let mut finished_count = 0;
+        manager
+            .drain(
+                config.clone(),
+                |_| {},
+                |_| {
+                    assert!(manager.cancel(None, |_| {}).unwrap());
+                },
+                || unreachable!(),
+                |_, outcome| {
+                    assert!(outcome.unwrap().cancelled);
+                    finished_count += 1;
+                },
+            )
+            .unwrap();
+        let snapshot = manager.snapshot_state().unwrap().unwrap();
+        assert!(snapshot.queue.is_empty());
+        let report = snapshot.report;
 
         // Git が中止されたら reifu に進まず即座に止まる（FailingHttp は呼ばれない）。
         assert_eq!(*seen_packages.lock().unwrap(), vec!["Git.Git".to_string()]);
@@ -1335,6 +1529,61 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("中止しました"));
+
+        let generation = manager.begin_check().unwrap();
+        let rechecked = manager
+            .finish_check(generation, manager.service.check_all(&config), |_| {})
+            .unwrap();
+        let git = rechecked
+            .report
+            .items
+            .iter()
+            .find(|row| row.id == SetupItemId::Git)
+            .unwrap();
+        assert_eq!(
+            git.reason.as_deref(),
+            Some(shikiban_core::setup::INSTALL_CANCELLED_REASON)
+        );
+        assert!(manager
+            .enqueue(Some(SetupItemId::Git), &config, |_| {})
+            .unwrap());
+        let retry = manager.snapshot_state().unwrap().unwrap();
+        let git = retry
+            .report
+            .items
+            .iter()
+            .find(|row| row.id == SetupItemId::Git)
+            .unwrap();
+        assert_eq!(git.status, SetupItemStatus::Installing);
+        assert_eq!(git.reason, None);
+
+        // A cancellation before the runner starts also leaves a persistent result.
+        assert!(manager.cancel(None, |_| {}).unwrap());
+        manager
+            .drain(
+                config.clone(),
+                |_| {},
+                |_| {},
+                || unreachable!(),
+                |_, outcome| {
+                    assert!(outcome.unwrap().cancelled);
+                },
+            )
+            .unwrap();
+        assert_eq!(seen_packages.lock().unwrap().len(), 1);
+        std::fs::write(bin_dir.join("git.exe"), []).unwrap();
+        let generation = manager.begin_check().unwrap();
+        let rechecked = manager
+            .finish_check(generation, manager.service.check_all(&config), |_| {})
+            .unwrap();
+        let git = rechecked
+            .report
+            .items
+            .iter()
+            .find(|row| row.id == SetupItemId::Git)
+            .unwrap();
+        assert_eq!(git.status, SetupItemStatus::Ok);
+        assert_eq!(git.reason, None);
     }
 
     #[cfg(windows)]
@@ -1376,7 +1625,6 @@ mod tests {
             .unwrap()
             .expect("cached after startup check");
         assert_eq!(cached.installing_item, None);
-        assert!(!cached.batch_running);
         assert_eq!(cached.report, received);
     }
 }

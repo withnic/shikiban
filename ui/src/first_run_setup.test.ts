@@ -6,6 +6,7 @@ import {
   onSetupLog,
   onSetupState,
   setupCancelInstall,
+  setupCancelQueued,
   setupCheck,
   setupGetStatus,
   setupInstallItem,
@@ -18,6 +19,7 @@ import {
   appendSetupLogLine,
   applyFirstRunReport,
   createFirstRunLifecycleState,
+  describeRequiredInstall,
   formatSetupItemStatusLabel,
   getInstallableMissingRequiredItems,
   renderSetupBanner,
@@ -30,6 +32,7 @@ vi.mock("./api", async (importOriginal) => ({
   onSetupLog: vi.fn(),
   onSetupState: vi.fn(),
   setupCancelInstall: vi.fn(),
+  setupCancelQueued: vi.fn(),
   setupCheck: vi.fn(),
   setupGetStatus: vi.fn(),
   setupInstallItem: vi.fn(),
@@ -87,6 +90,11 @@ class TestElement extends EventTarget {
     if (!this.disabled) {
       this.dispatchEvent(new Event("click"));
     }
+  }
+
+  querySelector(selector: string): TestElement | null {
+    if (selector.startsWith(".")) return this.find((el) => el.className === selector.slice(1)) ?? null;
+    return null;
   }
 
   find(predicate: (el: TestElement) => boolean): TestElement | undefined {
@@ -239,12 +247,33 @@ function makeReport(overrides: Partial<SetupCheckReport> = {}): SetupCheckReport
       },
     ],
     has_missing_required: true,
+    has_enabled_agent: true,
     winget_available: true,
     npm_available: false,
     git_identity_name: null,
     git_identity_email: null,
     ...overrides,
   };
+}
+
+let revision = 0;
+function makeState(report = makeReport(), overrides: Partial<SetupStateEvent> = {}): SetupStateEvent {
+  return {
+    revision: ++revision,
+    report,
+    installing_item: null,
+    queue: [],
+    logs: [],
+    progress: {},
+    cancelling: false,
+    finished: false,
+    failed: false,
+    ...overrides,
+  };
+}
+
+function action(dialog: TestElement, name: string): TestElement {
+  return dialog.find((node) => node.getAttribute("data-action") === name)!;
 }
 
 function setupDomStub() {
@@ -258,10 +287,16 @@ function setupDomStub() {
 }
 
 beforeEach(() => {
-  vi.mocked(setupCheck).mockImplementation(async () => makeReport());
+  revision = 0;
+  vi.mocked(onSetupState).mockResolvedValue(vi.fn());
+  vi.mocked(onSetupLog).mockResolvedValue(vi.fn());
+  vi.mocked(setupGetStatus).mockResolvedValue(null);
+  vi.mocked(setupCheck).mockImplementation(async () => makeState());
 });
 
 afterEach(() => {
+  (globalThis.document?.getElementById("first-run-setup-dialog") as HTMLDialogElement | null)?.close();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
@@ -375,7 +410,7 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
 
     const report = makeReport();
     const dialog = showFirstRunSetupDialog({
-      initialState: { installing_item: null, batch_running: false, report },
+      initialState: makeState(report),
     }) as unknown as TestElement;
     await vi.waitFor(() => {
       expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
@@ -428,7 +463,7 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     expect(unlistenLog).toHaveBeenCalledOnce();
   });
 
-  it("disables other install buttons during installation, supports cancel, and caps log view to 500 lines", async () => {
+  it("keeps other actions available, shows queued rows, and caps logs during installation", async () => {
     setupDomStub();
     let emitState!: (event: SetupStateEvent) => void;
     let emitLog!: (event: SetupLogEvent) => void;
@@ -441,68 +476,66 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
       return () => {};
     });
     vi.mocked(setupCancelInstall).mockResolvedValue(true);
+    vi.mocked(setupCancelQueued).mockResolvedValue(true);
+    const dialog = showFirstRunSetupDialog({ initialState: makeState() }) as unknown as TestElement;
+    await vi.waitFor(() => expect(action(dialog, "recheck").disabled).toBe(false));
 
-    let resolveInstall!: (val: { item: SetupCheckReport["items"][0]; report: SetupCheckReport; cancelled: boolean }) => void;
-    vi.mocked(setupInstallItem).mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveInstall = resolve;
-      }),
-    );
+    const row = (id: string) => dialog.find((el) => el.getAttribute("data-item-id") === id)!;
+    action(row("agent_antigravity"), "install").click();
+    expect(setupInstallItem).toHaveBeenCalledWith("agent_antigravity");
+    const installing = makeReport();
+    installing.items.find((item) => item.id === "agent_antigravity")!.status = "installing";
+    installing.items.find((item) => item.id === "agent_codex")!.status = "queued";
+    const running = makeState(installing, { installing_item: "agent_antigravity", queue: ["agent_codex"] });
+    emitState(running);
 
-    const report = makeReport();
-    const dialog = showFirstRunSetupDialog({
-      initialState: { installing_item: null, batch_running: false, report },
-    }) as unknown as TestElement;
-    await vi.waitFor(() => {
-      expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
-    });
+    expect(action(row("agent_antigravity"), "install")).toBeUndefined();
+    expect(action(row("rust"), "install").disabled).toBe(false);
+    expect(action(row("agent_gemini"), "install").disabled).toBe(true);
+    expect(action(dialog, "install-required").disabled).toBe(false);
+    expect(action(dialog, "recheck").disabled).toBe(false);
+    expect(action(dialog, "close").disabled).toBe(false);
+    expect(action(dialog, "set-git-identity").disabled).toBe(false);
+    expect(action(dialog, "cancel").disabled).toBe(false);
+    expect(row("agent_codex").allText()).toContain("待機中");
+    expect(action(row("agent_codex"), "install")).toBeUndefined();
+    action(row("agent_codex"), "cancel-queued").click();
+    expect(setupCancelQueued).toHaveBeenCalledWith("agent_codex");
+    action(dialog, "install-required").click();
+    expect(setupInstallRequired).toHaveBeenCalledOnce();
 
-    const reifuRow = dialog.find((el) => el.getAttribute("data-item-id") === "reifu")!;
-    const reifuBtn = reifuRow.find((el) => el.getAttribute("data-action") === "install")!;
-    reifuBtn.click();
-
-    // 導入中: 他の「入れる」「まとめて入れる」「再確認」「閉じる」が無効になり、「中止」が出る。
-    const installingReport = structuredClone(report);
-    installingReport.items.find((i) => i.id === "reifu")!.status = "installing";
-    emitState({ installing_item: "reifu", batch_running: false, report: installingReport });
-
-    const allInstallBtns = dialog.findAll((el) => el.getAttribute("data-action") === "install");
-    expect(allInstallBtns.length).toBeGreaterThan(0);
-    for (const btn of allInstallBtns) {
-      expect(btn.disabled).toBe(true);
-    }
-    expect(dialog.find((el) => el.getAttribute("data-action") === "install-required")!.disabled).toBe(true);
-    expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(true);
-    expect(dialog.find((el) => el.getAttribute("data-action") === "close")!.disabled).toBe(true);
-
-    const cancelBtn = dialog.find((el) => el.getAttribute("data-action") === "cancel")!;
-    expect(cancelBtn).toBeDefined();
-    expect(cancelBtn.disabled).toBe(false);
-
-    // 520 行のログを送ると直近 500 行だけがログ欄に残る。
     for (let i = 1; i <= 520; i++) {
-      emitLog({ item: "reifu", line: `log-line-${i}` });
+      emitLog({ revision: ++revision, item: "agent_antigravity", line: `log-line-${i}` });
     }
-    const logPre = dialog.find((el) => el.tag === "pre" && el.className === "setup-log")!;
-    const renderedLines = logPre.textContent.split("\n");
+    const renderedLines = dialog.find((el) => el.className === "setup-log")!.textContent.split("\n");
     expect(renderedLines).toHaveLength(500);
     expect(renderedLines[0]).toBe("log-line-21");
     expect(renderedLines[499]).toBe("log-line-520");
 
-    // 中止ボタンを押すと setupCancelInstall が呼ばれ、注意文が出る。
-    cancelBtn.click();
-    await Promise.resolve();
+    action(dialog, "cancel").click();
     expect(setupCancelInstall).toHaveBeenCalledOnce();
-    expect(dialog.allText()).toContain("winget が起動したインストーラーは止まらないことがあります");
+    const cancelled = makeReport();
+    const agy = cancelled.items.find((item) => item.id === "agent_antigravity")!;
+    agy.status = "missing";
+    agy.reason = "中止しました。winget が起動したインストーラーは裏で続いていることがあります。少し待ってから『再確認』してください";
+    emitState(makeState(cancelled, { finished: true }));
+    expect(row("agent_antigravity").allText()).toContain(agy.reason);
+    expect(action(dialog, "cancel")).toBeUndefined();
+    expect(action(dialog, "recheck").disabled).toBe(false);
+    expect(action(dialog, "close").disabled).toBe(false);
 
-    // 導入終了後にボタンが戻る。
-    const afterReport = makeReport();
-    resolveInstall({ item: afterReport.items[2]!, report: afterReport, cancelled: true });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(dialog.find((el) => el.getAttribute("data-action") === "cancel")).toBeUndefined();
-    expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
-    expect(dialog.find((el) => el.getAttribute("data-action") === "close")!.disabled).toBe(false);
+    vi.mocked(setupCheck).mockImplementation(async () => makeState(cancelled));
+    action(dialog, "recheck").click();
+    await vi.waitFor(() => expect(action(dialog, "recheck").disabled).toBe(false));
+    expect(row("agent_antigravity").allText()).toContain(agy.reason);
+    const found = structuredClone(cancelled);
+    const foundRow = found.items.find((item) => item.id === "agent_antigravity")!;
+    foundRow.status = "ok";
+    foundRow.reason = null;
+    vi.mocked(setupCheck).mockImplementation(async () => makeState(found));
+    action(dialog, "recheck").click();
+    await vi.waitFor(() => expect(dialog.allText()).toContain("Antigravity が見つかりました"));
+    expect(row("agent_antigravity").allText()).not.toContain(agy.reason);
   });
 
   it("submits Git identity form and hides inputs once configured (005 §3.5)", async () => {
@@ -516,18 +549,20 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     const identityItem = configuredReport.items.find((i) => i.id === "git_identity")!;
     identityItem.status = "ok";
     identityItem.detail = "Alice <alice@users.noreply.github.com>";
-    vi.mocked(setupSetGitIdentity).mockResolvedValue(configuredReport);
+    vi.mocked(setupSetGitIdentity).mockImplementation(async () => makeState(configuredReport));
 
     const dialog = showFirstRunSetupDialog({
-      initialState: { installing_item: null, batch_running: false, report: makeReport() },
+      initialState: makeState(),
     }) as unknown as TestElement;
     await vi.waitFor(() => {
       expect(dialog.find((el) => el.getAttribute("data-action") === "recheck")!.disabled).toBe(false);
     });
 
-    expect(dialog.allText()).toContain("GitHub の noreply アドレスでもかまいません");
+    expect(dialog.allText()).toContain("メールアドレスと名前はコミットに記録され、push すると公開されます");
     const nameInput = dialog.find((el) => el.getAttribute("data-field") === "git-name")!;
     const emailInput = dialog.find((el) => el.getAttribute("data-field") === "git-email")!;
+    expect(nameInput.value).toBe("");
+    expect(emailInput.value).toBe("you@example.com");
     nameInput.value = "Alice";
     nameInput.dispatchEvent(new Event("input"));
     emailInput.value = "alice@users.noreply.github.com";
@@ -550,12 +585,12 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     vi.mocked(onSetupState).mockResolvedValue(vi.fn());
     vi.mocked(onSetupLog).mockResolvedValue(vi.fn());
     const report = makeReport();
-    vi.mocked(setupCheck).mockResolvedValue({
+    vi.mocked(setupCheck).mockImplementation(async () => makeState({
       ...report,
       items: report.items.filter((item) => item.id !== "agent_gemini"),
-    });
+    }));
     const dialog = showFirstRunSetupDialog({
-      initialState: { installing_item: null, batch_running: false, report },
+      initialState: makeState(report),
     }) as unknown as TestElement;
     const geminiRow = () => dialog.find((el) => el.getAttribute("data-item-id") === "agent_gemini");
     expect(geminiRow()).toBeDefined();
@@ -569,8 +604,8 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     vi.mocked(onSetupState).mockResolvedValue(vi.fn());
     vi.mocked(onSetupLog).mockResolvedValue(vi.fn());
     vi.mocked(setupGetStatus).mockResolvedValue(null);
-    vi.mocked(setupCheck).mockResolvedValue(makeReport());
-    vi.mocked(setupInstallRequired).mockResolvedValue(makeReport());
+    vi.mocked(setupCheck).mockImplementation(async () => makeState());
+    vi.mocked(setupInstallRequired).mockResolvedValue(undefined);
 
     const dialog = showFirstRunSetupDialog() as unknown as TestElement;
     await vi.waitFor(() => expect(setupCheck).toHaveBeenCalledOnce());
@@ -580,5 +615,142 @@ describe("first-run setup dialog UI (005 §3.2-§3.5, §3.8)", () => {
     batchBtn.click();
     await Promise.resolve();
     expect(setupInstallRequired).toHaveBeenCalledOnce();
+  });
+  it("ticks elapsed time without output and restores the active queue and logs from the banner", async () => {
+    vi.useFakeTimers();
+    const { body } = setupDomStub();
+    let now = 100_000;
+    const report = makeReport();
+    report.items.find((item) => item.id === "agent_antigravity")!.status = "installing";
+    report.items.find((item) => item.id === "agent_codex")!.status = "queued";
+    const running = makeState(report, {
+      installing_item: "agent_antigravity",
+      queue: ["agent_codex"],
+      progress: { agent_antigravity: { started_at_ms: now, last_line: null } },
+    });
+    const first = showFirstRunSetupDialog({ initialState: running, now: () => now }) as unknown as TestElement;
+    const elapsed = () => first.find((el) => el.className === "setup-elapsed")!.textContent;
+    expect(elapsed()).toBe("0:00");
+    expect(first.find((el) => el.className === "setup-last-line")!.hidden).toBe(true);
+    now += 1000;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(elapsed()).toBe("0:01");
+    expect(first.allText()).toContain("パッケージの一覧の更新で数分かかることがあります");
+    action(first, "close").click();
+    expect(first.removed).toBe(true);
+
+    const reopenedSnapshot = makeState(report, {
+      ...running,
+      revision: ++revision,
+      progress: { agent_antigravity: { started_at_ms: 100_000, last_line: "Downloading…" } },
+      logs: [{ revision, item: "agent_antigravity", line: "Downloading…" }],
+    });
+    vi.mocked(setupGetStatus).mockResolvedValue(reopenedSnapshot);
+    const banner = new TestElement("div");
+    body.append(banner);
+    const onOpen = () => showFirstRunSetupDialog({ initialState: running, now: () => now });
+    renderSetupBanner(banner as unknown as HTMLElement, report, onOpen, running);
+    expect(banner.allText()).toContain("Antigravity を導入中（あと 1 件）");
+    banner.children[0]!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const reopened = body.find((el) => el.id === "first-run-setup-dialog" && !el.removed)!;
+    expect(reopened.allText()).toContain("待機中");
+    expect(reopened.find((el) => el.className === "setup-last-line")!.textContent).toBe("Downloading…");
+    const logSection = reopened.children.findIndex((el) => el.className === "setup-log-section");
+    expect(logSection).toBeGreaterThanOrEqual(0);
+    expect(logSection).toBeLessThan(reopened.children.findIndex((el) => el.className === "setup-items"));
+    expect(reopened.children[logSection]!.hidden).toBe(false);
+    expect(reopened.children[logSection]!.allText()).toContain("Downloading…");
+    expect(setupGetStatus).toHaveBeenCalledTimes(2);
+    reopened.close();
+    const completed = makeState(report, { finished: true, failed: true });
+    renderSetupBanner(banner as unknown as HTMLElement, report, onOpen, completed);
+    expect(banner.allText()).toContain("セットアップの導入が終わりました。失敗した項目があります");
+  });
+
+  it("explains required-install targets and why the button is disabled", () => {
+    const report = makeReport();
+    expect(describeRequiredInstall(report)).toEqual(["reifu を入れます"]);
+    report.items.find((item) => item.id === "git")!.status = "missing";
+    expect(describeRequiredInstall(report)).toEqual(["Git・reifu を入れます"]);
+    report.items.find((item) => item.id === "git")!.status = "ok";
+    report.items.find((item) => item.id === "reifu")!.status = "ok";
+    report.has_enabled_agent = false;
+    expect(describeRequiredInstall(report)).toEqual([
+      "エージェントは、下の『AI エージェント』の行から選んで入れてください",
+      "Git の名前とメールアドレスは、入力欄から保存してください",
+    ]);
+    report.items.find((item) => item.id === "git_identity")!.status = "ok";
+    report.has_enabled_agent = true;
+    report.has_missing_required = false;
+    expect(describeRequiredInstall(report)).toEqual(["必須の項目はそろっています"]);
+  });
+
+  it("reports the recheck time and changes without replacing active or queued rows", async () => {
+    setupDomStub();
+    const report = makeReport();
+    report.items.find((item) => item.id === "reifu")!.status = "installing";
+    report.items.find((item) => item.id === "agent_codex")!.status = "queued";
+    const running = { installing_item: "reifu", queue: ["agent_codex"] } as const;
+    const active = { ...running, queue: [...running.queue] };
+    const dialog = showFirstRunSetupDialog({
+      initialState: makeState(report, active),
+      now: () => new Date(2026, 10, 29, 14, 5).getTime(),
+    }) as unknown as TestElement;
+    await vi.waitFor(() => expect(action(dialog, "recheck").disabled).toBe(false));
+    const checked = structuredClone(report);
+    checked.items.find((item) => item.id === "agent_antigravity")!.status = "ok";
+    vi.mocked(setupCheck).mockImplementation(async () => makeState(checked, active));
+    action(dialog, "recheck").click();
+    expect(action(dialog, "recheck").textContent).toBe("確認中…");
+    await vi.waitFor(() => expect(dialog.allText()).toContain("確認しました（14:05） Antigravity が見つかりました"));
+    expect(dialog.find((el) => el.getAttribute("data-item-id") === "reifu")!.allText()).toContain("導入中…");
+    expect(dialog.find((el) => el.getAttribute("data-item-id") === "agent_codex")!.allText()).toContain("待機中");
+    action(dialog, "recheck").click();
+    await vi.waitFor(() => expect(dialog.allText()).toContain("確認しました（14:05） 変わった項目はありません"));
+  });
+
+  it("edits global Git identity while installing and skips cancelled or unchanged edits", async () => {
+    setupDomStub();
+    const configured = (name: string, email: string) => {
+      const report = makeReport({ git_identity_name: name, git_identity_email: email });
+      const row = report.items.find((item) => item.id === "git_identity")!;
+      row.status = "ok";
+      row.detail = `${name} <${email}>`;
+      report.items.find((item) => item.id === "reifu")!.status = "installing";
+      return report;
+    };
+    const active = { installing_item: "reifu" } as const;
+    const dialog = showFirstRunSetupDialog({ initialState: makeState(configured("Alice", "alice@example.com"), active) }) as unknown as TestElement;
+    await vi.waitFor(() => expect(action(dialog, "recheck").disabled).toBe(false));
+    const field = (name: string) => dialog.find((el) => el.getAttribute("data-field") === name)!;
+    function type(name: string, value: string) {
+      field(name).value = value;
+      field(name).dispatchEvent(new Event("input"));
+    }
+
+    action(dialog, "edit-git-identity").click();
+    expect(field("git-name").value).toBe("Alice");
+    expect(field("git-email").value).toBe("alice@example.com");
+    expect(dialog.allText()).toContain("メールアドレスと名前はコミットに記録され、push すると公開されます");
+    expect(dialog.allText()).toContain("これから作るコミットに使われます。今までのコミットは変わりません");
+    type("git-name", "Discard");
+    action(dialog, "cancel-git-edit").click();
+    expect(dialog.allText()).toContain("Alice <alice@example.com>");
+    expect(field("git-name")).toBeUndefined();
+
+    action(dialog, "edit-git-identity").click();
+    action(dialog, "set-git-identity").click();
+    expect(setupSetGitIdentity).not.toHaveBeenCalled();
+    expect(field("git-name")).toBeUndefined();
+
+    vi.mocked(setupSetGitIdentity).mockImplementation(async () => makeState(configured("Bob", "bob@example.com"), active));
+    action(dialog, "edit-git-identity").click();
+    type("git-name", "Bob");
+    type("git-email", "bob@example.com");
+    action(dialog, "set-git-identity").click();
+    await vi.waitFor(() => expect(dialog.allText()).toContain("Bob <bob@example.com>"));
+    expect(setupSetGitIdentity).toHaveBeenCalledExactlyOnceWith("Bob", "bob@example.com");
+    expect(field("git-name")).toBeUndefined();
   });
 });

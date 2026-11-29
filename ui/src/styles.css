@@ -1001,6 +1001,26 @@ body {
   width: min(46rem, calc(100% - 2rem));
 }
 
+.setup-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.setup-items {
+  min-height: 4rem;
+  overflow: auto;
+}
+
+.setup-last-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
 .setup-note {
   margin: 6px 0;
   font-size: 13px;
@@ -1158,8 +1178,8 @@ body {
 
 .setup-log {
   margin: 0;
-  min-height: 4rem;
-  max-height: 14rem;
+  min-height: 2rem;
+  max-height: 5rem;
   overflow: auto;
   padding: 8px 10px;
   border-radius: 6px;

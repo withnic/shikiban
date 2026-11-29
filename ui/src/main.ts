@@ -34,7 +34,6 @@ import {
   onRunUpdated,
   onRunWarning,
   onRunCloseRequested,
-  onSetupChecked,
   onSetupState,
   pickProjectFolder,
   reifuLink,
@@ -238,22 +237,13 @@ function syncReifuAvailabilityFromSetup(report: SetupCheckReport): void {
   }
 }
 
-function handleFirstRunReport(report: SetupCheckReport, stateEvent?: SetupStateEvent): void {
-  if (stateEvent !== undefined) {
-    latestSetupStateEvent = stateEvent;
-  } else {
-    latestSetupStateEvent = {
-      installing_item: latestSetupStateEvent?.installing_item ?? null,
-      batch_running: latestSetupStateEvent?.batch_running ?? false,
-      report,
-    };
-  }
-  syncReifuAvailabilityFromSetup(report);
-  const decision = applyFirstRunReport(firstRunState, report);
-  renderSetupBanner(setupIncompleteBanner, report, () => openFirstRunSetup());
-  if (decision.shouldAutoOpen) {
-    openFirstRunSetup();
-  }
+function handleFirstRunState(state: SetupStateEvent): void {
+  if (latestSetupStateEvent !== null && state.revision <= latestSetupStateEvent.revision) return;
+  latestSetupStateEvent = state;
+  syncReifuAvailabilityFromSetup(state.report);
+  const decision = applyFirstRunReport(firstRunState, state.report);
+  renderSetupBanner(setupIncompleteBanner, state.report, openFirstRunSetup, state);
+  if (decision.shouldAutoOpen) openFirstRunSetup();
 }
 
 function openFirstRunSetup(): void {
@@ -262,16 +252,7 @@ function openFirstRunSetup(): void {
   firstRunState.dialogOpen = true;
   showFirstRunSetupDialog({
     initialState: latestSetupStateEvent,
-    onReportChange: (report) => {
-      latestSetupStateEvent = {
-        installing_item: latestSetupStateEvent?.installing_item ?? null,
-        batch_running: latestSetupStateEvent?.batch_running ?? false,
-        report,
-      };
-      firstRunState.latestReport = report;
-      syncReifuAvailabilityFromSetup(report);
-      renderSetupBanner(setupIncompleteBanner, report, () => openFirstRunSetup());
-    },
+    onStateChange: handleFirstRunState,
     onAgentLaunched: (result) => {
       showToast(toastContainer, `${result.name} を起動しました`, "info");
     },
@@ -939,8 +920,7 @@ async function init(): Promise<void> {
     onRunCloseRequested(confirmClose),
     onRunWarning(reportError),
     onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
-    onSetupChecked((report) => { handleFirstRunReport(report); }),
-    onSetupState((event) => { handleFirstRunReport(event.report, event); }),
+    onSetupState(handleFirstRunState),
   ]).catch(reportError);
   settingsBtn.addEventListener("click", () => {
     void getConfig().then((response) => showSettings(response, () => openFirstRunSetup())).catch(reportError);
@@ -968,7 +948,7 @@ async function init(): Promise<void> {
   void setupGetStatus()
     .then((cached) => {
       if (cached !== null) {
-        handleFirstRunReport(cached.report, cached);
+        handleFirstRunState(cached);
       }
     })
     .catch(reportError);

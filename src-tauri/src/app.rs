@@ -111,6 +111,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::setup::setup_install_item,
             crate::setup::setup_install_required,
             crate::setup::setup_cancel_install,
+            crate::setup::setup_cancel_queued,
             crate::setup::setup_set_git_identity,
             crate::setup::setup_launch_agent,
         ])

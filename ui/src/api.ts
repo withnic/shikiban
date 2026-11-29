@@ -445,7 +445,7 @@ export type SetupItemId =
 
 export type SetupRequirement = "required" | "required_any_agent" | "optional";
 
-export type SetupItemStatus = "ok" | "missing" | "installing" | "failed" | "unavailable";
+export type SetupItemStatus = "ok" | "missing" | "installing" | "queued" | "failed" | "unavailable";
 
 export interface MissingPresetTool {
   id: SetupItemId;
@@ -467,37 +467,41 @@ export interface SetupItemState {
 export interface SetupCheckReport {
   items: SetupItemState[];
   has_missing_required: boolean;
+  has_enabled_agent: boolean;
   winget_available: boolean;
   npm_available: boolean;
   git_identity_name: string | null;
   git_identity_email: string | null;
 }
 
-export interface InstallOutcome {
-  item: SetupItemState;
-  report: SetupCheckReport;
-  cancelled: boolean;
-}
-
 export interface SetupStateEvent {
   installing_item: SetupItemId | null;
-  batch_running: boolean;
+  revision: number;
+  queue: SetupItemId[];
+  progress: Partial<Record<SetupItemId, { started_at_ms: number; last_line: string | null }>>;
+  logs: SetupLogEvent[];
+  cancelling: boolean;
+  finished: boolean;
+  failed: boolean;
   report: SetupCheckReport;
 }
 
 export interface SetupLogEvent {
+  revision: number;
   item: SetupItemId;
   line: string;
 }
 
 export const setupGetStatus = () => invoke<SetupStateEvent | null>("setup_get_status");
-export const setupCheck = () => invoke<SetupCheckReport>("setup_check");
+export const setupCheck = () => invoke<SetupStateEvent>("setup_check");
 export const setupInstallItem = (item: SetupItemId) =>
-  invoke<InstallOutcome>("setup_install_item", { item });
-export const setupInstallRequired = () => invoke<SetupCheckReport>("setup_install_required");
+  invoke<void>("setup_install_item", { item });
+export const setupInstallRequired = () => invoke<void>("setup_install_required");
 export const setupCancelInstall = () => invoke<boolean>("setup_cancel_install");
+export const setupCancelQueued = (item: SetupItemId) =>
+  invoke<boolean>("setup_cancel_queued", { item });
 export const setupSetGitIdentity = (name: string, email: string) =>
-  invoke<SetupCheckReport>("setup_set_git_identity", { name, email });
+  invoke<SetupStateEvent>("setup_set_git_identity", { name, email });
 export const setupLaunchAgent = (agentId: string) =>
   invoke<LaunchResult>("setup_launch_agent", { agentId });
 

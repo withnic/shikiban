@@ -3,10 +3,12 @@ import {
   type SetupCheckReport,
   type SetupItemId,
   type SetupItemState,
+  type SetupLogEvent,
   type SetupStateEvent,
   onSetupLog,
   onSetupState,
   setupCancelInstall,
+  setupCancelQueued,
   setupCheck,
   setupGetStatus,
   setupInstallItem,
@@ -52,18 +54,26 @@ export function renderSetupBanner(
   banner: HTMLElement,
   report: SetupCheckReport | null,
   onOpen: () => void,
+  state?: SetupStateEvent,
 ): void {
-  const show = report !== null && report.has_missing_required;
+  const active = state?.installing_item ?? null;
+  const label = report?.items.find((row) => row.id === active)?.label;
+  const progressText = active !== null
+    ? `セットアップ: ${label ?? active} を導入中（あと ${state?.queue.length ?? 0} 件）`
+    : state?.finished
+      ? `セットアップの導入が終わりました${state.failed ? "。失敗した項目があります" : ""}`
+      : "";
+  const show = progressText !== "" || report?.has_missing_required === true;
   banner.hidden = !show;
   if (!show) {
     banner.replaceChildren();
     return;
   }
-  const text = dialogText("span", "セットアップが終わっていません");
+  const text = dialogText("span", progressText || "セットアップが終わっていません");
   text.className = "setup-banner-text";
-  const openBtn = dialogButton("開く", onOpen);
+  const openBtn = dialogButton(progressText || "開く", onOpen);
   openBtn.className = "btn setup-banner-btn";
-  banner.replaceChildren(text, openBtn);
+  banner.replaceChildren(...(progressText ? [openBtn] : [text, openBtn]));
 }
 
 /**
@@ -158,6 +168,8 @@ export function formatSetupItemStatusLabel(item: SetupItemState): string {
       return item.id === "git_identity" ? "未設定" : "未導入";
     case "installing":
       return "導入中…";
+    case "queued":
+      return "待機中";
     case "failed":
       return "失敗";
     case "unavailable":
@@ -165,9 +177,47 @@ export function formatSetupItemStatusLabel(item: SetupItemState): string {
   }
 }
 
+export function describeRequiredInstall(report: SetupCheckReport): string[] {
+  const targets = getInstallableMissingRequiredItems(report);
+  if (targets.length) {
+    return [`${report.items.filter((item) => targets.includes(item.id)).map((item) => item.label).join("・")} を入れます`];
+  }
+  if (!report.has_missing_required) return ["必須の項目はそろっています"];
+  const reasons: string[] = [];
+  if (!report.has_enabled_agent) {
+    reasons.push("エージェントは、下の『AI エージェント』の行から選んで入れてください");
+  }
+  if (report.items.some((item) => item.id === "git_identity" && item.status !== "ok")) {
+    reasons.push("Git の名前とメールアドレスは、入力欄から保存してください");
+  }
+  if (report.items.some((item) => item.requirement === "required" && (item.status === "queued" || item.status === "installing"))) {
+    reasons.push("自動で入れる必須の項目は導入中か待機中です");
+  }
+  return reasons.length ? reasons : ["自動で入れられる必須の項目がありません"];
+}
+
+function describeSetupChanges(before: SetupCheckReport | null, after: SetupCheckReport): string[] {
+  const pending = (status: SetupItemState["status"] | undefined) => status === "installing" || status === "queued";
+  const changes = after.items.flatMap((item) => {
+    const old = before?.items.find((row) => row.id === item.id);
+    if (pending(item.status)) return [];
+    if (old?.status === item.status && old.path === item.path && old.detail === item.detail && old.enabled === item.enabled) return [];
+    return [item.status === "ok" && item.id !== "git_identity"
+      ? `${item.label} が見つかりました`
+      : `${item.label}（${formatSetupItemStatusLabel(item)}）`];
+  });
+  for (const old of before?.items ?? []) {
+    if (!pending(old.status) && !after.items.some((item) => item.id === old.id)) {
+      changes.push(`${old.label} が確認対象から外れました`);
+    }
+  }
+  return changes;
+}
+
 export interface FirstRunSetupDialogOptions {
   initialState?: SetupStateEvent | null;
-  onReportChange?: (report: SetupCheckReport) => void;
+  onStateChange?: (state: SetupStateEvent) => void;
+  now?: () => number;
   onAgentLaunched?: (result: LaunchResult) => void;
   onClose?: () => void;
 }
@@ -184,39 +234,56 @@ export function showFirstRunSetupDialog(
   dialog.id = "first-run-setup-dialog";
   dialog.className = "workflow-dialog setup-dialog";
 
-  let report: SetupCheckReport | null = options.initialState?.report ?? null;
-  let installingItem: SetupItemId | null = options.initialState?.installing_item ?? null;
-  let batchRunning = options.initialState?.batch_running ?? false;
-  let checking = !batchRunning && installingItem === null;
-  let cancelling = false;
+  let state = options.initialState ?? null;
+  let report = state?.report ?? null;
+  let checking = true;
+  let cancellingItem: SetupItemId | null = null;
   let savingGitIdentity = false;
+  let editingGitIdentity = false;
   let launchingAgentId: string | null = null;
   let statusNotice = "";
+  let batchNotice = "";
+  let checkNotice = "";
+  let previousCheck: SetupCheckReport | null = null;
   let errorMessage = "";
   let gitNameDraft = report?.git_identity_name ?? "";
-  let gitEmailDraft = report?.git_identity_email ?? "";
+  let gitEmailDraft = report?.git_identity_email ?? "you@example.com";
+  let gitDraftEdited = false;
   let gitFormError = "";
-  let logLines: string[] = [];
+  let logs: SetupLogEvent[] = state?.logs ?? [];
   let closed = false;
-
+  const now = options.now ?? Date.now;
   const unlisteners: (() => void)[] = [];
 
   const logPre = document.createElement("pre");
   logPre.className = "setup-log";
   logPre.setAttribute("aria-label", "導入ログ");
 
-  const isBusyInstalling = () => installingItem !== null || batchRunning;
+  let elapsedElement: HTMLElement | null = null;
+  let lastLineElement: HTMLElement | null = null;
 
-  dialog.addEventListener("cancel", (event) => {
-    if (isBusyInstalling()) {
-      event.preventDefault();
+  function syncProgress(): void {
+    const active = state?.installing_item;
+    const progress = active ? state?.progress[active] : undefined;
+    if (elapsedElement && progress) {
+      const seconds = Math.max(0, Math.floor((now() - progress.started_at_ms) / 1000));
+      elapsedElement.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
     }
-  });
+    if (lastLineElement && active) {
+      const previous = progress?.last_line ?? "";
+      const newer = logs.slice().reverse().find((log) => log.item === active && log.revision > (state?.revision ?? 0));
+      lastLineElement.textContent = newer?.line ?? previous;
+      lastLineElement.hidden = !lastLineElement.textContent;
+    }
+  }
+
+  const timer = setInterval(syncProgress, 1000);
 
   dialog.addEventListener(
     "close",
     () => {
       closed = true;
+      clearInterval(timer);
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -227,135 +294,101 @@ export function showFirstRunSetupDialog(
   );
 
   function syncLogElement(): void {
-    logPre.textContent = logLines.join("\n");
+    logPre.textContent = logs.map((log) => log.line).join("\n");
     logPre.scrollTop = logPre.scrollHeight;
-  }
-
-  function applyReport(nextReport: SetupCheckReport): void {
-    report = nextReport;
-    if (!gitNameDraft && nextReport.git_identity_name) {
-      gitNameDraft = nextReport.git_identity_name;
-    }
-    if (!gitEmailDraft && nextReport.git_identity_email) {
-      gitEmailDraft = nextReport.git_identity_email;
-    }
-    options.onReportChange?.(nextReport);
+    syncProgress();
   }
 
   function applyStateEvent(event: SetupStateEvent): void {
-    installingItem = event.installing_item;
-    batchRunning = event.batch_running;
-    if (!isBusyInstalling()) {
-      cancelling = false;
+    if (state !== null && event.revision <= state.revision) return;
+    if (event.installing_item !== state?.installing_item) cancellingItem = null;
+    if (event.finished) batchNotice = "";
+    logs = [...event.logs, ...logs.filter((log) => log.revision > event.revision)]
+      .slice(-MAX_SETUP_LOG_LINES);
+    state = event;
+    report = event.report;
+    if (!gitDraftEdited && !editingGitIdentity) {
+      gitNameDraft = report.git_identity_name ?? "";
+      gitEmailDraft = report.git_identity_email ?? "you@example.com";
     }
-    applyReport(event.report);
+    options.onStateChange?.(event);
     render();
   }
 
-  async function runRecheck(): Promise<void> {
-    if (isBusyInstalling() || checking) return;
+  async function runRecheck(showResult = true): Promise<void> {
+    if (checking) return;
+    const before = previousCheck ?? report;
     checking = true;
     errorMessage = "";
-    statusNotice = "";
     render();
     try {
       const next = await setupCheck();
       if (!closed) {
-        applyReport(next);
+        applyStateEvent(next);
+        if (showResult) {
+          const changes = describeSetupChanges(before, next.report);
+          const time = new Date(now());
+          const hhmm = [time.getHours(), time.getMinutes()].map((value) => String(value).padStart(2, "0")).join(":");
+          checkNotice = `確認しました（${hhmm}） ${changes.join("、") || "変わった項目はありません"}`;
+        }
+        previousCheck = next.report;
       }
     } catch (error) {
-      if (!closed) {
-        errorMessage = formatError(error).text;
-      }
+      if (!closed) errorMessage = formatError(error).text;
     } finally {
       checking = false;
       if (!closed) render();
     }
   }
 
-  async function runInstallSingle(itemId: SetupItemId): Promise<void> {
-    if (isBusyInstalling() || checking) return;
-    installingItem = itemId;
-    batchRunning = false;
-    cancelling = false;
+  async function runAction(action: () => Promise<unknown>): Promise<void> {
     errorMessage = "";
-    statusNotice = "";
     render();
     try {
-      const outcome = await setupInstallItem(itemId);
-      if (!closed) {
-        installingItem = null;
-        batchRunning = false;
-        cancelling = false;
-        applyReport(outcome.report);
-      }
+      await action();
     } catch (error) {
       if (!closed) {
-        installingItem = null;
-        batchRunning = false;
-        cancelling = false;
         errorMessage = formatError(error).text;
+        render();
       }
-    } finally {
-      if (!closed) render();
-    }
-  }
-
-  async function runInstallRequired(): Promise<void> {
-    if (isBusyInstalling() || checking) return;
-    batchRunning = true;
-    cancelling = false;
-    errorMessage = "";
-    statusNotice = "";
-    render();
-    try {
-      const next = await setupInstallRequired();
-      if (!closed) {
-        installingItem = null;
-        batchRunning = false;
-        cancelling = false;
-        applyReport(next);
-      }
-    } catch (error) {
-      if (!closed) {
-        installingItem = null;
-        batchRunning = false;
-        cancelling = false;
-        errorMessage = formatError(error).text;
-      }
-    } finally {
-      if (!closed) render();
     }
   }
 
   async function runCancel(): Promise<void> {
-    if (!isBusyInstalling() || cancelling) return;
-    cancelling = true;
-    statusNotice =
-      "中止を要求しました（winget が起動したインストーラーは止まらないことがあります）";
+    const active = state?.installing_item;
+    if (!active || cancellingItem === active) return;
+    cancellingItem = active;
+    await runAction(async () => {
+      try {
+        if (!(await setupCancelInstall())) cancellingItem = null;
+      } catch (error) {
+        cancellingItem = null;
+        throw error;
+      } finally {
+        if (!closed) render();
+      }
+    });
+  }
+
+  function stopEditing(): void {
+    editingGitIdentity = false;
+    gitDraftEdited = false;
+    gitFormError = "";
+    gitNameDraft = report?.git_identity_name ?? "";
+    gitEmailDraft = report?.git_identity_email ?? "you@example.com";
     render();
-    try {
-      if (!(await setupCancelInstall())) {
-        cancelling = false;
-        statusNotice = "";
-      }
-    } catch (error) {
-      if (!closed) {
-        cancelling = false;
-        statusNotice = "";
-        errorMessage = formatError(error).text;
-      }
-    } finally {
-      if (!closed) render();
-    }
   }
 
   async function runSetGitIdentity(): Promise<void> {
-    if (isBusyInstalling() || checking || savingGitIdentity) return;
+    if (savingGitIdentity) return;
     const validation = validateGitIdentityInput(gitNameDraft, gitEmailDraft);
     if (validation) {
       gitFormError = validation;
       render();
+      return;
+    }
+    if (gitNameDraft.trim() === report?.git_identity_name && gitEmailDraft.trim() === report.git_identity_email) {
+      stopEditing();
       return;
     }
     gitFormError = "";
@@ -365,7 +398,8 @@ export function showFirstRunSetupDialog(
     try {
       const next = await setupSetGitIdentity(gitNameDraft, gitEmailDraft);
       if (!closed) {
-        applyReport(next);
+        applyStateEvent(next);
+        stopEditing();
       }
     } catch (error) {
       if (!closed) {
@@ -378,7 +412,7 @@ export function showFirstRunSetupDialog(
   }
 
   async function runLaunchAgent(agentId: string): Promise<void> {
-    if (isBusyInstalling() || checking || launchingAgentId !== null) return;
+    if (launchingAgentId !== null) return;
     launchingAgentId = agentId;
     errorMessage = "";
     render();
@@ -434,31 +468,57 @@ export function showFirstRunSetupDialog(
     actions.className = "setup-row-actions";
 
     const agentId = getSetupAgentId(item.id);
-    const busy = isBusyInstalling() || checking;
 
     if (item.id === "git_identity") {
-      // フォームを下部に表示するため行頭ボタンなし
+      if (item.status === "ok" && !editingGitIdentity) {
+        const edit = dialogButton("変更", () => {
+          gitNameDraft = report?.git_identity_name ?? "";
+          gitEmailDraft = report?.git_identity_email ?? "you@example.com";
+          editingGitIdentity = true;
+          render();
+        });
+        edit.setAttribute("data-action", "edit-git-identity");
+        actions.append(edit);
+      }
     } else if (agentId !== null && item.status === "ok") {
       const launchBtn = dialogButton("ターミナルで起動", () => {
         void runLaunchAgent(agentId);
       });
       launchBtn.setAttribute("data-action", "launch-agent");
-      launchBtn.disabled = busy || launchingAgentId !== null;
+      launchBtn.disabled = launchingAgentId !== null;
       actions.append(launchBtn);
-    } else if (item.status !== "ok") {
-      const installBtn = dialogButton(
-        item.status === "installing" ? "導入中…" : "入れる",
-        () => {
-          void runInstallSingle(item.id);
-        },
-      );
+    } else if (item.status === "queued") {
+      const remove = dialogButton("取り消す", () => {
+        void runAction(() => setupCancelQueued(item.id));
+      });
+      remove.setAttribute("data-action", "cancel-queued");
+      actions.append(remove);
+    } else if (item.status === "missing" || item.status === "failed" || item.status === "unavailable") {
+      const installBtn = dialogButton("入れる", () => {
+        void runAction(() => setupInstallItem(item.id));
+      });
       installBtn.setAttribute("data-action", "install");
-      installBtn.disabled = busy || item.status === "unavailable";
+      installBtn.disabled = item.status === "unavailable";
       actions.append(installBtn);
+    }
+
+    if (item.status === "installing") {
+      elapsedElement = dialogText("span", "");
+      elapsedElement.className = "setup-elapsed";
+      titleGroup.append(elapsedElement);
     }
 
     head.append(titleGroup, actions);
     row.append(head);
+
+    if (item.status === "installing") {
+      lastLineElement = dialogText("div", "");
+      lastLineElement.className = "setup-last-line";
+      row.append(lastLineElement);
+      if (item.id !== "reifu" && item.id !== "agent_gemini") {
+        row.append(dialogText("p", "winget は、ダウンロード中に何も表示しないことがあります。初めて使うときは、パッケージの一覧の更新で数分かかることがあります"));
+      }
+    }
 
     if (item.status === "ok" && item.path !== null) {
       const pathEl = dialogText("div", item.path);
@@ -484,17 +544,19 @@ export function showFirstRunSetupDialog(
       row.append(reasonEl);
     }
 
-    if (item.id === "git_identity" && item.status !== "ok") {
+    if (item.id === "git_identity" && (item.status !== "ok" || editingGitIdentity)) {
       const form = document.createElement("div");
       form.className = "setup-git-form";
 
       const nameInput = document.createElement("input");
       nameInput.type = "text";
+      nameInput.placeholder = "your-name";
       nameInput.value = gitNameDraft;
       nameInput.maxLength = MAX_GIT_IDENTITY_LEN;
-      nameInput.disabled = busy || savingGitIdentity || item.status === "unavailable";
+      nameInput.disabled = savingGitIdentity || item.status === "unavailable";
       nameInput.setAttribute("data-field", "git-name");
       nameInput.addEventListener("input", () => {
+        gitDraftEdited = true;
         gitNameDraft = nameInput.value;
       });
 
@@ -502,20 +564,21 @@ export function showFirstRunSetupDialog(
       emailInput.type = "email";
       emailInput.value = gitEmailDraft;
       emailInput.maxLength = MAX_GIT_IDENTITY_LEN;
-      emailInput.disabled = busy || savingGitIdentity || item.status === "unavailable";
+      emailInput.disabled = savingGitIdentity || item.status === "unavailable";
       emailInput.setAttribute("data-field", "git-email");
       emailInput.addEventListener("input", () => {
+        gitDraftEdited = true;
         gitEmailDraft = emailInput.value;
       });
 
-      const emailHint = dialogText("p", "GitHub の noreply アドレスでもかまいません");
+      const emailHint = dialogText("p", "メールアドレスと名前はコミットに記録され、push すると公開されます。気をつけてください。メールアドレスは、you@example.com のような例示用のアドレスか、GitHub の noreply アドレス（GitHub の Settings → Emails で確かめられます）がおすすめです。");
       emailHint.className = "setup-hint";
 
       const saveBtn = dialogButton("設定", () => {
         void runSetGitIdentity();
       }, true);
       saveBtn.setAttribute("data-action", "set-git-identity");
-      saveBtn.disabled = busy || savingGitIdentity || item.status === "unavailable";
+      saveBtn.disabled = savingGitIdentity || item.status === "unavailable";
 
       form.append(
         dialogField("名前（user.name）", nameInput),
@@ -523,6 +586,14 @@ export function showFirstRunSetupDialog(
         emailHint,
         saveBtn,
       );
+
+      form.append(dialogText("p", "これから作るコミットに使われます。今までのコミットは変わりません"));
+      if (editingGitIdentity) {
+        const stop = dialogButton("やめる", stopEditing);
+        stop.setAttribute("data-action", "cancel-git-edit");
+        stop.disabled = savingGitIdentity;
+        form.append(stop);
+      }
 
       if (gitFormError) {
         const formErrEl = dialogText("p", gitFormError);
@@ -538,7 +609,9 @@ export function showFirstRunSetupDialog(
   }
 
   function render(): void {
-    const busy = isBusyInstalling();
+    const active = state?.installing_item ?? null;
+    elapsedElement = null;
+    lastLineElement = null;
     const children: HTMLElement[] = [dialogText("h2", "セットアップ")];
 
     const uacNote = dialogText(
@@ -564,32 +637,48 @@ export function showFirstRunSetupDialog(
     const installAllBtn = dialogButton(
       "足りない必須の項目をまとめて入れる",
       () => {
-        void runInstallRequired();
+        if (report) batchNotice = describeRequiredInstall(report)[0] ?? "";
+        void runAction(setupInstallRequired);
       },
       true,
     );
     installAllBtn.setAttribute("data-action", "install-required");
-    installAllBtn.disabled = busy || checking || missingInstallable.length === 0;
+    installAllBtn.disabled = missingInstallable.length === 0;
 
-    const recheckBtn = dialogButton("再確認", () => {
+    const recheckBtn = dialogButton(checking ? "確認中…" : "再確認", () => {
       void runRecheck();
     });
     recheckBtn.setAttribute("data-action", "recheck");
-    recheckBtn.disabled = busy || checking;
+    recheckBtn.disabled = checking;
 
     toolbar.append(installAllBtn, recheckBtn);
 
-    if (busy) {
+    if (active) {
+      const cancelling = cancellingItem === active || state?.cancelling;
       const cancelBtn = dialogButton(cancelling ? "中止中…" : "中止", () => {
         void runCancel();
       });
       cancelBtn.className = "btn btn-danger";
       cancelBtn.setAttribute("data-action", "cancel");
-      cancelBtn.disabled = cancelling;
+      cancelBtn.disabled = Boolean(cancelling);
       toolbar.append(cancelBtn);
     }
 
     children.push(toolbar);
+    if (report) {
+      const explanations = describeRequiredInstall(report);
+      if (batchNotice && !explanations.includes(batchNotice)) explanations.unshift(batchNotice);
+      for (const reason of explanations) {
+        const hint = dialogText("p", reason);
+        hint.className = "setup-hint";
+        children.push(hint);
+      }
+    }
+    if (checkNotice) {
+      const notice = dialogText("p", checkNotice);
+      notice.setAttribute("role", "status");
+      children.push(notice);
+    }
 
     if (statusNotice) {
       const noticeEl = dialogText("p", statusNotice);
@@ -604,8 +693,18 @@ export function showFirstRunSetupDialog(
       children.push(errEl);
     }
 
+    const logSection = document.createElement("section");
+    logSection.className = "setup-log-section";
+    logSection.append(dialogText("h3", "ログ"), logPre);
+    logSection.hidden = active === null && logs.length === 0;
+    children.push(logSection);
+
+    const itemSections = document.createElement("div");
+    itemSections.className = "setup-items";
+    const previousScroll = dialog.querySelector<HTMLElement>(".setup-items")?.scrollTop ?? 0;
+    children.push(itemSections);
     if (report === null) {
-      children.push(dialogText("p", checking ? "環境を確認しています…" : "確認結果がありません"));
+      itemSections.append(dialogText("p", checking ? "環境を確認しています…" : "確認結果がありません"));
     } else {
       const requiredCore = report.items.filter((item) => item.requirement === "required");
       const requiredAgents = report.items.filter(
@@ -631,7 +730,7 @@ export function showFirstRunSetupDialog(
       agentList.append(...requiredAgents.map(renderItemRow));
       requiredSection.append(agentList);
 
-      children.push(requiredSection);
+      itemSections.append(requiredSection);
 
       const optionalSection = document.createElement("section");
       optionalSection.className = "setup-section";
@@ -649,23 +748,20 @@ export function showFirstRunSetupDialog(
       optionalList.append(...optionalItems.map(renderItemRow));
       optionalSection.append(optionalList);
 
-      children.push(optionalSection);
+      itemSections.append(optionalSection);
     }
-
-    const logSection = document.createElement("section");
-    logSection.className = "setup-log-section";
-    logSection.append(dialogText("h3", "ログ"), logPre);
-    syncLogElement();
-    children.push(logSection);
 
     const footer = document.createElement("footer");
     const closeBtn = dialogButton("閉じる", () => dialog.close());
     closeBtn.setAttribute("data-action", "close");
-    closeBtn.disabled = busy;
     footer.append(closeBtn);
     children.push(footer);
 
+    const focused = document.activeElement?.getAttribute("data-field");
     dialog.replaceChildren(...children);
+    if (focused) dialog.querySelector<HTMLInputElement>(`[data-field="${focused}"]`)?.focus({ preventScroll: true });
+    itemSections.scrollTop = previousScroll;
+    syncLogElement();
   }
 
   render();
@@ -677,38 +773,28 @@ export function showFirstRunSetupDialog(
       }
     }),
     onSetupLog((event) => {
-      if (!closed) {
-        logLines = appendSetupLogLine(logLines, event.line);
+      if (!closed && event.revision > (state?.revision ?? 0)) {
+        logs = [...logs.filter((log) => log.revision !== event.revision), event]
+          .sort((a, b) => a.revision - b.revision).slice(-MAX_SETUP_LOG_LINES);
         syncLogElement();
       }
     }),
   ])
-    .then(([unlistenState, unlistenLog]) => {
+    .then(async ([unlistenState, unlistenLog]) => {
       if (closed) {
         unlistenState();
         unlistenLog();
         return;
       }
       unlisteners.push(unlistenState, unlistenLog);
-      if (report === null) {
-        void setupGetStatus()
-          .then((cached) => {
-            if (closed) return;
-            checking = false;
-            if (cached !== null) {
-              applyStateEvent(cached);
-            }
-            void runRecheck();
-          })
-          .catch((error: unknown) => {
-            if (closed) return;
-            checking = false;
-            errorMessage = formatError(error).text;
-            render();
-          });
+      const cached = await setupGetStatus();
+      if (closed) return;
+      if (cached) applyStateEvent(cached);
+      checking = false;
+      if (!state?.installing_item) {
+        await runRecheck(false);
       } else {
-        checking = false;
-        void runRecheck();
+        render();
       }
     })
     .catch((error: unknown) => {

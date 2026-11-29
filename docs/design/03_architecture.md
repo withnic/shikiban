@@ -56,12 +56,12 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
 |  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
-|  | `setup` | 起動時のセットアップ確認・単体/まとめて導入の排他制御と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
+|  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
 | `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature")`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 * `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
@@ -191,3 +191,5 @@ shikiban/
 * `2026-11-29`: Phase 10 の New・導入プレビュー（仕様 005 §3.9）では `SetupPreview.missing_tools` にプリセット不足ツールを載せ、UI は「このプリセットのランには <ツール> が要ります」と「セットアップを開く」ボタンを表示しつつ作成・導入自体は止めない。`SetupService::missing_tools_for_preset` は表にないプリセット（`minimal` や独自プリセット）で外部コマンドを起動せず即座に空配列を返す。
 * `2026-11-29`: Phase 10 のレビューで、導入（単体・まとめて）が `Err`（`busy` など）で終わると `SetupManager` のキャッシュに「導入中」の印が残り、UI のメイン画面が保持する状態から開き直したセットアップ画面が導入中のまま閉じられなくなることが分かった。エラーで終わるときも、導入前（まとめての場合は直前）の確認結果に戻してキャッシュし、`installing_item: None` の `setup-state` を送ってから `Err` を返す。
 * `2026-11-29`: Phase 11 では API キー利用者向けの Gemini CLI を内蔵エージェントの最後に置き、既定で無効にする。設定の有効化は内蔵定義との差分として保存し、既定値に対する移行処理は設けない。セットアップを確認するたびに Gemini CLI の解決・設定と併せて、ユーザー、マシンの順に環境変数のレジストリ値のサイズを問い合わせ、未登録ならプロセス環境で空でない値の有無を調べる。確認処理には真偽値だけを渡し、セットアップ中に起動する子プロセスへのキーの継承を除外する。行から npm で導入して解決できたら、有効化を保存してから導入後の状態を通知する。Google アカウントでのログインは Antigravity を案内する。レビューで、有効化の保存に失敗すると（設定の外部変更など）導入前の結果に戻して「未導入」と表示してしまうことが分かったため、有効化の失敗では導入後の確認結果を残してから `Err` を返す。
+* `2026-11-29` Phase 12。導入は `SetupManager` が所有する待ち行列で 1 件ずつ実行する。複数のインストーラーが共有する PATH・レジストリの更新や権限確認の競合を避け、直前の導入結果と PATH の取り直しを次の項目に引き継ぐため。追加、取り消し、中止、次の項目への遷移は同じロックで同期する。UI は改訂番号付きの `setup-state` と `setup-log` を購読し、開き直すときは `setup_get_status` も参照する。
+* `2026-11-29` Phase 12。winget の非対話実行ではダウンロード中や初回のパッケージ一覧更新中に出力が途切れ、表示もバージョンや言語で変わりうる。出力から割合を推定せず、開始時刻からの経過時間と最後のログを表示する。経過時間はログの到着と独立して更新する。

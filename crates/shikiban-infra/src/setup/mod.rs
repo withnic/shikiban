@@ -286,8 +286,20 @@ impl SetupService {
                 )
             })?;
 
-        self.run_git_config_set(&git_exe, GitConfigKey::UserName, &clean_name)?;
-        self.run_git_config_set(&git_exe, GitConfigKey::UserEmail, &clean_email)?;
+        if self
+            .read_git_global_config(&git_exe, GitConfigKey::UserName)
+            .as_deref()
+            != Some(&clean_name)
+        {
+            self.run_git_config_set(&git_exe, GitConfigKey::UserName, &clean_name)?;
+        }
+        if self
+            .read_git_global_config(&git_exe, GitConfigKey::UserEmail)
+            .as_deref()
+            != Some(&clean_email)
+        {
+            self.run_git_config_set(&git_exe, GitConfigKey::UserEmail, &clean_email)?;
+        }
 
         Ok(self.check_all(config))
     }
@@ -300,6 +312,17 @@ impl SetupService {
         config: &Config,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<InstallOutcome, UiError> {
+        self.install_item_with_cancel(item_id, config, Arc::new(AtomicBool::new(false)), on_log)
+    }
+
+    /// Shares the cancellation flag with the queue before the runner starts.
+    pub fn install_item_with_cancel(
+        &self,
+        item_id: SetupItemId,
+        config: &Config,
+        cancel: Arc<AtomicBool>,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallOutcome, UiError> {
         let spec = setup_item_spec(item_id);
         if spec.install == InstallMethod::GitIdentityForm {
             return Err(UiError::new(
@@ -308,16 +331,20 @@ impl SetupService {
             ));
         }
 
-        let (cancel, _lease) = self.acquire_install_lease(item_id)?;
+        let _lease = self.acquire_install_lease(item_id, Arc::clone(&cancel))?;
 
-        let step_result = match spec.install {
-            InstallMethod::Winget(package) => {
-                self.run_winget_package(package, self.install_timeout, &cancel, on_log)
+        let step_result = if cancel.load(Ordering::Acquire) {
+            StepRunResult::Cancelled
+        } else {
+            match spec.install {
+                InstallMethod::Winget(package) => {
+                    self.run_winget_package(package, self.install_timeout, &cancel, on_log)
+                }
+                InstallMethod::NpmGlobal { .. } => self.run_npm_gemini(&cancel, on_log),
+                InstallMethod::ReifuRelease => self.run_reifu_install(&cancel, on_log),
+                InstallMethod::RustToolchain => self.run_rust_install(&cancel, on_log),
+                InstallMethod::GitIdentityForm => unreachable!(),
             }
-            InstallMethod::NpmGlobal { .. } => self.run_npm_gemini(&cancel, on_log),
-            InstallMethod::ReifuRelease => self.run_reifu_install(&cancel, on_log),
-            InstallMethod::RustToolchain => self.run_rust_install(&cancel, on_log),
-            InstallMethod::GitIdentityForm => unreachable!(),
         };
 
         // 導入が終わるたびに PATH を取り直してから確かめ直す（005 §3.3・§3.7）。
@@ -377,7 +404,8 @@ impl SetupService {
     fn acquire_install_lease(
         &self,
         item: SetupItemId,
-    ) -> Result<(Arc<AtomicBool>, InstallLease<'_>), UiError> {
+        cancel: Arc<AtomicBool>,
+    ) -> Result<InstallLease<'_>, UiError> {
         let mut guard = self.active.lock().map_err(|_| {
             UiError::new(
                 ErrorCode::StorageFailed,
@@ -391,12 +419,11 @@ impl SetupService {
                 format!("別の項目（{label}）を導入中です"),
             ));
         }
-        let cancel = Arc::new(AtomicBool::new(false));
         *guard = Some(ActiveInstall {
             item,
             cancel: Arc::clone(&cancel),
         });
-        Ok((cancel, InstallLease { slot: &self.active }))
+        Ok(InstallLease { slot: &self.active })
     }
 
     fn run_winget_package(

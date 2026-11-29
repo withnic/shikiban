@@ -413,6 +413,8 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
     let git_name = Arc::new(Mutex::new(Option::<String>::None));
     let git_email = Arc::new(Mutex::new(Option::<String>::None));
     let msvc_installed = Arc::new(AtomicBool::new(false));
+    let git_writes = Arc::new(Mutex::new(Vec::new()));
+    let writes_ref = Arc::clone(&git_writes);
 
     let name_ref = Arc::clone(&git_name);
     let email_ref = Arc::clone(&git_email);
@@ -467,6 +469,7 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
                     && req.args[1] == "--global"
                     && req.args[2] == "user.name"
                 {
+                    writes_ref.lock().unwrap().push(req.args.clone());
                     *name_ref.lock().unwrap() = Some(req.args[3].clone());
                     return Ok(ExecOutput {
                         exit_code: Some(0),
@@ -479,6 +482,7 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
                     && req.args[1] == "--global"
                     && req.args[2] == "user.email"
                 {
+                    writes_ref.lock().unwrap().push(req.args.clone());
                     *email_ref.lock().unwrap() = Some(req.args[3].clone());
                     return Ok(ExecOutput {
                         exit_code: Some(0),
@@ -540,6 +544,34 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
         after_git.git_identity_email.as_deref(),
         Some("alice@users.noreply.github.com")
     );
+
+    let changed = service
+        .set_git_identity(&config, "Bob", "you@example.com")
+        .unwrap();
+    assert_eq!(changed.git_identity_name.as_deref(), Some("Bob"));
+    assert_eq!(
+        changed.git_identity_email.as_deref(),
+        Some("you@example.com")
+    );
+    assert_eq!(
+        *git_writes.lock().unwrap(),
+        [
+            ["config", "--global", "user.name", "Alice"],
+            [
+                "config",
+                "--global",
+                "user.email",
+                "alice@users.noreply.github.com"
+            ],
+            ["config", "--global", "user.name", "Bob"],
+            ["config", "--global", "user.email", "you@example.com"],
+        ]
+    );
+    let unchanged = service
+        .set_git_identity(&config, " Bob ", "you@example.com")
+        .unwrap();
+    assert_eq!(changed, unchanged);
+    assert_eq!(git_writes.lock().unwrap().len(), 4);
 
     // vswhere が MSVC ツールを返すようになると Rust も ok になる
     msvc_installed.store(true, Ordering::SeqCst);
