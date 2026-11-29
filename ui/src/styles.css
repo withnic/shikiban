@@ -1227,3 +1227,8 @@ body {
   text-align: start;
   overflow-wrap: anywhere;
 }
+
+.run-start-blocker {
+  margin: 0;
+  color: var(--warning);
+}

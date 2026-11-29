@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -87,5 +87,26 @@ describe("run phase selection", () => {
     skipCompleted.checked = false;
     skipCompleted.dispatchEvent(new Event("change"));
     expect([resume.checked, skipCompleted.checked]).toEqual([false, false]);
+  });
+});
+
+describe("run start blocker", () => {
+  const base = { implementer: "claude", mode: "same", reviewer: "codex", allowDirty: false, confirmDirty: false };
+
+  it("explains every reason the start button is disabled", () => {
+    expect(runStartBlocker(base)).toBe("");
+    expect(runStartBlocker({ ...base, implementer: "" })).toBe("利用可能な実装担当がいません。");
+    expect(runStartBlocker({ ...base, mode: "other", reviewer: "" })).toBe("別のレビュー担当を選んでください。");
+    expect(runStartBlocker({ ...base, mode: "other", reviewer: "claude" })).toContain("レビュー担当が実装担当と同じです");
+    expect(runStartBlocker({ ...base, mode: "other" })).toBe("");
+    expect(runStartBlocker({ ...base, allowDirty: true })).toContain("確認してください");
+    expect(runStartBlocker({ ...base, allowDirty: true, confirmDirty: true })).toBe("");
+  });
+
+  it("switches to the same reviewer when the implementer becomes the other reviewer", () => {
+    // Codex の枠が切れて、実装担当を「別のレビュー担当」だった Claude に替えた場合。
+    expect(reviewModeAfterImplementerChange("other", "claude", "claude")).toBe("same");
+    expect(reviewModeAfterImplementerChange("other", "agy", "claude")).toBe("other");
+    expect(reviewModeAfterImplementerChange("none", "claude", "claude")).toBe("none");
   });
 });

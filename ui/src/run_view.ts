@@ -54,6 +54,32 @@ export function bindRunPhaseSelection(
   });
 }
 
+export interface RunStartChoice {
+  implementer: string;
+  mode: string;
+  reviewer: string;
+  allowDirty: boolean;
+  confirmDirty: boolean;
+}
+
+/** 「run 開始」を押せない理由。押せるときは空文字。 */
+export function runStartBlocker(choice: RunStartChoice): string {
+  if (!choice.implementer) return "利用可能な実装担当がいません。";
+  if (choice.mode === "other") {
+    if (!choice.reviewer) return "別のレビュー担当を選んでください。";
+    if (choice.reviewer === choice.implementer) {
+      return "レビュー担当が実装担当と同じです。「実装担当と同じ」にするか、別の担当を選んでください。";
+    }
+  }
+  if (choice.allowDirty && !choice.confirmDirty) return "未コミットの変更がある状態で実行することを確認してください。";
+  return "";
+}
+
+/** 実装担当を「別のレビュー担当」と同じものに替えたときは、「実装担当と同じ」に切り替える（結果は同じ担当になる）。 */
+export function reviewModeAfterImplementerChange(mode: string, implementer: string, reviewer: string): string {
+  return mode === "other" && implementer === reviewer ? "same" : mode;
+}
+
 export function showRunDialog(
   project: string,
   runner: RunnerStatus,
@@ -78,8 +104,10 @@ export function showRunDialog(
   const notify = checkbox(defaults.notify);
   const reviewerField = dialogField("別のレビュー担当", reviewer);
   const confirmation = dialogField("未コミットの変更がある状態で実行することを確認しました", confirmDirty);
-  const message = dialogText("pre", implementer.value ? "" : "利用可能な実装担当がいません。");
+  const message = dialogText("pre", "");
   message.setAttribute("role", "alert");
+  const blocker = dialogText("p", "");
+  blocker.className = "run-start-blocker";
 
   let starting = false;
   const start = dialogButton("run 開始", () => {
@@ -113,12 +141,22 @@ export function showRunDialog(
     reviewerField.hidden = !other;
     confirmation.hidden = !allowDirty.checked;
     if (!allowDirty.checked) confirmDirty.checked = false;
-    start.disabled = starting || !implementer.value ||
-      (other && (!reviewer.value || reviewer.value === implementer.value)) ||
-      (allowDirty.checked && !confirmDirty.checked);
+    const reason = runStartBlocker({
+      implementer: implementer.value,
+      mode: mode.value,
+      reviewer: reviewer.value,
+      allowDirty: allowDirty.checked,
+      confirmDirty: confirmDirty.checked,
+    });
+    blocker.textContent = reason;
+    blocker.hidden = reason === "";
+    start.disabled = starting || reason !== "";
     cancel.disabled = starting;
   }
 
+  implementer.addEventListener("change", () => {
+    mode.value = reviewModeAfterImplementerChange(mode.value, implementer.value, reviewer.value);
+  });
   dialog.addEventListener("change", update);
   dialog.addEventListener("cancel", (event) => { if (starting) event.preventDefault(); });
   const footer = document.createElement("footer");
@@ -135,6 +173,7 @@ export function showRunDialog(
     dialogField("未コミットの変更を許可（--allow-dirty）", allowDirty),
     confirmation,
     dialogField("通知（--notify）", notify),
+    blocker,
     message,
     footer,
   );
