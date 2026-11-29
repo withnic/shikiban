@@ -1,6 +1,6 @@
 # reifu CLI 仕様の抜粋（shikiban 用の参照コピー）
 
-> 出典: 兄弟リポジトリ `reifu`（コミット `ff91a30`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
+> 出典: 兄弟リポジトリ `reifu`（コミット `a502e1f`、2026-11-29）の `docs/design/02_data_modeling.md` §6・§7・「コンパニオン API のレスポンス」・「`RunEvent` の NDJSON スキーマ」、`HOWTO.md` §7、`internal/model`。
 >
 > エージェントはプロジェクト外（`../reifu`）を読めない（Antigravity のヘッドレス実行では自動拒否されてランが止まる）ため、必要な部分をここに写している。reifu が更新されたら人が取り直す。エージェントはこのファイルを編集しない。
 
@@ -32,7 +32,7 @@
 | `link [dir]` | `--mode <mode>` / `--check` / `--force` |
 | `sync [dir]` | `--import` / `--force` / `--create` / `--no-hooks` / `--dry-run` |
 | `status [dir]` | `--quiet` / `--json` |
-| `run [dir]` | `--implementer <agent>` / `--reviewer <agent>` / `--phase <name>` / `--from <name>` / `--no-review` / `--no-commit` / `--allow-dirty` / `--resume` / `--skip-completed` / `--timeout <dur>` / `--notify[=mode]` / `--dry-run` / `--json` / `--stream-json` / `--cancel-on-stdin-eof` |
+| `run [dir]` | `--implementer <agent>` / `--reviewer <agent>` / `--phase <name>` / `--from <name>` / `--no-review` / `--no-commit` / `--allow-dirty` / `--resume` / `--skip-completed` / `--timeout <dur>` / `--notify[=mode]` / `--on-finish <command>` / `--dry-run` / `--json` / `--stream-json` / `--cancel-on-stdin-eof` |
 
 `--skip-completed` と `--phase`・`--from`・`--resume` はそれぞれ排他（併用は Exit 1）。
 
@@ -53,6 +53,14 @@
 
 * `reifu phase list [dir] [--json]`: 各フェーズの `status`（`completed` / `pending`）・`decided_by`（`ledger` / `run` / `none`）・`at`・`run_id`。台帳にあって今のファイルがない名前は `orphans`。
 * `reifu phase mark|unmark <name>... [--dir <dir>] [--no-commit] [--dry-run] [--json]`: 台帳に `completed` / `pending` を手で書き、既定では台帳のファイルだけを `chore(phase): mark completed|pending <name>, ...` でコミットする。知らない名前やランの実行中は Exit 1。
+
+### 2.3 `run --on-finish`
+
+* ランが終わったとき（完了・失敗・停止・中止・タイムアウト・実行するフェーズなし）に 1 回だけコマンドを実行する。指定は `--on-finish <command>` → 環境変数 `REIFU_ON_FINISH` の順。`--on-finish=""` で打ち消す。`.reifu.jsonc` には書けない。
+* 実行は、ランの状態の保存と `--stream-json` の終端イベント（`run_completed` / `run_failed`）・`--json` の結果の書き出しのあと。コンパニオンが終端イベントを受け取るのは遅れない。
+* コマンドはシェルを通さず空白で分ける（`"` で囲む・`\"`）。作業ディレクトリはプロジェクトのルート。上限 60 秒。出力は reifu の標準エラーに流れ、標準出力には混ざらない。失敗しても reifu の終了コードは変わらない。
+* 環境変数 `REIFU_RUN_ID` / `REIFU_RUN_STATUS`（`completed` / `failed` / `blocked`）/ `REIFU_ROOT` / `REIFU_COMPLETED` / `REIFU_TOTAL` / `REIFU_EXIT_CODE` と、標準入力の JSON（`schema_version: 1`・`event: "run_finished"`・`run_id`・`root`・`status`・`exit_code`・`error`・`started_at`・`finished_at`・`completed`・`total`・`phases[]`）を渡す。
+* エージェントの子プロセスには `REIFU_ON_FINISH` を渡さない。
 
 エージェント名（`--implementer` / `--reviewer`）の規則: `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`。内蔵は `claude` / `codex` / `gemini` / `agy`（別名 `antigravity`）。
 
