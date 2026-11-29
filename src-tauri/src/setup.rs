@@ -289,6 +289,8 @@ impl SetupManager {
                 state.finished = false;
                 state.failed = false;
                 state.start_next(&self.service);
+                // 裏のインストーラーで全件を見送ったときも、drain と同じく完了として扱う。
+                state.finished = state.active.is_none();
             }
             state.publish(emit);
         }
@@ -1593,6 +1595,50 @@ mod tests {
         let checked = manager.recheck(&config, |_| {}).unwrap();
         assert_eq!(checked.report.background_installer_notice, None);
         assert_eq!(scans.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn enqueue_marks_the_queue_finished_when_every_item_is_skipped_for_a_background_installer() {
+        use shikiban_infra::setup::ProcessEntry;
+        use SetupItemId::{Git, Reifu};
+
+        let tmp = tempdir().unwrap();
+        let env = Arc::new(StubEnv::from_root(tmp.path()));
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("winget.exe"), []).unwrap();
+        env.set("PATH", bin.display().to_string());
+        let runner = Arc::new(FakeRunner {
+            on_stream: Box::new(|req, _, _| panic!("unexpected install: {:?}", req.args)),
+        });
+        let service = SetupService::with_deps(
+            env,
+            Arc::new(StubRegistry::new()),
+            Arc::new(FailingHttp),
+            runner,
+        )
+        .with_process_list(|| {
+            Some(vec![ProcessEntry {
+                name: "rustup-init.exe".into(),
+                parent_pid: 0,
+            }])
+        });
+        let manager = SetupManager::with_service(Arc::new(service));
+        let config = Config::default();
+        let notice =
+            "前の導入が裏で続いています（rustup-init.exe）。終わってから『再確認』してください";
+
+        assert!(!manager.enqueue(None, &config, |_| {}).unwrap());
+        let state = manager.snapshot_state().unwrap().unwrap();
+        assert_eq!(state.installing_item, None);
+        assert!(state.queue.is_empty());
+        assert!(state.finished);
+        assert!(!state.failed);
+        for id in [Git, Reifu] {
+            let row = state.report.items.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(row.status, SetupItemStatus::Missing);
+            assert_eq!(row.reason.as_deref(), Some(notice));
+        }
     }
 
     #[test]
