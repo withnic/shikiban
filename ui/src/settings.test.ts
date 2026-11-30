@@ -3,7 +3,7 @@ import { detectExecutables, onExecutablesDetected, type ConfigResponse, type Set
 import { executableSection, showSettings, validateSettings } from "./settings";
 
 const settings: SettingsInput = {
-  general: { reifu_path: "", git_path: "", launcher: "console", workspace_dirs: [] },
+  general: { reifu_path: "", git_path: "", launcher: "console", workspace_dirs: [], show_details: false },
   tree: { hidden: [".git"] },
   enabled_agents: ["codex"],
   enabled_editors: ["zed"],
@@ -110,7 +110,7 @@ it("checks for updates in settings and opens setup", async () => {
     const response: ConfigResponse = {
       config: {
         version: 1,
-        general: { reifu_path: "", git_path: "", launcher: "windows_terminal", workspace_dirs: [] },
+        general: { reifu_path: "", git_path: "", launcher: "windows_terminal", workspace_dirs: [], show_details: false },
         tree: { hidden: [".git"] },
         prompts: { phase0: "p0", add_feature: "af", investigate: "investigate" },
         agents: [],

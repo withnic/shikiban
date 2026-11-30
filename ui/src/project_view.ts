@@ -257,6 +257,9 @@ export function renderProjectView(
   reifuSlot.className = "project-reifu-slot";
   container.appendChild(reifuSlot);
 
+  // ファイルツリーは詳細を表示するとき（プロモード）だけ出す（仕様 019）。
+  if (config === null || !config.general.show_details) return;
+
   // ファイルツリーセクション
   const treeSection = document.createElement("section");
   treeSection.className = "tree-section";

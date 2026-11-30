@@ -86,9 +86,8 @@ pub fn determine_stage(input: &StageInput<'_>) -> Option<StageInfo> {
         return Some(StageInfo {
             stage: Stage::Running,
             label: "実装中".to_string(),
-            description:
-                "このアプリで reifu run を実行中です。進み具合を確認するか、必要なら中止できます。"
-                    .to_string(),
+            description: "このアプリで reifu run を実行中です。進み具合は下のランの欄に出ます。"
+                .to_string(),
             action: NextActionKind::CancelRun,
             action_label: "中止".to_string(),
             resume_recommended: false,

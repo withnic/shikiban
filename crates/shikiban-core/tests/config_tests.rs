@@ -65,6 +65,7 @@ fn defaults_match_design_spec() {
     assert_eq!(cfg.general.git_path, "");
     assert_eq!(cfg.general.launcher, LauncherKind::WindowsTerminal);
     assert!(cfg.general.workspace_dirs.is_empty());
+    assert!(!cfg.general.show_details);
     assert_eq!(
         cfg.tree.hidden,
         vec![".git", "node_modules", "target", ".reifu"]
@@ -515,6 +516,7 @@ fn serialize_and_parse_round_trip() {
     custom.general.reifu_path = r"C:\Tools\reifu.exe".to_string();
     custom.general.launcher = LauncherKind::Console;
     custom.general.workspace_dirs = vec![r"C:\Users\me\projects".to_string()];
+    custom.general.show_details = true;
     custom.tree.hidden.push("dist".to_string());
     custom.prompts.phase0 = "Custom phase0 prompt".to_string();
     custom.agents[0].enabled = false;

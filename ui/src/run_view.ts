@@ -272,6 +272,106 @@ export function formatRunProgress(progress: RunUpdate["progress"]): string {
   ].filter(Boolean).join(" · ");
 }
 
+export type FlowState = "done" | "active" | "todo" | "failed" | "stopped";
+
+export interface RunFlow {
+  title: string;
+  nodes: { label: string; agent: string | null; state: FlowState }[];
+  /** nodes[i] から nodes[i + 1] への矢印。flowing は動いている矢印。 */
+  arrows: { state: "done" | "flowing" | "todo" | "stopped"; note: string | null }[];
+  /** 読み上げ用の一文。 */
+  summary: string;
+}
+
+/**
+ * 今のフェーズの流れ（実装 → レビュー → 次のフェーズか完了）を組み立てる（仕様 019）。
+ * 実行計画（--dry-run）やフェーズがまだないときは null。
+ */
+export function buildRunFlow(progress: RunUpdate["progress"], running: boolean): RunFlow | null {
+  if (progress.result === "planned" || progress.phase === null) return null;
+  const index = progress.phases.findIndex(([name]) => name === progress.phase);
+  const next = index >= 0 ? progress.phases[index + 1]?.[0] : undefined;
+  const nodes: RunFlow["nodes"] = [{ label: "実装", agent: progress.implementer || null, state: "todo" }];
+  if (!progress.no_review) nodes.push({ label: "レビュー", agent: progress.reviewer || null, state: "todo" });
+  nodes.push({ label: next ?? "完了", agent: null, state: "todo" });
+  const arrows: RunFlow["arrows"] = nodes.slice(1).map(() => ({ state: "todo", note: null }));
+
+  const step = progress.step ?? "";
+  const phaseDone = index >= 0 && progress.phases[index]![1] === "completed";
+  // 今いる箱。実装は 0、レビューは 1、フェーズが終わったら最後の箱。
+  let at = phaseDone || progress.result === "completed" ? nodes.length - 1
+    : step.startsWith("review") && !progress.no_review ? 1
+    : step.startsWith("implement") ? 0
+    : -1;
+  if (at === -1 && running) at = 0;
+  if (at >= 0) {
+    if (progress.agent && at < nodes.length - 1) nodes[at]!.agent = progress.agent;
+    for (let i = 0; i < at; i++) {
+      nodes[i]!.state = "done";
+      arrows[i]!.state = "done";
+    }
+    const stopped = progress.result !== null || !running;
+    if (at === nodes.length - 1) {
+      nodes[at]!.state = "done";
+    } else if (!stopped) {
+      nodes[at]!.state = "active";
+      arrows[at]!.state = "flowing";
+      if (step.endsWith("_gate")) {
+        arrows[at]!.note = progress.gate_attempt ? `検査中（${progress.gate_attempt} 回目）` : "検査中";
+      } else if (step.endsWith("_gate_fix")) {
+        arrows[at]!.note = "検査の直し";
+      }
+    } else {
+      nodes[at]!.state = progress.result === "canceled" || progress.result === null ? "stopped" : "failed";
+      arrows[at]!.state = "stopped";
+    }
+  }
+
+  const position = progress.phase_total ? `フェーズ ${progress.phase_index} / ${progress.phase_total}` : "";
+  const title = [position, progress.phase].filter(Boolean).join("  ");
+  const current = nodes.find((node) => node.state === "active");
+  const summary = current
+    ? `${title}: ${current.label}中${current.agent ? `（${current.agent}）` : ""}。この後は${nodes[nodes.indexOf(current) + 1]!.label}`
+    : title;
+  return { title, nodes, arrows, summary };
+}
+
+function renderRunFlow(flow: RunFlow, progress: RunUpdate["progress"]): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "run-flow";
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", flow.summary);
+  const title = dialogText("div", flow.title);
+  title.className = "run-flow-title";
+  title.append(dialogText("span", `${Math.floor(progress.elapsed_ms / 1000)} 秒`));
+  const steps = document.createElement("div");
+  steps.className = "run-flow-steps";
+  for (const [i, node] of flow.nodes.entries()) {
+    const box = document.createElement("div");
+    box.className = `flow-node flow-${node.state}`;
+    if (node.state === "active") box.setAttribute("aria-current", "step");
+    const mark = { done: "✓", active: "●", todo: "", failed: "✕", stopped: "■" }[node.state];
+    box.append(dialogText("span", `${mark ? `${mark} ` : ""}${node.label}`));
+    if (node.agent) box.append(dialogText("small", node.agent));
+    steps.append(box);
+    const arrow = flow.arrows[i];
+    if (arrow) {
+      const line = document.createElement("div");
+      line.className = `flow-arrow flow-arrow-${arrow.state}`;
+      line.setAttribute("aria-hidden", "true");
+      if (arrow.note) {
+        const note = dialogText("span", arrow.note);
+        note.className = "flow-note";
+        if (progress.gate_command) note.title = progress.gate_command;
+        line.append(note);
+      }
+      steps.append(line);
+    }
+  }
+  box.append(title, steps);
+  return box;
+}
+
 export function renderRunView(
   slot: HTMLElement,
   update: RunUpdate | undefined,
@@ -298,7 +398,8 @@ export function renderRunView(
     cancelButton.disabled = canceling;
     header.append(cancelButton);
   }
-  card.append(header, dialogText("p", formatRunProgress(progress)));
+  const flow = buildRunFlow(progress, running);
+  card.append(header, flow ? renderRunFlow(flow, progress) : dialogText("p", formatRunProgress(progress)));
   if (progress.last_heartbeat) {
     const date = new Date(progress.last_heartbeat);
     card.append(dialogText("p", `最終ハートビート ${date.toLocaleTimeString("ja-JP")}`));

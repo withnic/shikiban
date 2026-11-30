@@ -736,6 +736,30 @@ fn parses_agent_trust_and_the_trust_report() {
 }
 
 #[test]
+fn reads_a_run_without_review_from_the_state() {
+    use serde_json::json;
+    let mut progress = RunProgress::default();
+    progress.apply(&progress_event(
+        "run_started",
+        json!({"state": progress_state()}),
+    ));
+    assert!(!progress.no_review);
+    let mut state = progress_state();
+    state["no_review"] = json!(true);
+    progress.apply(&progress_event("run_started", json!({"state": state})));
+    assert!(progress.no_review);
+    let shown = serde_json::to_value(&progress).unwrap();
+    assert_eq!(
+        (
+            &shown["implementer"],
+            &shown["reviewer"],
+            &shown["no_review"]
+        ),
+        (&json!("codex"), &json!("claude"), &json!(true))
+    );
+}
+
+#[test]
 fn inserts_a_log_heading_when_the_phase_step_or_agent_changes() {
     use serde_json::json;
     let mut progress = RunProgress::default();

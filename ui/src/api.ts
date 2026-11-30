@@ -11,6 +11,8 @@ export interface GeneralConfig {
   git_path: string;
   launcher: LauncherKind;
   workspace_dirs: string[];
+  /** 詳細を表示する（プロモード、仕様 019）。オフのときはファイルツリーを出さない。 */
+  show_details: boolean;
 }
 
 export interface TreeConfig {
@@ -499,6 +501,10 @@ export interface RunUpdate {
     secret_scan?: SecretScanFailure | null;
     result: "planned" | "completed" | "blocked" | "failed" | "canceled" | "timed_out" | null;
     error: string | null;
+    implementer?: string;
+    reviewer?: string;
+    /** レビューなしのラン。進み具合の図からレビューを外す。 */
+    no_review?: boolean;
   };
 }
 

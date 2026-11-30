@@ -44,6 +44,7 @@ reifu_path = ""                  # 空なら reifu.exe を自動検出する
 git_path = ""                    # 空なら git.exe を自動検出する
 launcher = "windows_terminal"    # windows_terminal | console
 workspace_dirs = []              # 例: ['C:\Users\me\projects']。直下だけを見る
+show_details = false             # 詳細を表示する（プロモード、仕様 019）。オフならファイルツリーを出さない
 
 [tree]
 hidden = [".git", "node_modules", "target", ".reifu"]   # 名前の完全一致で隠す
@@ -186,13 +187,13 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 
 ### 4.2 段階の判定（`Stage`）
 
-上から順に最初に当てはまるものにする。入力は `status --json`・Git の状態・アプリで実行中のランの有無。
+上から順に最初に当てはまるものにする。入力は `status --json`・Git の状態・アプリで実行中のランの有無。段階の欄はバッジ・説明・ボタンだけを出し、「次: <ボタン名>」は出さない（仕様 019）。
 
 | 段階 | 条件 | 次にやること（表示とボタン） |
 | :---- | :---- | :---- |
 | `not_reifu` | `.reifu.jsonc` がない | 「reifu を導入」 |
 | `no_git` | `runner.git_repo = false` | 「Git を初期化」 |
-| `running` | このアプリでランを実行中 | 進み具合を表示、「中止」 |
+| `running` | このアプリでランを実行中 | ボタンなし。進み具合と「中止」はランの欄に出す（仕様 019） |
 | `blocked` | `runner.blocked = true`、または `latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
 | `design_pending` | `runner.phases` が空 | 「Phase 0 開始」 |
 | `uncommitted` | `runner.git_dirty = true` | 「設計をコミット」（フェーズ以外の変更があっても同じボタン。一覧で確認できる） |
@@ -217,7 +218,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `status` は他の操作と並行して実行してよい（読み取りのみ）。
 * ランの中止は reifu の stdin パイプを閉じて行う（`--cancel-on-stdin-eof`）。10 秒たっても終わらなければプロセスを強制終了する。
 * 実行中のランがある状態でウィンドウを閉じようとしたら確認ダイアログを出す。「ランを中止して終了」で全ランの stdin を閉じ、最長 10 秒待つ。期限に達したら残っている reifu プロセスを強制終了する。
-* ランの表示状態は NDJSON から作る。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`step_started` と、`log` の出どころ（フェーズ・ステップ・担当）が変わったときに `── <phase> / <step> / <agent> ──`（担当がなければ `── <phase> / <step> ──`）の見出しを 1 行挟む（仕様 018）。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
+* ランの表示状態は NDJSON から作る。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`step_started` と、`log` の出どころ（フェーズ・ステップ・担当）が変わったときに `── <phase> / <step> / <agent> ──`（担当がなければ `── <phase> / <step> ──`）の見出しを 1 行挟む（仕様 018）。開始時の `state` の `implementer`・`reviewer`・`no_review` も持ち、UI は今のフェーズの流れ（実装 → レビュー → 次のフェーズか「完了」）を矢印の図で出す（仕様 019）。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
 
 ## 5. エラー方針・終了コード
 

@@ -517,7 +517,7 @@ function renderDetail(project: ProjectListItem | null): void {
     void refreshProjectStatus(project.path, true);
 
     const rootKey = normalizePathKey(project.path);
-    if (!treeState.listings.has(rootKey) && !treeState.loading.has(rootKey)) {
+    if (currentConfig?.general.show_details && !treeState.listings.has(rootKey) && !treeState.loading.has(rootKey)) {
       void loadDirForProject(project.path, project.path);
     }
   }

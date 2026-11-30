@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import type { RunUpdate } from "./api";
+import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -42,6 +43,79 @@ it("formats the active phase, step, agent and elapsed time", () => {
     result: null,
     error: null,
   })).toBe("フェーズ 2 / 2 · 02 · review_commit · claude · 3 秒");
+});
+
+describe("run flow", () => {
+  const progress = (over: Partial<RunUpdate["progress"]> = {}): RunUpdate["progress"] => ({
+    phases: [["03_list", "completed"], ["04_alerts", "implementing"], ["05_sync", "pending"]],
+    phase: "04_alerts",
+    phase_index: 2,
+    phase_total: 3,
+    step: "implement",
+    agent: "claude",
+    elapsed_ms: 12000,
+    last_heartbeat: null,
+    logs: [],
+    result: null,
+    error: null,
+    implementer: "claude",
+    reviewer: "codex",
+    ...over,
+  });
+  const states = (flow: ReturnType<typeof buildRunFlow>) => ({
+    nodes: flow?.nodes.map((n) => `${n.label}:${n.state}`),
+    arrows: flow?.arrows.map((a) => a.note ? `${a.state}:${a.note}` : a.state),
+  });
+
+  it("flows from the active step toward the next phase", () => {
+    const flow = buildRunFlow(progress(), true);
+    expect(states(flow)).toEqual({
+      nodes: ["実装:active", "レビュー:todo", "05_sync:todo"],
+      arrows: ["flowing", "todo"],
+    });
+    expect(flow?.title).toBe("フェーズ 2 / 3  04_alerts");
+    expect(flow?.nodes.map((n) => n.agent)).toEqual(["claude", "codex", null]);
+    expect(flow?.summary).toBe("フェーズ 2 / 3  04_alerts: 実装中（claude）。この後はレビュー");
+  });
+
+  it("points the last phase at completion and notes the gate on the arrow", () => {
+    const flow = buildRunFlow(progress({
+      phases: [["04_alerts", "reviewing"]], phase_index: 1, phase_total: 1,
+      step: "review_gate", agent: null, gate_attempt: 2, gate_command: "npm test",
+    }), true);
+    expect(states(flow)).toEqual({
+      nodes: ["実装:done", "レビュー:active", "完了:todo"],
+      arrows: ["done", "flowing:検査中（2 回目）"],
+    });
+    expect(states(buildRunFlow(progress({ step: "implement_gate_fix" }), true)).arrows)
+      .toEqual(["flowing:検査の直し", "todo"]);
+  });
+
+  it("leaves out the review when the run has none", () => {
+    expect(states(buildRunFlow(progress({ no_review: true }), true))).toEqual({
+      nodes: ["実装:active", "05_sync:todo"],
+      arrows: ["flowing"],
+    });
+  });
+
+  it("stops the arrows when the run fails, is canceled or finishes", () => {
+    expect(states(buildRunFlow(progress({ step: "review", result: "failed" }), false))).toEqual({
+      nodes: ["実装:done", "レビュー:failed", "05_sync:todo"],
+      arrows: ["done", "stopped"],
+    });
+    expect(states(buildRunFlow(progress({ result: "canceled" }), false)).nodes)
+      .toEqual(["実装:stopped", "レビュー:todo", "05_sync:todo"]);
+    expect(states(buildRunFlow(progress({
+      phases: [["04_alerts", "completed"]], phase_index: 1, phase_total: 1, step: "review", result: "completed",
+    }), false))).toEqual({
+      nodes: ["実装:done", "レビュー:done", "完了:done"],
+      arrows: ["done", "done"],
+    });
+  });
+
+  it("has no flow for a plan", () => {
+    expect(buildRunFlow(progress({ result: "planned" }), false)).toBeNull();
+  });
 });
 
 it("labels gate steps with the command and attempt", () => {

@@ -98,7 +98,7 @@ function buildActionButton(
   stage: StageInfo,
   selectedAgent: AgentDef | null,
   status: ProjectStatusResponse,
-): StageActionButton {
+): StageActionButton | null {
   switch (stage.action) {
     case "start_phase0":
     case "start_add_feature": {
@@ -154,7 +154,8 @@ function buildActionButton(
         disabledReason: !status.reifu_available ? "reifu が見つかりません" : !status.git_available ? "Git が見つかりません" : null,
       };
     case "cancel_run":
-      return { kind: stage.action, label: stage.action_label, enabled: true, promptKind: null, disabledReason: null };
+      // 中止はランの欄（進み具合の図の横）にある（仕様 019）。
+      return null;
   }
 }
 
@@ -425,7 +426,7 @@ export function renderStageSlot(
 
   const card = document.createElement("section");
   card.className = `stage-card stage-tone-${vm.badgeTone}`;
-  card.setAttribute("aria-label", "プロジェクトの段階と次にやること");
+  card.setAttribute("aria-label", "プロジェクトの段階");
 
   if (vm.stage === null) {
     const row = document.createElement("div");
@@ -467,11 +468,7 @@ export function renderStageSlot(
   badge.className = `badge stage-badge stage-badge-${vm.badgeTone}`;
   badge.textContent = vm.stage.label;
 
-  const nextLabel = document.createElement("span");
-  nextLabel.className = "stage-next-title";
-  nextLabel.textContent = `次: ${vm.stage.action_label}`;
-
-  left.append(badge, nextLabel);
+  left.append(badge);
 
   const controls = document.createElement("div");
   controls.className = "stage-controls";
@@ -496,13 +493,16 @@ export function renderStageSlot(
     controls.appendChild(btn);
   }
 
-  const refreshBtn = document.createElement("button");
-  refreshBtn.type = "button";
-  refreshBtn.className = "btn";
-  refreshBtn.textContent = vm.loading ? "更新中..." : "更新";
-  refreshBtn.disabled = vm.loading;
-  refreshBtn.addEventListener("click", () => callbacks.onRefreshStatus());
-  controls.appendChild(refreshBtn);
+  // 実行中は状態がランの欄で更新されるので、読み直しのボタンは出さない（仕様 019）。
+  if (vm.stage.stage !== "running") {
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "btn";
+    refreshBtn.textContent = vm.loading ? "更新中..." : "更新";
+    refreshBtn.disabled = vm.loading;
+    refreshBtn.addEventListener("click", () => callbacks.onRefreshStatus());
+    controls.appendChild(refreshBtn);
+  }
 
   topRow.append(left, controls);
   card.appendChild(topRow);

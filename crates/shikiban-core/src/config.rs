@@ -28,6 +28,9 @@ pub struct General {
     pub git_path: String,
     pub launcher: LauncherKind,
     pub workspace_dirs: Vec<String>,
+    /// 詳細を表示する（プロモード、仕様 019）。オフのときはファイルツリーを出さない。
+    #[serde(default)]
+    pub show_details: bool,
 }
 
 impl Default for General {
@@ -37,6 +40,7 @@ impl Default for General {
             git_path: String::new(),
             launcher: LauncherKind::WindowsTerminal,
             workspace_dirs: Vec::new(),
+            show_details: false,
         }
     }
 }
@@ -217,6 +221,7 @@ struct RawGeneral {
     git_path: Option<String>,
     launcher: Option<LauncherKind>,
     workspace_dirs: Option<Vec<String>>,
+    show_details: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -287,6 +292,10 @@ pub fn parse_config(text: &str, probe: &dyn FsProbe) -> Result<Config, ConfigErr
             .general
             .workspace_dirs
             .unwrap_or(defaults.general.workspace_dirs),
+        show_details: raw
+            .general
+            .show_details
+            .unwrap_or(defaults.general.show_details),
     };
     let tree = Tree {
         hidden: raw.tree.hidden.unwrap_or(defaults.tree.hidden),

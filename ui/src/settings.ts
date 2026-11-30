@@ -169,6 +169,9 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void,
     launcher.value = config.general.launcher;
     const reifu = input(config.general.reifu_path);
     const git = input(config.general.git_path);
+    const details = document.createElement("input");
+    details.type = "checkbox";
+    details.checked = config.general.show_details;
     const hidden = document.createElement("textarea");
     hidden.rows = 4;
     hidden.value = config.tree.hidden.join("\n");
@@ -181,6 +184,7 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void,
     form.className = "settings-fields";
     form.append(workspace, dialogField("起動先", launcher), dialogField("reifu のパス（空欄は自動検出）", reifu),
       dialogField("Git のパス（空欄は自動検出）", git),
+      dialogField("詳細を表示する（ファイルツリーなど）", details),
       dialogField("ツリーで隠す名前（1 行に 1 件）", hidden), agents.group, limitsSection(dialog), editors.group);
 
     const save = dialogButton("保存", () => {
@@ -190,6 +194,7 @@ export function showSettings(response: ConfigResponse, onOpenSetup?: () => void,
           git_path: git.value.trim(),
           launcher: launcher.value === "console" ? "console" : "windows_terminal",
           workspace_dirs: paths,
+          show_details: details.checked,
         },
         tree: { hidden: hidden.value.split("\n").filter((line) => line.length > 0) },
         enabled_agents: agents.enabled(),

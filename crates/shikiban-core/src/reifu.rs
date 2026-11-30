@@ -951,6 +951,8 @@ pub struct RunProgress {
     pub error: Option<String>,
     implementer: String,
     reviewer: String,
+    /// レビューなしのラン（`--no-review`）。進み具合の図からレビューを外す（仕様 019）。
+    pub no_review: bool,
     /// 最後に挟んだログの見出し（`── phase / step / agent ──`）。
     #[serde(skip)]
     log_heading: Option<String>,
@@ -1001,6 +1003,7 @@ impl RunProgress {
             self.phase_total = self.phases.len() as u32;
             self.implementer.clone_from(&state.implementer);
             self.reviewer.clone_from(&state.reviewer);
+            self.no_review = state.no_review;
             if matches!(event.event_type, RunStarted | RunPlan) {
                 self.phase_index = self
                     .phases

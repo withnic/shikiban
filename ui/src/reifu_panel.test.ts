@@ -148,6 +148,18 @@ describe("buildStageViewModel", () => {
     expect(vmNoAgent.actionButton?.disabledReason).toContain("エージェント");
   });
 
+  it("leaves the cancel button to the run card while running", () => {
+    const running = {
+      stage: "running",
+      label: "実装中",
+      description: "",
+      action: "cancel_run",
+      action_label: "中止",
+      resume_recommended: false,
+    } as const;
+    expect(buildStageViewModel(makeResponse({ stage: running }), agentWithPrompt, false).actionButton).toBeNull();
+  });
+
   it("enables stage actions when their tools are available", () => {
     const stages: StageInfo[] = [
       {
@@ -189,14 +201,6 @@ describe("buildStageViewModel", () => {
         action: "resume_run",
         action_label: "run を再開（--resume）",
         resume_recommended: true,
-      },
-      {
-        stage: "running",
-        label: "実装中",
-        description: "",
-        action: "cancel_run",
-        action_label: "中止",
-        resume_recommended: false,
       },
     ];
 
