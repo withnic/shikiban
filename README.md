@@ -170,7 +170,17 @@ npm run tauri build -- --config src-tauri/tauri.local-build.json # ローカル�
 
 ### リリース
 
-`src-tauri/tauri.conf.json` の `version` と同じタグ（例: `v0.1.0`）を push すると、GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）が NSIS インストーラーをビルドし、Tauri 更新用の署名 `.sig`、`latest.json`、これらを含む `checksums.txt` と一緒に Releases に載せます。署名用の GitHub Secrets は CI のビルド時だけ使います。`Cargo.toml` の `version` と `package.json` の `version` も合わせてください。
+`src-tauri/tauri.conf.json` の `version` と同じタグ（例: `v0.1.0`）を push すると、GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）が NSIS インストーラーをビルドし、Tauri 更新用の署名 `.sig`、`latest.json`、これらを含む `checksums.txt` と一緒に Releases に載せます。署名用の GitHub Secrets は CI のビルド時だけ使います。
+
+版上げからタグの push までは `scripts\release.ps1` で行います。`main` で変更のない状態から実行すると、`Cargo.toml`・`package.json`・`src-tauri/tauri.conf.json` の版を上げ、`Cargo.lock`・`package-lock.json`・`THIRD_PARTY_LICENSES.md` を作り直してコミットし、タグを付けます。push の前に確認を求めます。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1          # 0.1.7 → 0.1.8
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1 minor    # 0.1.7 → 0.2.0（major・0.2.0 のような指定もできる）
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -DryRun  # 何も変えずに、上げる版と前のタグからのコミットを出す
+```
+
+`-NoPush` を付けると、コミットとタグだけを作って push しません。
 
 依存ライブラリを変えたら（`Cargo.lock` か `package-lock.json` が変わったら）、`scripts\third-party-licenses.ps1` で `THIRD_PARTY_LICENSES.md` を作り直してコミットしてください。古いままだとリリースのワークフローが止まります。初回は cargo-about を `target\tools` に入れます。
 
