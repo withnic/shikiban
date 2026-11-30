@@ -14,6 +14,9 @@ import {
 } from "./first_run_setup";
 import {
   type AgentDef,
+  type ProjectCommand,
+  projectCommands,
+  runProjectCommand,
   type UpdateNotices,
   type UpdateProduct,
   applyUpdate,
@@ -58,6 +61,7 @@ import {
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { showPhase0Dialog } from "./phase0_dialog";
+import { projectCommandToast, renderProjectCommands } from "./project_commands";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
@@ -503,6 +507,7 @@ function renderDetail(project: ProjectListItem | null): void {
     rerenderStageSlotOnly();
     rerenderReifuPanelOnly();
     rerenderRunOnly();
+    rerenderProjectCommandsOnly();
     void refreshProjectStatus(project.path, true);
 
     const rootKey = normalizePathKey(project.path);
@@ -565,8 +570,34 @@ async function refreshProjectStatus(
         rerenderStageSlotOnly();
         rerenderReifuPanelOnly();
       }
+      void refreshProjectCommands(projectPath);
     }
   }
+}
+
+/** プロジェクトごとの「作ったプログラム」のボタン（016）。段階を読み直すたびに読み直す。 */
+const projectCommandsCache = new Map<string, ProjectCommand[]>();
+
+async function refreshProjectCommands(projectPath: string): Promise<void> {
+  let commands: ProjectCommand[] = [];
+  try {
+    commands = await projectCommands(projectPath);
+  } catch {
+    // 選択が変わった・読めないときは出さない。
+  }
+  projectCommandsCache.set(normalizePathKey(projectPath), commands);
+  if (isCurrentProject(projectPath)) rerenderProjectCommandsOnly();
+}
+
+function rerenderProjectCommandsOnly(): void {
+  const slot = document.getElementById("project-commands-slot");
+  const project = getSelectedProject();
+  if (slot === null || project === null) return;
+  renderProjectCommands(slot, projectCommandsCache.get(normalizePathKey(project.path)) ?? [], (step) => {
+    void runProjectCommand(project.path, step)
+      .then((res) => showToast(toastContainer, projectCommandToast(res.name), "info"))
+      .catch((err: unknown) => showToast(toastContainer, formatError(err).text, "error"));
+  });
 }
 
 function matchesReportProject(reportRoot: string, projectPath: string): boolean {

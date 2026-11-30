@@ -1,6 +1,8 @@
 use shikiban_core::config::{AgentDef, EditorDef, LauncherKind, Prompts};
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::launch::{plan_agent, plan_editor, LaunchError, LaunchMode, PromptKind};
+use shikiban_core::launch::{
+    plan_agent, plan_editor, plan_project_command, LaunchError, LaunchMode, PromptKind,
+};
 
 fn claude_agent() -> AgentDef {
     AgentDef {
@@ -539,4 +541,87 @@ fn prompt_kind_only_accepts_known_variants() {
             "arbitrary prompt string must be rejected: {invalid}"
         );
     }
+}
+
+#[test]
+fn plan_project_command_keeps_the_terminal_open_in_the_project() {
+    let args = vec!["start".to_string()];
+    let npm = r"C:\Program Files\nodejs\npm.cmd";
+    let root = r"C:\work\demo";
+    let plan = plan_project_command(
+        "demo: 起動",
+        npm,
+        &args,
+        root,
+        LauncherKind::WindowsTerminal,
+        true,
+    )
+    .expect("wt plan");
+    assert_eq!(plan.program, "wt.exe");
+    assert_eq!(plan.mode, LaunchMode::WindowsTerminal);
+    assert_eq!(plan.cwd, root);
+    assert_eq!(
+        plan.args,
+        vec![
+            "-w",
+            "0",
+            "new-tab",
+            "--title",
+            "demo: 起動",
+            "-d",
+            root,
+            "cmd.exe",
+            "/d",
+            "/k",
+            npm,
+            "start"
+        ]
+    );
+
+    let console = plan_project_command(
+        "demo: 起動",
+        npm,
+        &args,
+        root,
+        LauncherKind::WindowsTerminal,
+        false,
+    )
+    .expect("console plan");
+    assert_eq!(console.program, "cmd.exe");
+    assert_eq!(console.mode, LaunchMode::Console);
+    assert_eq!(console.args, vec!["/d", "/k", npm, "start"]);
+    let console = plan_project_command("demo: 起動", npm, &args, root, LauncherKind::Console, true)
+        .expect("console launcher");
+    assert_eq!(console.mode, LaunchMode::Console);
+}
+
+#[test]
+fn plan_project_command_rejects_cmd_unsafe_values_and_bad_paths() {
+    let npm = r"C:\nodejs\npm.cmd";
+    let root = r"C:\work\demo";
+    for args in [
+        vec!["start&calc".to_string()],
+        vec!["\"x\"".to_string()],
+        vec!["%PATH%".to_string()],
+    ] {
+        let err = plan_project_command("demo", npm, &args, root, LauncherKind::Console, false)
+            .expect_err("unsafe arg");
+        assert!(matches!(err, LaunchError::UnsafeArgument(_)), "{err:?}");
+    }
+    let err = plan_project_command(
+        "demo",
+        npm,
+        &[],
+        r"C:\work\a&b",
+        LauncherKind::Console,
+        false,
+    )
+    .expect_err("unsafe root");
+    assert!(matches!(err, LaunchError::UnsafeArgument(_)));
+    let err = plan_project_command("demo", "npm", &[], root, LauncherKind::Console, false)
+        .expect_err("relative program");
+    assert!(matches!(err, LaunchError::InvalidCommand(_)));
+    let err = plan_project_command("demo", npm, &[], r"work\demo", LauncherKind::Console, false)
+        .expect_err("relative root");
+    assert!(matches!(err, LaunchError::PathOutsideRoot(_)));
 }

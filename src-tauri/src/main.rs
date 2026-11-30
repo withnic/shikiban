@@ -4,6 +4,7 @@ mod app;
 mod commands;
 mod error;
 mod executables;
+mod project_commands;
 mod run_checks;
 mod runs;
 mod settings;

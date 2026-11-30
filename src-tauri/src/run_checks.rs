@@ -14,16 +14,31 @@ use crate::commands::{run_blocking, selected_project_target};
 use crate::error::{lock_error, CommandResult};
 
 pub(crate) fn project_preset(root: &str) -> Option<String> {
+    preset_of(&read_project_config(root)?)
+}
+
+#[cfg(test)]
+fn parse_preset(input: &str) -> Option<String> {
+    preset_of(&parse_jsonc(input)?)
+}
+
+fn preset_of(value: &serde_json::Value) -> Option<String> {
+    let preset = value.get("project")?.get("preset")?.as_str()?;
+    (!preset.is_empty()).then(|| preset.chars().take(64).collect())
+}
+
+/// プロジェクトの `.reifu.jsonc` を読む。ない・読めない・プロジェクトの外を指すときは `None`。
+pub(crate) fn read_project_config(root: &str) -> Option<serde_json::Value> {
     let path = Path::new(root).join(".reifu.jsonc");
     let target = path.canonicalize().ok()?;
     if !target.starts_with(Path::new(root).canonicalize().ok()?) || !target.is_file() {
         return None;
     }
     let input = std::fs::read_to_string(target).ok()?;
-    parse_preset(&input)
+    parse_jsonc(&input)
 }
 
-fn parse_preset(input: &str) -> Option<String> {
+fn parse_jsonc(input: &str) -> Option<serde_json::Value> {
     // Keep string literals intact while removing JSONC comments and trailing commas.
     let mut bytes = input
         .trim_start_matches('\u{feff}')
@@ -84,9 +99,7 @@ fn parse_preset(input: &str) -> Option<String> {
             }
         }
     }
-    let value: serde_json::Value = serde_json::from_slice(&output).ok()?;
-    let preset = value.get("project")?.get("preset")?.as_str()?;
-    (!preset.is_empty()).then(|| preset.chars().take(64).collect())
+    serde_json::from_slice(&output).ok()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

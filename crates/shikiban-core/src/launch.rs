@@ -135,33 +135,90 @@ pub fn plan_agent(
     }
 
     let (inner_program, inner_args) = wrap_program_if_batch(resolved_program, raw_args, Some(cwd))?;
+    Ok(terminal_plan(
+        &agent.name,
+        inner_program,
+        inner_args,
+        cwd,
+        launcher,
+        wt_available,
+    ))
+}
 
+/// 作ったプログラムの起動・インストーラーの作成（016 §3.2）の `LaunchPlan` を組み立てる。
+///
+/// `cmd.exe /d /k <resolved_program> <args>` をプロジェクトで動かし、終わってもターミナルを残す。
+/// `cmd.exe` を通すので、すべての要素に cmd の危険な文字がないことを確かめる。
+pub fn plan_project_command(
+    title: &str,
+    resolved_program: &str,
+    args: &[String],
+    project_root: &str,
+    launcher: LauncherKind,
+    wt_available: bool,
+) -> Result<LaunchPlan, LaunchError> {
+    validate_resolved_program(resolved_program)?;
+    if validate_local_absolute_path(project_root).is_err() {
+        return Err(LaunchError::PathOutsideRoot(project_root.to_string()));
+    }
+    for value in [title, resolved_program, project_root]
+        .into_iter()
+        .chain(args.iter().map(String::as_str))
+    {
+        if contains_cmd_unsafe_chars(value) {
+            return Err(LaunchError::UnsafeArgument(value.to_string()));
+        }
+    }
+    let mut inner_args = Vec::with_capacity(3 + args.len());
+    inner_args.push("/d".to_string());
+    inner_args.push("/k".to_string());
+    inner_args.push(resolved_program.to_string());
+    inner_args.extend(args.iter().cloned());
+    Ok(terminal_plan(
+        title,
+        "cmd.exe".to_string(),
+        inner_args,
+        project_root,
+        launcher,
+        wt_available,
+    ))
+}
+
+/// Windows Terminal の新しいタブ、または新しいコンソールで動かす `LaunchPlan`。
+fn terminal_plan(
+    title: &str,
+    inner_program: String,
+    inner_args: Vec<String>,
+    cwd: &str,
+    launcher: LauncherKind,
+    wt_available: bool,
+) -> LaunchPlan {
     if launcher == LauncherKind::WindowsTerminal && wt_available {
         let mut wt_args = Vec::with_capacity(7 + inner_args.len());
         wt_args.push("-w".to_string());
         wt_args.push("0".to_string());
         wt_args.push("new-tab".to_string());
         wt_args.push("--title".to_string());
-        wt_args.push(escape_wt_arg(&agent.name));
+        wt_args.push(escape_wt_arg(title));
         wt_args.push("-d".to_string());
         wt_args.push(escape_wt_arg(cwd));
         wt_args.push(escape_wt_arg(&inner_program));
         for arg in &inner_args {
             wt_args.push(escape_wt_arg(arg));
         }
-        Ok(LaunchPlan {
+        LaunchPlan {
             program: "wt.exe".to_string(),
             args: wt_args,
             cwd: cwd.to_string(),
             mode: LaunchMode::WindowsTerminal,
-        })
+        }
     } else {
-        Ok(LaunchPlan {
+        LaunchPlan {
             program: inner_program,
             args: inner_args,
             cwd: cwd.to_string(),
             mode: LaunchMode::Console,
-        })
+        }
     }
 }
 

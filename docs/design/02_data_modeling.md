@@ -270,6 +270,13 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。
 
+## 作ったプログラムのコマンド（仕様 016）
+
+* `project_commands(project)` は `.reifu.jsonc`（JSONC）の `workflow.commands` から `step` が `Start`・`Run`・`Package` のもの（同じ step は最初の 1 つ）をこの順で `{step: "start" | "run" | "package", label, command, ready, reason}` で返す。`.reifu.jsonc` がない・読めない・プロジェクトの外を指すときは空。
+* `label` は `Start` が「起動」、`Run` が「開発者モードで起動」（`Start` がないときは「起動」）、`Package` が「インストーラーを作る」。
+* `ready` が偽になるのは、`workflow.require_files` のどれかがない（絶対パス・`..` を含むものもないとみなす）か、`command` が英数字と `. _ : / = @ + -` の語を空白で区切ったもの（32 語・200 文字まで）でないとき。
+* `run_project_command(project, step)` は step だけを受け取り、`.reifu.jsonc` を読み直して、最初の語を `PATH` / `PATHEXT` で解決し、`cmd.exe /d /k <解決したパス> <残りの語>` をプロジェクトで設定の `launcher` で起動する。返す `LaunchResult.name` は `command`。
+
 ## Phase 0 の資料（仕様 015）
 
 * `add_phase0_references(project, paths)` は、選択中のプロジェクトの `docs/references/` にファイルをコピーし、相対パス（`docs/references/要件.pdf`）の一覧を返す。20 個まで・1 つ 50 MB まで。ファイルでないもの・相対パス・上限を超えるもの・`docs` か `docs/references` がリンク（ジャンクション）でプロジェクトの外を指すものは、何もコピーせずに断る（`path_invalid` / `path_outside_root`）。同じ名前は上書きせず `名前 (2).拡張子`。コピーの途中で失敗したら、その呼び出しでコピーしたものを消して `storage_failed`。

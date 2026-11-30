@@ -208,6 +208,12 @@ export function renderProjectView(
     menu.append(summary, feature, reason);
     toolbar.appendChild(menu);
 
+    // 作ったプログラムの起動・インストーラー（016）。中身は main.ts が読み込んでから入れる。
+    const commandsSlot = document.createElement("div");
+    commandsSlot.id = "project-commands-slot";
+    commandsSlot.className = "action-group";
+    toolbar.appendChild(commandsSlot);
+
     // エディター起動グループ
     const enabledEditors = getEnabledEditors(config.editors);
     if (enabledEditors.length > 0) {

@@ -360,6 +360,26 @@ export async function addPhase0References(project: string, paths: readonly strin
   return invoke<string[]>("add_phase0_references", { project, paths });
 }
 
+export type ProjectCommandStep = "start" | "run" | "package";
+
+/** `.reifu.jsonc` の `Start`・`Run`・`Package`（016 §3.1）。 */
+export interface ProjectCommand {
+  step: ProjectCommandStep;
+  label: string;
+  command: string;
+  ready: boolean;
+  reason: string | null;
+}
+
+export async function projectCommands(project: string): Promise<ProjectCommand[]> {
+  return invoke<ProjectCommand[]>("project_commands", { project });
+}
+
+/** step だけを渡し、コマンドは shikiban が `.reifu.jsonc` から読み直す（016 §3.2）。 */
+export async function runProjectCommand(project: string, step: ProjectCommandStep): Promise<LaunchResult> {
+  return invoke<LaunchResult>("run_project_command", { project, step });
+}
+
 export async function addProject(path: string): Promise<ProjectListResponse> {
   return invoke<ProjectListResponse>("add_project", { path });
 }

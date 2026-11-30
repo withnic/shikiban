@@ -119,6 +119,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::commands::preset_recommendation,
             crate::commands::preset_apply,
             crate::commands::add_phase0_references,
+            crate::project_commands::project_commands,
+            crate::project_commands::run_project_command,
             crate::run_checks::reifu_trust_agents,
             crate::run_checks::reifu_investigate,
             crate::run_checks::reifu_scan_unpushed,
