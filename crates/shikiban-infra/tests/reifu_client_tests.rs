@@ -374,6 +374,7 @@ fn run_options() -> shikiban_core::reifu::RunOptions {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     }
 }
 

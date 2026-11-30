@@ -58,19 +58,30 @@ export function defaultRunPhaseMode(
   return null;
 }
 
+type Check = Pick<HTMLInputElement, "checked" | "addEventListener">;
+
+/** 再開・完了済みを飛ばす・フェーズを選ぶ（仕様 020）は、どれか 1 つだけを選べる（どれも選ばなくてもよい）。 */
 export function bindRunPhaseSelection(
-  resume: Pick<HTMLInputElement, "checked" | "addEventListener">,
-  skipCompleted: Pick<HTMLInputElement, "checked" | "addEventListener">,
+  resume: Check,
+  skipCompleted: Check,
   mode: RunPhaseMode | null,
+  chosenPhase?: Check,
 ): void {
   resume.checked = mode === "resume";
   skipCompleted.checked = mode === "skip_completed";
-  resume.addEventListener("change", () => {
-    if (resume.checked) skipCompleted.checked = false;
-  });
-  skipCompleted.addEventListener("change", () => {
-    if (skipCompleted.checked) resume.checked = false;
-  });
+  if (chosenPhase) chosenPhase.checked = false;
+  const all = [resume, skipCompleted, ...(chosenPhase ? [chosenPhase] : [])];
+  for (const box of all) {
+    box.addEventListener("change", () => {
+      if (!box.checked) return;
+      for (const other of all) if (other !== box) other.checked = false;
+    });
+  }
+}
+
+/** フェーズを選ぶときの既定。未完了の最初のフェーズ、わからなければ最初のフェーズ。 */
+export function defaultChosenPhase(runner: Pick<RunnerStatus, "phases" | "pending_phases">): string {
+  return runner.pending_phases?.find((name) => runner.phases.includes(name)) ?? runner.phases[0] ?? "";
 }
 
 export interface RunStartChoice {
@@ -137,7 +148,18 @@ export function showRunDialog(
 
   const resume = checkbox(false);
   const skipCompleted = checkbox(false);
-  bindRunPhaseSelection(resume, skipCompleted, defaultRunPhaseMode(runner));
+  const choosePhase = checkbox(false);
+  bindRunPhaseSelection(resume, skipCompleted, defaultRunPhaseMode(runner), choosePhase);
+  const phaseSelect = document.createElement("select");
+  for (const name of runner.phases) phaseSelect.add(new Option(name, name));
+  phaseSelect.value = defaultChosenPhase(runner);
+  const phaseOnly = checkbox(false);
+  const phaseFields = document.createElement("div");
+  phaseFields.className = "run-phase-fields";
+  phaseFields.append(
+    dialogField("始めるフェーズ", phaseSelect),
+    dialogField("このフェーズだけ動かす（--phase。外すとこのフェーズ以降を動かす --from）", phaseOnly),
+  );
   const allowDirty = checkbox(false);
   const confirmDirty = checkbox(false);
   const notify = checkbox(defaults.notify);
@@ -168,6 +190,9 @@ export function showRunDialog(
       allow_dirty: allowDirty.checked,
       notify: notify.checked,
       timeout_minutes: timeout.value === "" ? null : Number(timeout.value),
+      phase: choosePhase.checked && phaseSelect.value !== ""
+        ? { name: phaseSelect.value, only: phaseOnly.checked }
+        : null,
     };
     void (async () => {
       if (!await startWithNetworkCheck(project, options)) return;
@@ -184,6 +209,7 @@ export function showRunDialog(
   function update() {
     const other = mode.value === "other";
     reviewerField.hidden = !other;
+    phaseFields.hidden = !choosePhase.checked;
     confirmation.hidden = !allowDirty.checked;
     if (!allowDirty.checked) confirmDirty.checked = false;
     const choice = {
@@ -225,6 +251,10 @@ export function showRunDialog(
     dialogField("前回の続きから再開（--resume）", resume),
     ...(runner.pending_phases == null ? [] : [
       dialogField("完了済みのフェーズを飛ばす（--skip-completed）", skipCompleted),
+    ]),
+    ...(runner.phases.length === 0 ? [] : [
+      dialogField("フェーズを選んで始める（完了済みでもやり直す）", choosePhase),
+      phaseFields,
     ]),
     dialogField("未コミットの変更を許可（--allow-dirty）", allowDirty),
     confirmation,

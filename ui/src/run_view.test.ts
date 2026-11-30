@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunUpdate } from "./api";
-import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultChosenPhase, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -161,6 +161,26 @@ describe("run phase selection", () => {
     expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: [] })).toBeNull();
     expect(defaultRunPhaseMode({ latest_run: latest })).toBeNull();
     expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: null })).toBeNull();
+  });
+
+  it("keeps choosing a phase exclusive with resume and skip-completed", () => {
+    const box = () => Object.assign(new EventTarget(), { checked: false });
+    const [resume, skipCompleted, chosen] = [box(), box(), box()];
+    bindRunPhaseSelection(resume, skipCompleted, "resume", chosen);
+    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([true, false, false]);
+    chosen.checked = true;
+    chosen.dispatchEvent(new Event("change"));
+    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([false, false, true]);
+    skipCompleted.checked = true;
+    skipCompleted.dispatchEvent(new Event("change"));
+    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([false, true, false]);
+  });
+
+  it("defaults the chosen phase to the first pending one", () => {
+    expect(defaultChosenPhase({ phases: ["01", "02", "03"], pending_phases: ["03", "02"] })).toBe("03");
+    expect(defaultChosenPhase({ phases: ["01", "02"], pending_phases: null })).toBe("01");
+    expect(defaultChosenPhase({ phases: ["01"], pending_phases: ["gone"] })).toBe("01");
+    expect(defaultChosenPhase({ phases: [], pending_phases: [] })).toBe("");
   });
 
   it("unchecks the other option on selection and permits leaving both unchecked", () => {

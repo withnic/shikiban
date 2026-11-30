@@ -481,6 +481,8 @@ export interface RunOptions {
   notify: boolean;
   /** 1 回の制限時間（分）。null は .reifu.jsonc の workflow.step_timeout。 */
   timeout_minutes?: number | null;
+  /** 指定したフェーズから（--from）、または そのフェーズだけ（--phase）動かす（仕様 020）。 */
+  phase?: { name: string; only: boolean } | null;
 }
 
 export interface RunUpdate {

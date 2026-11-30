@@ -233,6 +233,7 @@ pub(crate) fn recovery_options(
         allow_dirty: true,
         notify: false, // reifu restores the checkpoint notification mode
         timeout_minutes: recovery.timeout_minutes,
+        phase: None,
     })
 }
 
@@ -680,6 +681,7 @@ mod tests {
             allow_dirty: false,
             notify: false,
             timeout_minutes: None,
+            phase: None,
         }
     }
 

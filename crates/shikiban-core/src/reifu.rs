@@ -74,6 +74,38 @@ pub struct RunOptions {
     /// 1 回の制限時間（分）。`None` は `.reifu.jsonc` の `workflow.step_timeout`（reifu 017）。
     #[serde(default)]
     pub timeout_minutes: Option<u32>,
+    /// 指定したフェーズから始める（`--from`）か、そのフェーズだけを動かす（`--phase`）（仕様 020）。
+    #[serde(default)]
+    pub phase: Option<PhaseTarget>,
+}
+
+/// `reifu run` で始めるフェーズ（仕様 020）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseTarget {
+    pub name: String,
+    /// true ならそのフェーズだけ（`--phase`）、false ならそのフェーズ以降（`--from`）。
+    #[serde(default)]
+    pub only: bool,
+}
+
+/// フェーズ名は `prompts/phases/<name>.md` の名前。引数として渡すので、
+/// 先頭を英数字にし、英数字と `_` `-` `.` だけを許す。
+pub fn validate_phase_name(name: &str) -> Result<(), UiError> {
+    let bytes = name.as_bytes();
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            format!("フェーズ名 '{name}' は使えません"),
+        ))
+    }
 }
 
 /// GUI から選べる 1 回の制限時間（分）。無制限は CLI だけで使う。
@@ -316,7 +348,7 @@ pub fn args_link(dir: &str, action: LinkAction) -> Result<Vec<String>, UiError> 
     Ok(args)
 }
 
-/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume | --skip-completed] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume | --skip-completed | --from <p> | --phase <p>] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
 pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError> {
     validate_local_absolute_path(dir)?;
     validate_agent_name(&options.implementer)?;
@@ -326,6 +358,16 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
             ErrorCode::UnsafeArgument,
             "--resume と --skip-completed は同時に指定できません",
         ));
+    }
+
+    if let Some(target) = &options.phase {
+        validate_phase_name(&target.name)?;
+        if options.resume || options.skip_completed {
+            return Err(UiError::new(
+                ErrorCode::UnsafeArgument,
+                "フェーズの指定は --resume・--skip-completed と同時に使えません",
+            ));
+        }
     }
 
     let reviewer = options.reviewer.as_deref();
@@ -357,6 +399,10 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
     }
     if options.skip_completed {
         args.push("--skip-completed".to_string());
+    }
+    if let Some(target) = &options.phase {
+        args.push(if target.only { "--phase" } else { "--from" }.to_string());
+        args.push(target.name.clone());
     }
     if options.allow_dirty {
         args.push("--allow-dirty".to_string());

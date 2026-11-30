@@ -964,6 +964,10 @@ body {
   border: 1px solid currentColor;
 }
 
+.run-phase-fields {
+  margin-left: 24px;
+}
+
 .run-card {
   margin-block: 12px;
 }

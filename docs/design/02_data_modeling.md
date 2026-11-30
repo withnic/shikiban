@@ -200,7 +200,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `ready` | 上のどの行にも該当せず、最新ランが全完了していないか、`runner.pending_phases` が空でない | 「run 開始」。最新ランが全完了で未完了フェーズがあれば「新しいフェーズ: 05_x_clipboard」のように名前を表示する |
 | `done` | 最新ランが全完了し、`runner.pending_phases` が空または不明 | 「機能追加を始める」 |
 
-最新ランの全完了は `latest_run.status = completed`、`latest_run.total > 0`、`latest_run.completed = latest_run.total` のすべてを満たす状態とする。開始ダイアログでは最新ランの状態が `completed` 以外なら `--resume`、全完了で未完了フェーズがあれば `--skip-completed` を既定で選ぶ。最新ランがなければどちらも選ばない。二つの選択肢は排他とし、未完了フェーズが不明なら `--skip-completed` を表示しない。
+最新ランの全完了は `latest_run.status = completed`、`latest_run.total > 0`、`latest_run.completed = latest_run.total` のすべてを満たす状態とする。開始ダイアログでは最新ランの状態が `completed` 以外なら `--resume`、全完了で未完了フェーズがあれば `--skip-completed` を既定で選ぶ。最新ランがなければどちらも選ばない。これに「フェーズを選んで始める」（`--from <phase>`、「このフェーズだけ」なら `--phase <phase>`。既定のフェーズは未完了の最初）を加えた三つの選択肢は排他とし、どれも選ばなくてもよい。開いたときはフェーズを選ぶ方は外しておく。未完了フェーズが不明なら `--skip-completed` を表示しない（仕様 020）。
 
 * `RunSummary.status`（= `PhaseStatus`）が取りうる値は `pending` / `implementing` / `implemented` / `reviewing` / `completed` / `failed` / `blocked`（`docs/reference/reifu_cli.md` §4 で確認済み）。未知の値が将来追加された場合は `other` として安全に読み、完了扱いにはしない。
 * 段階は、プロジェクトを選んだとき・更新ボタン・各操作の後・アプリのウィンドウが前面に戻ったときに取り直す。

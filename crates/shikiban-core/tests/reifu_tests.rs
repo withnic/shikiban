@@ -74,6 +74,53 @@ fn builds_preset_new_init_status_sync_link_args() {
 }
 
 #[test]
+fn builds_run_args_that_start_from_a_chosen_phase() {
+    use shikiban_core::reifu::PhaseTarget;
+    let mut options = RunOptions {
+        implementer: "codex".to_string(),
+        reviewer: None,
+        no_review: false,
+        resume: false,
+        skip_completed: false,
+        allow_dirty: false,
+        notify: false,
+        timeout_minutes: None,
+        phase: Some(PhaseTarget {
+            name: "03_timer".into(),
+            only: false,
+        }),
+    };
+    let tail = |args: Vec<String>| args[4..6].to_vec();
+    assert_eq!(
+        tail(args_run(SAMPLE_DIR, &options).unwrap()),
+        ["--from", "03_timer"]
+    );
+    options.phase.as_mut().unwrap().only = true;
+    assert_eq!(
+        tail(args_run(SAMPLE_DIR, &options).unwrap()),
+        ["--phase", "03_timer"]
+    );
+    // フェーズ名は引数になるので、先頭が - の名前や区切り文字は拒否する。
+    for bad in ["", "-x", "--resume", "a b", "../x", "a;b"] {
+        options.phase.as_mut().unwrap().name = bad.into();
+        assert_eq!(
+            args_run(SAMPLE_DIR, &options).unwrap_err().code,
+            ErrorCode::UnsafeArgument,
+            "{bad}"
+        );
+    }
+    options.phase.as_mut().unwrap().name = "03_timer".into();
+    for (resume, skip) in [(true, false), (false, true)] {
+        options.resume = resume;
+        options.skip_completed = skip;
+        assert_eq!(
+            args_run(SAMPLE_DIR, &options).unwrap_err().code,
+            ErrorCode::UnsafeArgument
+        );
+    }
+}
+
+#[test]
 fn builds_run_args_for_all_option_combinations() {
     let minimal = RunOptions {
         implementer: "codex".to_string(),
@@ -84,6 +131,7 @@ fn builds_run_args_for_all_option_combinations() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &minimal).unwrap(),
@@ -124,6 +172,7 @@ fn builds_run_args_for_all_option_combinations() {
         allow_dirty: true,
         notify: true,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &with_reviewer_and_flags).unwrap(),
@@ -151,6 +200,7 @@ fn builds_run_args_for_all_option_combinations() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &no_review).unwrap(),
@@ -198,6 +248,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &bad_impl).unwrap_err().code,
@@ -213,6 +264,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &bad_rev).unwrap_err().code,
@@ -228,6 +280,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &conflict).unwrap_err().code,
@@ -602,6 +655,7 @@ fn builds_skip_completed_run_args_and_rejects_resume_conflict() {
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
+        phase: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &options).unwrap(),
@@ -633,6 +687,7 @@ fn builds_timeout_run_args_and_rejects_other_minutes() {
         allow_dirty: true,
         notify: false,
         timeout_minutes: Some(90),
+        phase: None,
     };
     let args = args_run(SAMPLE_DIR, &options).unwrap();
     assert_eq!(

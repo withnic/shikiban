@@ -31,7 +31,7 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
 |  | 対話の開始 | 「Phase 0 開始」「機能追加を始める」「エージェントを起動」（最初の指示なし）。エージェントと最初の指示の渡し方は設定で追加・変更できる |
 |  | 段階の表示 | `reifu status --json` と Git の状態から、プロジェクトの段階（設計前 / 設計済み・未コミット / 実装待ち / 実装中 / 完了 / 停止）と「次にやること」を表示する |
 |  | 設計のコミット | コミット対象の一覧の確認、コミットメッセージの編集、`git add -A` と `git commit` |
-|  | reifu 連携 | `status` の表示、`sync`（dry-run で確認してから適用）、`link`（検査 → 修復 / 強制再構築）、`run --stream-json`（担当の選択・`--resume`・`--skip-completed`・`--allow-dirty`・`--notify`・進み具合の表示・中止） |
+|  | reifu 連携 | `status` の表示、`sync`（dry-run で確認してから適用）、`link`（検査 → 修復 / 強制再構築）、`run --stream-json`（担当の選択・`--resume`・`--skip-completed`・フェーズを選ぶ `--from` / `--phase`・`--allow-dirty`・`--notify`・進み具合の表示・中止） |
 |  | エディターで開く | Zed / VS Code / GoLand でプロジェクトを開く。エディターは設定で追加・変更できる |
 |  | ファイルツリー | プロジェクト配下の遅延読み込み表示。フォルダーの右クリックからエージェントを起動する。設定の「詳細を表示する」（プロモード）のときだけ出す（仕様 019） |
 |  | 初回起動時のセットアップ | 必須・任意ツールの確認、winget・reifu の GitHub Releases（SHA-256 検証付き）・npm による導入、Git の `user.name`/`user.email` 設定、導入後の `PATH` 取り直し、エージェントのログイン用起動、不足時の自動オープンと案内バナー、New・導入プレビューでのツール不足警告 |
