@@ -31,6 +31,8 @@ function Invoke-Native([string]$What, [scriptblock]$Command) {
 
 # Replaces exactly one occurrence of $Pattern in a file, keeping LF and UTF-8 without BOM.
 function Set-VersionText([string]$Path, [string]$Pattern, [string]$Replacement) {
+    # .NET resolves relative paths against the process directory, not Push-Location.
+    $Path = Join-Path $root $Path
     $text = [IO.File]::ReadAllText($Path)
     $regex = New-Object System.Text.RegularExpressions.Regex($Pattern, 'Multiline')
     if ($regex.Matches($text).Count -lt 1) { throw "No version found in $Path" }
