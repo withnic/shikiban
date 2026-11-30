@@ -3,7 +3,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::reifu::{
-    contains_network_failure, CodexTrust, PhaseStatus, RunOptions, ScanReport, SecretScanFailure,
+    contains_network_failure, AgentTrust, CodexTrust, PhaseStatus, RunOptions, ScanReport,
+    SecretScanFailure,
 };
 use shikiban_infra::reifu_client::{ReifuClient, RunningReifu};
 use tauri::{AppHandle, Manager};
@@ -98,6 +99,9 @@ pub(crate) struct RunRecovery {
     /// 時間切れから再開するときの制限時間（分）。UI が選んで付ける（reifu 017）。
     #[serde(default)]
     timeout_minutes: Option<u32>,
+    /// 再開の前に信頼を登録するエージェント（reifu 018）。
+    #[serde(default)]
+    trust_agents: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -108,6 +112,11 @@ pub(crate) enum Investigation {
     },
     CodexTrust {
         recovery: RunRecovery,
+    },
+    /// エージェントがプロジェクトを信頼していないので止まった（reifu 018）。
+    AgentTrust {
+        recovery: RunRecovery,
+        agents: Vec<String>,
     },
     /// エージェントの利用の上限で止まった（reifu 016）。`until` がなければ復帰する時刻は不明。
     UsageLimit {
@@ -301,6 +310,13 @@ pub(crate) fn prepare_checked_run(
         // Only the timeout changes; args_run checks the value.
         options.timeout_minutes = Some(minutes);
         options.allow_dirty = true;
+    } else if let Some(agents) = recovery
+        .map(|recovery| &recovery.trust_agents)
+        .filter(|agents| !agents.is_empty())
+    {
+        trust_agents_or_fail(client, executable, root, agents)?;
+        // Resuming the blocked phase keeps the changes its agent left behind.
+        options.allow_dirty = true;
     } else if recovery.is_some_and(|recovery| recovery.trust_codex) {
         client.trust_codex(executable, root)?;
         // Resuming the blocked phase keeps the changes its agent left behind.
@@ -380,6 +396,7 @@ fn inspect(
                     report,
                     trust_codex: false,
                     timeout_minutes: None,
+                    trust_agents: Vec::new(),
                 },
                 timeout: phase.timeout.clone(),
             });
@@ -406,7 +423,38 @@ fn inspect(
         });
     }
 
-    if report.is_some() || matches!(phase.status, PhaseStatus::Failed | PhaseStatus::Blocked) {
+    let stopped =
+        report.is_some() || matches!(phase.status, PhaseStatus::Failed | PhaseStatus::Blocked);
+    let claude_untrusted = status.trust.as_ref().is_some_and(|trust| {
+        trust
+            .get("claude")
+            .is_some_and(|trust| *trust != AgentTrust::Trusted)
+    });
+    if stopped
+        && claude_untrusted
+        && (run.implementer == "claude" || run.reviewer == "claude")
+        && (report.as_deref().is_some_and(contains_claude_untrusted)
+            || [false, true].into_iter().any(|review| {
+                client
+                    .phase_log(executable, root, &run.run_id, &phase.name, review)
+                    .is_ok_and(|log| contains_claude_untrusted(&log))
+            }))
+    {
+        let agents = vec!["claude".to_owned()];
+        return Ok(Investigation::AgentTrust {
+            recovery: RunRecovery {
+                run_id: run.run_id,
+                phase: phase.name.clone(),
+                report,
+                trust_codex: false,
+                timeout_minutes: None,
+                trust_agents: agents.clone(),
+            },
+            agents,
+        });
+    }
+
+    if stopped {
         if let Some(sandbox) = status.sandbox.as_ref() {
             let trust_codex = sandbox.network_access
                 && (run.implementer == "codex" || run.reviewer == "codex")
@@ -427,6 +475,7 @@ fn inspect(
                     report,
                     trust_codex,
                     timeout_minutes: None,
+                    trust_agents: Vec::new(),
                 };
                 return Ok(if trust_codex {
                     Investigation::CodexTrust { recovery }
@@ -440,6 +489,38 @@ fn inspect(
         phase: Some(phase.name.clone()),
         report,
     })
+}
+
+fn contains_claude_untrusted(text: &str) -> bool {
+    text.to_lowercase()
+        .contains(shikiban_core::reifu::CLAUDE_UNTRUSTED_TEXT)
+}
+
+/// `reifu trust` を呼び、失敗したエージェントがあれば、その理由をまとめてエラーにする。
+pub(crate) fn trust_agents_or_fail(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    agents: &[String],
+) -> CommandResult<shikiban_core::reifu::TrustReport> {
+    let report = client.trust_agents(executable, root, agents)?;
+    let failures: Vec<String> = report
+        .agents
+        .iter()
+        .filter_map(|result| {
+            result
+                .error
+                .as_ref()
+                .map(|error| format!("{}: {error}", result.agent))
+        })
+        .collect();
+    if !failures.is_empty() {
+        return Err(UiError::new(
+            ErrorCode::ReifuFailed,
+            format!("信頼を登録できませんでした\n{}", failures.join("\n")),
+        ));
+    }
+    Ok(report)
 }
 
 fn target(app: &AppHandle, project: &str) -> CommandResult<(ReifuClient, String, String)> {
@@ -471,6 +552,34 @@ pub(crate) async fn reifu_trust_codex(project: String, app: AppHandle) -> Comman
         let (client, path, root) = target(&app, &project)?;
         crate::setup::require_current_reifu(&app)?;
         client.trust_codex(&path, &root)
+    })
+    .await
+}
+
+/// プロジェクトで使うエージェントの信頼（reifu 018）。古い reifu では `None`。
+#[tauri::command]
+pub(crate) async fn reifu_agent_trust_status(
+    project: String,
+    app: AppHandle,
+) -> CommandResult<Option<std::collections::BTreeMap<String, AgentTrust>>> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        Ok(client.status(&path, &root)?.trust)
+    })
+    .await
+}
+
+/// エージェントの信頼を登録する。失敗したものがあれば、成功したものは登録したまま理由をエラーで返す。
+#[tauri::command]
+pub(crate) async fn reifu_trust_agents(
+    project: String,
+    agents: Vec<String>,
+    app: AppHandle,
+) -> CommandResult<shikiban_core::reifu::TrustReport> {
+    run_blocking(move || {
+        let (client, path, root) = target(&app, &project)?;
+        crate::setup::require_current_reifu(&app)?;
+        trust_agents_or_fail(&client, &path, &root, &agents)
     })
     .await
 }
@@ -751,6 +860,181 @@ mod tests {
         assert!(
             !dir.path().join(".fake-network-on").exists(),
             "trust must not change the network"
+        );
+    }
+
+    #[test]
+    fn claude_untrusted_failure_offers_trust_then_resumes_with_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let log = (
+            "FAKE_REIFU_PHASE_LOG",
+            "Bash(npm test) requires approval: This workspace has not been trusted",
+        );
+
+        let trusted = client(
+            "network_on",
+            &[
+                log,
+                (
+                    "FAKE_REIFU_AGENT_TRUST",
+                    r#"{"claude":"trusted","codex":"trusted"}"#,
+                ),
+            ],
+        );
+        assert!(matches!(
+            inspect(&trusted, bin, root, None).unwrap(),
+            Investigation::Unknown { .. }
+        ));
+
+        let args = dir.path().join("args.json");
+        let args_file = args.to_str().unwrap();
+        let unknown = client(
+            "network_on",
+            &[
+                log,
+                (
+                    "FAKE_REIFU_AGENT_TRUST",
+                    r#"{"claude":"unknown","codex":"trusted"}"#,
+                ),
+                ("FAKE_REIFU_ARGS_FILE", args_file),
+            ],
+        );
+        let Investigation::AgentTrust { recovery, agents } =
+            inspect(&unknown, bin, root, None).unwrap()
+        else {
+            panic!("expected agent trust investigation");
+        };
+        assert_eq!(agents, ["claude"]);
+        assert_eq!(recovery.trust_agents, ["claude"]);
+        assert_eq!(recovery.phase, "02_launch");
+
+        let options = recovery_options(&unknown, bin, root, &recovery).unwrap();
+        let prepared =
+            prepare_checked_run(&unknown, bin, root, options, None, Some(&recovery)).unwrap();
+        assert!(
+            prepared.allow_dirty,
+            "resuming keeps the blocked phase's changes"
+        );
+        assert!(dir.path().join(".fake-trusted-claude").is_file());
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        assert_eq!(recorded, ["trust", root, "--agent", "claude", "--json"]);
+        assert!(
+            !dir.path().join(".fake-network-on").exists(),
+            "trust must not change the network"
+        );
+    }
+
+    #[test]
+    fn trust_agents_keeps_the_successes_and_reports_each_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let partial = client(
+            "ok",
+            &[
+                (
+                    "FAKE_REIFU_AGENT_TRUST",
+                    r#"{"claude":"unknown","codex":"unknown"}"#,
+                ),
+                ("FAKE_REIFU_TRUST_FAIL", "claude"),
+            ],
+        );
+        let agents = ["claude".to_owned(), "codex".to_owned()];
+        let err = trust_agents_or_fail(&partial, fake_reifu_executable(), root, &agents)
+            .expect_err("claude fails");
+        assert!(err.message.contains("claude: "), "{}", err.message);
+        assert!(err
+            .message
+            .contains("Claude Code を閉じてからやり直してください"));
+        assert!(!err.message.contains("codex: "), "{}", err.message);
+        assert!(dir.path().join(".fake-trusted-codex").is_file());
+        assert!(!dir.path().join(".fake-trusted-claude").exists());
+
+        let ok = client(
+            "ok",
+            &[(
+                "FAKE_REIFU_AGENT_TRUST",
+                r#"{"claude":"unknown","codex":"trusted"}"#,
+            )],
+        );
+        let report = trust_agents_or_fail(&ok, fake_reifu_executable(), root, &agents).unwrap();
+        assert_eq!(report.agents.len(), 2);
+        assert!(report
+            .agents
+            .iter()
+            .all(|result| result.trust == AgentTrust::Trusted));
+
+        let unsafe_name =
+            trust_agents_or_fail(&ok, fake_reifu_executable(), root, &["custom".to_owned()])
+                .expect_err("only built-in agents");
+        assert_eq!(unsafe_name.code, ErrorCode::UnsafeArgument);
+    }
+
+    #[test]
+    fn run_trust_check_asks_only_the_run_agents_that_are_unknown() {
+        use crate::runs::{run_trust_check, TrustCheck};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let mut run = options();
+        run.implementer = "claude".into();
+        run.reviewer = Some("codex".into());
+        let both = client(
+            "ok",
+            &[(
+                "FAKE_REIFU_AGENT_TRUST",
+                r#"{"claude":"unknown","codex":"unknown","gemini":"unknown"}"#,
+            )],
+        );
+        assert_eq!(
+            run_trust_check(&both, bin, root, &run).unwrap().ask,
+            Some(vec!["claude".to_owned(), "codex".to_owned()])
+        );
+
+        let mut no_review = run.clone();
+        no_review.no_review = true;
+        assert_eq!(
+            run_trust_check(&both, bin, root, &no_review).unwrap().ask,
+            Some(vec!["claude".to_owned()])
+        );
+
+        let trusted = client(
+            "ok",
+            &[(
+                "FAKE_REIFU_AGENT_TRUST",
+                r#"{"claude":"trusted","codex":"not_required","gemini":"unknown"}"#,
+            )],
+        );
+        assert_eq!(
+            run_trust_check(&trusted, bin, root, &run).unwrap(),
+            TrustCheck::default()
+        );
+
+        let refused = client(
+            "ok",
+            &[(
+                "FAKE_REIFU_AGENT_TRUST",
+                r#"{"claude":"untrusted","codex":"trusted"}"#,
+            )],
+        );
+        let check = run_trust_check(&refused, bin, root, &run).unwrap();
+        assert_eq!(check.ask, None);
+        assert_eq!(check.warnings.len(), 1);
+        assert!(check.warnings[0].starts_with("claude "));
+
+        // Older reifu without `trust`: only Codex is asked, as in 010.
+        let old = client("ok", &[("FAKE_REIFU_CODEX_TRUST", "unknown")]);
+        assert_eq!(
+            run_trust_check(&old, bin, root, &run).unwrap().ask,
+            Some(Vec::new())
+        );
+        let mut claude_only = run.clone();
+        claude_only.reviewer = Some("claude".into());
+        assert_eq!(
+            run_trust_check(&old, bin, root, &claude_only).unwrap(),
+            TrustCheck::default()
         );
     }
 

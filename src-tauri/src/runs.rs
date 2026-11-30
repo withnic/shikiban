@@ -7,7 +7,7 @@ use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::path_policy::{normalize_path_key, resolve_project_dir};
 use shikiban_core::reifu::{RunOptions, RunProgress, RunResult};
 use shikiban_infra::fs::OsFsProbe;
-use shikiban_infra::reifu_client::{RunCancel, RUN_CANCEL_GRACE};
+use shikiban_infra::reifu_client::{ReifuClient, RunCancel, RUN_CANCEL_GRACE};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app::ManagedRuntime;
@@ -136,7 +136,62 @@ impl Runs {
 pub enum RunStart {
     ConfirmNetwork,
     ConfirmCodexTrust,
+    /// 担当のエージェントが信頼していない（reifu 018）。UI が聞いてから `trust_prompt_handled` で呼び直す。
+    ConfirmTrust {
+        agents: Vec<String>,
+    },
     Started,
+}
+
+/// ランの前の信頼の確認の結果。`ask` が空のリストなら、古い reifu で Codex だけを聞く。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TrustCheck {
+    pub ask: Option<Vec<String>>,
+    pub warnings: Vec<String>,
+}
+
+/// ランの担当（レビューなしなら実装担当だけ）の信頼を確かめる。`unknown` があれば聞き、`untrusted` は知らせる。
+pub(crate) fn run_trust_check(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+    options: &RunOptions,
+) -> CommandResult<TrustCheck> {
+    use shikiban_core::reifu::{AgentTrust, CodexTrust};
+    let mut agents = vec![options.implementer.as_str()];
+    if !options.no_review {
+        if let Some(reviewer) = options.reviewer.as_deref() {
+            if !agents.contains(&reviewer) {
+                agents.push(reviewer);
+            }
+        }
+    }
+    let status = client.status(executable, root)?;
+    let mut check = TrustCheck::default();
+    if let Some(trust) = status.trust {
+        let mut ask = Vec::new();
+        for agent in agents {
+            match trust.get(agent) {
+                Some(AgentTrust::Unknown) => ask.push(agent.to_owned()),
+                Some(AgentTrust::Untrusted) => check.warnings.push(format!(
+                    "{agent} の設定で、このプロジェクトは信頼しないことになっています"
+                )),
+                _ => {}
+            }
+        }
+        check.ask = (!ask.is_empty()).then_some(ask);
+    } else if agents.contains(&"codex") {
+        // Older reifu: only Codex is asked, as in 010.
+        match status.codex.map(|codex| codex.trust) {
+            Some(CodexTrust::Unknown) => check.ask = Some(Vec::new()),
+            Some(CodexTrust::Untrusted) => check.warnings.push(
+                "Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません"
+                    .to_owned(),
+            ),
+            _ => {}
+        }
+    }
+    Ok(check)
 }
 
 #[tauri::command]
@@ -146,7 +201,7 @@ pub async fn reifu_run_start(
     options: Option<RunOptions>,
     network: Option<NetworkChoice>,
     recovery: Option<RunRecovery>,
-    codex_prompt_handled: Option<bool>,
+    trust_prompt_handled: Option<bool>,
     app: AppHandle,
 ) -> CommandResult<RunStart> {
     run_blocking(move || {
@@ -177,7 +232,9 @@ pub async fn reifu_run_start(
             StartReservation::acquire(&runs, &key)?
         };
         // --timeout needs reifu 017, like the recovery checks.
-        let timeout = options.as_ref().is_some_and(|o| o.timeout_minutes.is_some());
+        let timeout = options
+            .as_ref()
+            .is_some_and(|o| o.timeout_minutes.is_some());
         if recovery.is_some() || timeout || matches!(network, Some(NetworkChoice::Enable)) {
             crate::setup::require_current_reifu(&app)?;
         }
@@ -202,25 +259,30 @@ pub async fn reifu_run_start(
             return Ok(RunStart::ConfirmNetwork);
         };
 
-        if recovery.is_none()
-            && (options.implementer == "codex"
-                || (!options.no_review && options.reviewer.as_deref() == Some("codex")))
-        {
-            use shikiban_core::reifu::CodexTrust;
-            let trust = client.status(&reifu_path, &root)?.codex.map(|codex| codex.trust);
-            match trust {
-                Some(CodexTrust::Unknown) if !codex_prompt_handled.unwrap_or(false) => {
-                    return Ok(RunStart::ConfirmCodexTrust);
-                }
-                Some(CodexTrust::Untrusted) => {
-                    let _ = app.emit("codex-trust-warning", "Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません");
+        if recovery.is_none() {
+            let check = run_trust_check(&client, &reifu_path, &root, &options)?;
+            match check.ask {
+                Some(agents) if !trust_prompt_handled.unwrap_or(false) => {
+                    return Ok(if agents.is_empty() {
+                        RunStart::ConfirmCodexTrust
+                    } else {
+                        RunStart::ConfirmTrust { agents }
+                    });
                 }
                 _ => {}
+            }
+            for warning in check.warnings {
+                let _ = app.emit("codex-trust-warning", warning);
             }
         }
 
         let options = prepare_checked_run(
-            &client, &reifu_path, &root, options, network, recovery.as_ref(),
+            &client,
+            &reifu_path,
+            &root,
+            options,
+            network,
+            recovery.as_ref(),
         )?;
         let mut runtime = managed.0.lock().map_err(|_| lock_error())?;
         let (lock, _) = &*runs.0;

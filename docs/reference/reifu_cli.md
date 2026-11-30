@@ -255,6 +255,13 @@ type PhaseRunRecord struct {
 - `reifu codex trust <dir> --json` は、登録したら `{"trust":"trusted","changed":true,"config_path":"…","backup_path":"…"}` を返す（設定を新しく作ったときは `backup_path` なし）。信頼済みは `changed: false` で Exit 0。明示的な `untrusted` は `trust: "untrusted"` で Exit 1（書き換えない）。読み書きの失敗も Exit 1。
 - `reifu run` は組み込みの Codex に `-c sandbox_workspace_write.network_access=<値>` と `-c approval_policy="<値>"` を渡すので、信頼していなくてもネットワークの設定は効く。`run_started` と `run_plan` に `codex_trust` が入る（Codex を使うときだけ）。
 
+## エージェントの信頼（reifu 018）
+
+- `status --json` の `trust` は、`agents.targets` のエージェントと（`~/.gemini/antigravity-cli/` があれば）`agy` の信頼: `{"trust":{"claude":"trusted","codex":"unknown","gemini":"not_required","agy":"trusted"}}`。値は `trusted`・`untrusted`・`unknown`・`not_required`（Gemini CLI の `security.folderTrust.enabled` が無効）。
+- `reifu trust <dir> --agent claude,codex --json` は `{"agents":[{"agent":"claude","trust":"trusted","changed":true,"config_path":"…","backup_path":"…"}, …]}` を返す。明示的な拒否（Gemini の `DO_NOT_TRUST`・Codex の `untrusted`）と読み書きの失敗はそのエージェントに `error` を入れ、ほかを続けて Exit 1。動いている Claude Code が `~/.claude.json` を書き戻して信頼が消えたときは、1 回だけやり直し、それでも消えれば「閉じてからやり直してください」の `error` になる。
+- `run_started` と `run_plan` に `trust`（ランの組み込みの担当だけ）が入る。担当が信頼していなければ、reifu は診断に注意を出してランを続ける。Claude Code は信頼していないフォルダーで `permissions.allow` を無視し、許したコマンドも `requires approval` / `This workspace has not been trusted` で止まる。
+- プリセットの `deny_commands` に `reifu trust*` があるので、エージェントからは呼べない。
+
 ## 利用の上限（reifu 016）
 
 - `status --json` の `agent_limits` は上限中のエージェントがあるときだけ出る: `{"agent_limits":{"codex":{"detected_at":"…","until":"2026-11-29T14:30:00Z","message":"…"}}}`。`until` がないときは復帰する時刻が不明。上限は利用者ごと（`os.UserCacheDir()/reifu/agent-limits.json`）なので、どのプロジェクトでも同じ。

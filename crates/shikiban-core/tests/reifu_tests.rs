@@ -697,3 +697,40 @@ fn parses_gate_status() {
     assert_eq!(gate.gate.gate_retries, 9);
     assert_eq!(gate.gate.commands(), "npm run test:e2e、npm test");
 }
+
+#[test]
+fn parses_agent_trust_and_the_trust_report() {
+    use shikiban_core::reifu::{AgentTrust, TrustReport};
+    let minimal = r#"{"root":"C:/p","env":"windows","state_missing":false,"has_issues":true,"links":[],"skills":[],"targets":{},"runner":{}}"#;
+    let mut json: serde_json::Value = serde_json::from_str(minimal).unwrap();
+    assert_eq!(parse_status_report(&json.to_string()).unwrap().trust, None);
+    json["trust"] = serde_json::json!({
+        "claude": "trusted", "codex": "untrusted", "gemini": "not_required", "agy": "unknown", "other": "later_value"
+    });
+    let trust = parse_status_report(&json.to_string())
+        .unwrap()
+        .trust
+        .unwrap();
+    assert_eq!(trust["claude"], AgentTrust::Trusted);
+    assert_eq!(trust["codex"], AgentTrust::Untrusted);
+    assert_eq!(trust["gemini"], AgentTrust::NotRequired);
+    assert_eq!(trust["agy"], AgentTrust::Unknown);
+    assert_eq!(
+        trust["other"],
+        AgentTrust::Unknown,
+        "unknown values are unknown"
+    );
+
+    let report: TrustReport = serde_json::from_str(
+        r#"{"agents":[{"agent":"claude","trust":"unknown","changed":false,"config_path":"C:/u/.claude.json","error":"Claude Code を閉じてからやり直してください"},{"agent":"codex","trust":"trusted","changed":true,"config_path":"C:/u/.codex/config.toml","backup_path":"C:/u/.codex/config.toml.reifu-backup"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(report.agents.len(), 2);
+    assert!(report.agents[0].error.is_some());
+    assert!(report.agents[1].changed);
+    assert_eq!(
+        classify_exit_code(ReifuCommandKind::Trust, Some(1), "").unwrap(),
+        ReifuExitOutcome::ResultNotice
+    );
+    assert!(classify_exit_code(ReifuCommandKind::Status, Some(1), "").is_err());
+}

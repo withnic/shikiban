@@ -256,6 +256,48 @@ impl ReifuClient {
         Ok(())
     }
 
+    /// エージェントの信頼を登録する（reifu 018）。失敗したエージェントがあっても、ほかの結果を返す。
+    pub fn trust_agents(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        agents: &[String],
+    ) -> Result<shikiban_core::reifu::TrustReport, UiError> {
+        if agents.is_empty()
+            || agents
+                .iter()
+                .any(|agent| !shikiban_core::reifu::LIMIT_AGENTS.contains(&agent.as_str()))
+        {
+            return Err(UiError::new(
+                ErrorCode::UnsafeArgument,
+                format!("信頼を登録できないエージェントです: {}", agents.join(", ")),
+            ));
+        }
+        let (output, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Trust,
+            vec![
+                "trust".to_owned(),
+                dir.to_owned(),
+                "--agent".to_owned(),
+                agents.join(","),
+                "--json".to_owned(),
+            ],
+            self.timeouts.standard,
+            Some(dir),
+            "reifu trust",
+        )?;
+        serde_json::from_str(&output.stdout).map_err(|err| {
+            let tail = stderr_tail(&output.stderr, STDERR_TAIL_LINES);
+            UiError::new(
+                ErrorCode::ReifuFailed,
+                format!("reifu trust: {err}\n{}", tail.trim())
+                    .trim_end()
+                    .to_owned(),
+            )
+        })
+    }
+
     /// 利用の上限を解除する（課金でリセットしたときなど）。上限はアカウントごとなので、プロジェクトは要らない。
     pub fn clear_limit(&self, configured_path: &str, agent: &str) -> Result<(), UiError> {
         if !shikiban_core::reifu::LIMIT_AGENTS.contains(&agent) {

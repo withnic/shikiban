@@ -432,6 +432,8 @@ export interface RunRecovery {
   trust_codex?: boolean;
   /** 時間切れから再開するときの制限時間（分）。 */
   timeout_minutes?: number | null;
+  /** 再開の前に信頼を登録するエージェント（reifu 018）。 */
+  trust_agents?: string[];
 }
 
 export interface ScanReport {
@@ -449,6 +451,7 @@ export interface ScanReport {
 
 export type Investigation =
   | { cause: "network" | "codex_trust"; recovery: RunRecovery }
+  | { cause: "agent_trust"; recovery: RunRecovery; agents: string[] }
   | { cause: "usage_limit"; phase: string; agent: string; until: string | null }
   | { cause: "timeout"; recovery: RunRecovery; timeout: string | null }
   | { cause: "gate_failed"; phase: string; command: string | null; attempts: number }
@@ -460,13 +463,34 @@ export const codexTrustStatus = (project: string) =>
   invoke<CodexTrust | null>("reifu_codex_trust_status", { project });
 export const trustCodex = (project: string) =>
   invoke<void>("reifu_trust_codex", { project });
+/** エージェントのプロジェクトの信頼（reifu 018）。 */
+export type AgentTrust = "trusted" | "untrusted" | "unknown" | "not_required";
+export interface TrustResult {
+  agent: string;
+  trust: AgentTrust;
+  changed: boolean;
+  config_path?: string;
+  backup_path?: string;
+  error?: string;
+}
+/** `status --json` の `trust`。古い reifu では null。 */
+export const agentTrustStatus = (project: string) =>
+  invoke<Record<string, AgentTrust> | null>("reifu_agent_trust_status", { project });
+/** 失敗したエージェントがあれば、成功したものは登録したまま、理由を付けて reject する。 */
+export const trustAgents = (project: string, agents: string[]) =>
+  invoke<{ agents: TrustResult[] }>("reifu_trust_agents", { project, agents });
 /** 利用の上限を解除する（課金でリセットしたときなど）。 */
 export const clearAgentLimit = (agent: string) => invoke<void>("reifu_clear_limit", { agent });
 export const onCodexTrustWarning = (callback: (message: string) => void) =>
   listen<string>("codex-trust-warning", ({ payload }) => callback(payload));
 
-export const startRun = (project: string, options?: RunOptions, network?: "enable" | "keep_disabled", recovery?: RunRecovery, codexPromptHandled?: boolean) =>
-  invoke<"started" | "confirm_network" | "confirm_codex_trust">("reifu_run_start", { project, options, network, recovery, codexPromptHandled });
+export type RunStartResult =
+  | "started"
+  | "confirm_network"
+  | "confirm_codex_trust"
+  | { confirm_trust: { agents: string[] } };
+export const startRun = (project: string, options?: RunOptions, network?: "enable" | "keep_disabled", recovery?: RunRecovery, trustPromptHandled?: boolean) =>
+  invoke<RunStartResult>("reifu_run_start", { project, options, network, recovery, trustPromptHandled });
 
 export const investigateRun = (project: string, secretScan?: SecretScanFailure | null) =>
   invoke<Investigation>("reifu_investigate", { project, secretScan });

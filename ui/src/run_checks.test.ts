@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearAgentLimit, codexTrustStatus, investigateRun, scanUnpushed, startRun, trustCodex } from "./api";
+import { agentTrustStatus, clearAgentLimit, codexTrustStatus, investigateRun, scanUnpushed, startRun, trustAgents, trustCodex } from "./api";
 import { buildProjectRows, presetLabel, renderProjectList } from "./projects";
 import { renderProjectView } from "./project_view";
 import { canInvestigate, checkNewProjectTrust, durationMinutes, longerTimeouts, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
@@ -8,6 +8,7 @@ import { agentLimits, setAgentLimits } from "./limits";
 vi.mock(import("./api"), async (importOriginal) => ({
   ...await importOriginal(), startRun: vi.fn(), investigateRun: vi.fn(), scanUnpushed: vi.fn(),
   codexTrustStatus: vi.fn(), trustCodex: vi.fn(), clearAgentLimit: vi.fn(),
+  agentTrustStatus: vi.fn(), trustAgents: vi.fn(),
 }));
 
 class Element extends EventTarget {
@@ -139,7 +140,8 @@ it("checks Codex trust after New: asks when unknown, warns when untrusted, and i
   const warn = vi.fn();
   status.mockResolvedValueOnce("unknown");
   vi.mocked(trustCodex).mockResolvedValue(undefined);
-  const pending = checkNewProjectTrust("new-unknown", warn);
+  vi.mocked(agentTrustStatus).mockResolvedValue(null);
+  const pending = checkNewProjectTrust("new-unknown", "codex", warn);
   await settle();
   click("信頼する");
   await pending;
@@ -148,11 +150,102 @@ it("checks Codex trust after New: asks when unknown, warns when untrusted, and i
   const dialogs = body.children.length;
   for (const trust of ["untrusted", "trusted", null] as const) {
     status.mockResolvedValueOnce(trust);
-    await checkNewProjectTrust(`new-${String(trust)}`, warn);
+    await checkNewProjectTrust(`new-${String(trust)}`, "codex", warn);
   }
   expect(body.children).toHaveLength(dialogs);
   expect(warn.mock.calls).toEqual([["Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません"]]);
   expect(trustCodex).toHaveBeenCalledOnce();
+});
+
+it("asks every untrusted run agent in one dialog and registers them together", async () => {
+  const start = vi.mocked(startRun);
+  start.mockResolvedValueOnce({ confirm_trust: { agents: ["claude", "codex"] } }).mockResolvedValue("started");
+  vi.mocked(trustAgents).mockResolvedValue({ agents: [] });
+  const run = { ...options, implementer: "claude", reviewer: "codex" };
+  const started = startWithNetworkCheck("agents-accept", run);
+  await settle();
+  expect(body.children).toHaveLength(1);
+  expect(currentDialog().text).toContain("Claude Code: 許可したコマンド");
+  expect(currentDialog().text).toContain("Codex: プロジェクトの Codex の設定");
+  expect(currentDialog().text).not.toContain("Gemini CLI");
+  click("信頼する");
+  expect(await started).toBe(true);
+  expect(trustAgents).toHaveBeenCalledWith("agents-accept", ["claude", "codex"]);
+  expect(start.mock.calls).toEqual([
+    ["agents-accept", run],
+    ["agents-accept", run, undefined, undefined, true],
+  ]);
+});
+
+it("does not start the run and shows the reason when an agent cannot be trusted", async () => {
+  vi.mocked(startRun).mockResolvedValueOnce({ confirm_trust: { agents: ["claude", "codex"] } });
+  vi.mocked(trustAgents).mockRejectedValueOnce(new Error("信頼を登録できませんでした\nclaude: Claude Code を閉じてからやり直してください"));
+  const started = startWithNetworkCheck("agents-fail", options);
+  await settle();
+  click("信頼する");
+  await expect(started).rejects.toThrow("Claude Code を閉じてからやり直してください");
+  expect(startRun).toHaveBeenCalledOnce();
+});
+
+it("remembers deferred agents per project and asks only new ones", async () => {
+  const start = vi.mocked(startRun);
+  start.mockResolvedValueOnce({ confirm_trust: { agents: ["claude"] } }).mockResolvedValueOnce("started");
+  const first = startWithNetworkCheck("agents-defer", options);
+  await settle();
+  click("今はしない");
+  expect(await first).toBe(true);
+  const dialogs = body.children.length;
+
+  start.mockResolvedValueOnce({ confirm_trust: { agents: ["claude"] } }).mockResolvedValueOnce("started");
+  expect(await startWithNetworkCheck("agents-defer", options)).toBe(true);
+  expect(body.children).toHaveLength(dialogs);
+
+  start.mockResolvedValueOnce({ confirm_trust: { agents: ["claude", "gemini"] } }).mockResolvedValue("started");
+  vi.mocked(trustAgents).mockResolvedValue({ agents: [] });
+  const third = startWithNetworkCheck("agents-defer", options);
+  await settle();
+  expect(currentDialog().text).toContain("Gemini CLI");
+  expect(currentDialog().text).not.toContain("Claude Code");
+  click("信頼する");
+  expect(await third).toBe(true);
+  expect(trustAgents).toHaveBeenCalledWith("agents-defer", ["gemini"]);
+});
+
+it("asks only the Phase 0 agent after New when reifu reports every agent's trust", async () => {
+  vi.mocked(agentTrustStatus).mockResolvedValue({ claude: "unknown", codex: "unknown", gemini: "not_required" });
+  vi.mocked(trustAgents).mockResolvedValue({ agents: [] });
+  const warn = vi.fn();
+  const pending = checkNewProjectTrust("new-agents", "claude", warn);
+  await settle();
+  expect(currentDialog().text).toContain("Claude Code");
+  expect(currentDialog().text).not.toContain("Codex");
+  click("信頼する");
+  await pending;
+  expect(trustAgents).toHaveBeenCalledWith("new-agents", ["claude"]);
+  expect(codexTrustStatus).not.toHaveBeenCalled();
+
+  const dialogs = body.children.length;
+  await checkNewProjectTrust("new-gemini", "gemini", warn);
+  vi.mocked(agentTrustStatus).mockResolvedValue({ codex: "untrusted" });
+  await checkNewProjectTrust("new-refused", "codex", warn);
+  expect(body.children).toHaveLength(dialogs);
+  expect(warn.mock.calls).toEqual([["codex の設定で、このプロジェクトは信頼しないことになっています"]]);
+  expect(trustAgents).toHaveBeenCalledOnce();
+});
+
+it("offers to trust Claude Code and resume when it stopped on an untrusted workspace", async () => {
+  const recovery = { run_id: "demo-run", phase: "02_launch", report: "requires approval", trust_agents: ["claude"] };
+  vi.mocked(investigateRun).mockResolvedValue({ cause: "agent_trust", recovery, agents: ["claude"] });
+  vi.mocked(startRun).mockResolvedValue("started");
+  const started = vi.fn();
+  showInvestigation("demo", null, vi.fn().mockResolvedValue(undefined), started);
+  await settle();
+  expect(currentDialog().text).toContain("Claude Code がこのプロジェクトを信頼していない");
+  expect(currentDialog().text).toContain("「信頼して続ける」を押すと、表示した報告書を削除します。");
+  click("信頼して続ける");
+  await settle();
+  expect(startRun).toHaveBeenCalledWith("demo", undefined, undefined, recovery);
+  expect(started).toHaveBeenCalledOnce();
 });
 
 it("offers to trust Codex and resume when the network failure happened without trust", async () => {

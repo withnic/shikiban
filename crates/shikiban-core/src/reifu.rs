@@ -92,6 +92,8 @@ pub enum ReifuCommandKind {
     Scan,
     Network,
     CodexTrust,
+    /// `reifu trust --json`。Exit 1 でも結果の JSON を返す（失敗したエージェントがあるとき）。
+    Trust,
     LimitsClear,
     Logs,
     Run,
@@ -393,6 +395,7 @@ pub fn classify_exit_code(
             Ok(ReifuExitOutcome::ResultNotice)
         }
         Some(3) if kind == ReifuCommandKind::LinkCheck => Ok(ReifuExitOutcome::LinkIssues),
+        Some(1) if kind == ReifuCommandKind::Trust => Ok(ReifuExitOutcome::ResultNotice),
         code => {
             let code_label = code
                 .map(|c| c.to_string())
@@ -542,7 +545,46 @@ pub struct StatusReport {
     /// コミット前の検査（ゲート）と承認の状態（reifu 017）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateStatus>,
+    /// プロジェクトで使うエージェントの信頼（reifu 018）。古い reifu では `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<BTreeMap<String, AgentTrust>>,
 }
+
+/// エージェントのプロジェクトの信頼（reifu 018）。知らない値は `Unknown`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTrust {
+    Trusted,
+    Untrusted,
+    NotRequired,
+    #[serde(other)]
+    Unknown,
+}
+
+/// `reifu trust --json` の 1 エージェント分。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustResult {
+    pub agent: String,
+    pub trust: AgentTrust,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `reifu trust <dir> --agent … --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustReport {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub agents: Vec<TrustResult>,
+}
+
+/// Claude Code が信頼していないフォルダーで `permissions.allow` を無視したときの文（2.1.332）。
+pub const CLAUDE_UNTRUSTED_TEXT: &str = "this workspace has not been trusted";
 
 /// reifu のゲートの設定（`workflow.gate_steps` など、既定を当てた値）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

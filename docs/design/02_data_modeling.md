@@ -267,8 +267,16 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 
 * `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.10.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
 * `status --json` の `codex` は任意。`codex.trust`（`trusted`・`untrusted`・`unknown`）がないとき（古い reifu・Codex を使わない）は信頼の確認をしない。
-* `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `codex_prompt_handled: true` を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
+* `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。
+
+## 全エージェントの信頼のデータ（仕様 013）
+
+* `status --json` の `trust` は任意（古い reifu では出ない）。キーは reifu のエージェントの名前、値は `trusted`・`untrusted`・`unknown`・`not_required`（知らない値は `unknown`）。`trust` があれば Codex も `trust.codex` で判定し、`codex` は使わない。
+* `reifu_run_start` は、再開でないランの担当（レビューなしなら実装担当だけ）のうち `unknown` のものを `{"confirm_trust":{"agents":[…]}}` で返す。`untrusted` は `codex-trust-warning` で知らせる。`trust` がなければ 010 の `confirm_codex_trust` のまま。
+* `reifu_agent_trust_status(project)` は `trust` を返す（ないときは `null`）。`reifu_trust_agents(project, agents)` は `reifu trust <dir> --agent a,b --json` を呼び、`agents[]`（`agent`・`trust`・`changed`・`config_path`・`backup_path`・`error`）を返す。`reifu trust` の Exit 1（失敗したエージェントがある）でも JSON を読み、`error` のあるエージェントを `<agent>: <理由>` でまとめて `ReifuFailed` にする（成功したものは登録済みのまま）。名前は組み込みの 4 つだけで、ほかは reifu を呼ばずに断る。
+* 「今はしない」は、正規化済みプロジェクトパスとエージェントの名前の組をキーにアプリのメモリに保持する。
+* 調査の `agent_trust`（`recovery`・`agents: ["claude"]`）: 止まったフェーズのログか報告書に `this workspace has not been trusted`（大文字小文字を区別しない）があり、ランの担当に `claude` がいて、`trust.claude` が `trusted` でないとき。秘密情報の次、ネットワークより先に判定する。`RunRecovery.trust_agents` で再開し、`reifu trust --agent …` で登録して、未コミットの変更を許してから報告書を消す。ネットワークの設定は変えない。
 
 ## 利用の上限のデータ（仕様 012）
 

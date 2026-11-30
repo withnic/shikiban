@@ -1,4 +1,4 @@
-import { codexTrustStatus, trustCodex, investigateRun, scanUnpushed, startRun, type RunOptions, type RunUpdate, type Stage, type ScanReport, type SecretScanFailure } from "./api";
+import { agentTrustStatus, codexTrustStatus, trustAgents, trustCodex, investigateRun, scanUnpushed, startRun, type RunOptions, type RunUpdate, type Stage, type ScanReport, type SecretScanFailure } from "./api";
 import { dialogButton, dialogText, openDialog } from "./dialog";
 import { formatError } from "./toast";
 import { normalizePathKey } from "./projects";
@@ -44,13 +44,39 @@ export async function startWithNetworkCheck(project: string, options: RunOptions
   if (result === "confirm_codex_trust") {
     await confirmCodexTrust(project);
     result = await startRun(project, options, network, undefined, true);
+  } else if (typeof result === "object") {
+    await confirmAgentTrust(project, result.confirm_trust.agents);
+    result = await startRun(project, options, network, undefined, true);
   }
   return result === "started";
 }
 
 const deferredCodexTrust = new Set<string>();
+const deferredAgentTrust = new Set<string>();
 
-export async function checkNewProjectTrust(project: string, warn: (message: string) => void): Promise<void> {
+const AGENT_TRUST_LABELS: Record<string, { name: string; effect: string }> = {
+  claude: { name: "Claude Code", effect: "許可したコマンド（.claude/settings.json の permissions.allow）が効かず、承認待ちで止まります" },
+  codex: { name: "Codex", effect: "プロジェクトの Codex の設定（.codex/）と、git push などを止める決まり（rules）が効きません" },
+  gemini: { name: "Gemini CLI", effect: "プロジェクトの .gemini/settings.json を読みません" },
+  agy: { name: "Antigravity", effect: "開くたびに、このフォルダーを信頼するかを聞きます" },
+};
+
+export function agentTrustLabel(agent: string): string {
+  return AGENT_TRUST_LABELS[agent]?.name ?? agent;
+}
+
+/**
+ * New のあとの信頼の確認。reifu 018 からは Phase 0 で開くエージェント（reifu の名前）だけを聞く。
+ * `trust` のない reifu では、010 の Codex だけの確認のまま。
+ */
+export async function checkNewProjectTrust(project: string, agent: string | null, warn: (message: string) => void): Promise<void> {
+  const trusts = await agentTrustStatus(project);
+  if (trusts != null) {
+    const trust = agent === null ? undefined : trusts[agent];
+    if (agent !== null && trust === "unknown") await confirmAgentTrust(project, [agent]);
+    if (agent !== null && trust === "untrusted") warn(`${agent} の設定で、このプロジェクトは信頼しないことになっています`);
+    return;
+  }
   const trust = await codexTrustStatus(project);
   if (trust === "unknown") await confirmCodexTrust(project);
   if (trust === "untrusted") warn("Codex の設定で、このプロジェクトは信頼しないことになっています。rules は効きません");
@@ -75,6 +101,36 @@ async function confirmCodexTrust(project: string): Promise<void> {
   });
   if (choice) await trustCodex(project);
   else deferredCodexTrust.add(key);
+}
+
+/** 未信頼のエージェントをまとめて聞く。「今はしない」はプロジェクトとエージェントの組ごとにアプリの終了まで覚える。 */
+async function confirmAgentTrust(project: string, agents: string[]): Promise<void> {
+  const key = (agent: string) => `${normalizePathKey(project)}\n${agent}`;
+  const asked = agents.filter((agent) => !deferredAgentTrust.has(key(agent)));
+  if (asked.length === 0) return;
+  const choice = await new Promise<boolean>((resolve) => {
+    const dialog = openDialog("エージェントの信頼");
+    dialog.addEventListener("close", () => resolve(false), { once: true });
+    const footer = document.createElement("footer");
+    footer.append(
+      dialogButton("今はしない", () => dialog.close()),
+      dialogButton("信頼する", () => { resolve(true); dialog.close(); }, true),
+    );
+    const list = document.createElement("ul");
+    for (const agent of asked) {
+      const effect = AGENT_TRUST_LABELS[agent]?.effect;
+      list.append(dialogText("li", effect === undefined ? agentTrustLabel(agent) : `${agentTrustLabel(agent)}: ${effect}`));
+    }
+    dialog.append(
+      dialogText("h2", "エージェントの信頼"),
+      dialogText("p", "次のエージェントが、このプロジェクトをまだ信頼していません。"),
+      list,
+      dialogText("p", "それぞれのエージェントの利用者の設定に、このプロジェクトを信頼することを書き足しますか？（元のファイルは .reifu-backup に残します）"),
+      footer,
+    );
+  });
+  if (choice) await trustAgents(project, asked);
+  else for (const agent of asked) deferredAgentTrust.add(key(agent));
 }
 
 export function confirmRunNetwork(): Promise<"enable" | "keep_disabled" | null> {
@@ -198,6 +254,23 @@ export function showInvestigation(
           ? "Codex の設定（~/.codex/config.toml）にこのプロジェクトの信頼を登録し、同じフェーズから再開します。"
           : "設定を変更し、未コミットの変更を許可して、同じフェーズから再開します。"));
         footer.append(dialogButton(action, () => {
+          void runAction(async () => {
+            await startRun(project, undefined, undefined, result.recovery);
+            onStarted();
+          });
+        }, true));
+        break;
+      }
+      case "agent_trust": {
+        const names = result.agents.map(agentTrustLabel).join("・");
+        const report = result.recovery.report;
+        body.append(dialogText("p", `${names} がこのプロジェクトを信頼していないので、許可したコマンドが承認待ちになって止まった可能性が高いです。`));
+        if (report !== null) {
+          body.append(dialogText("h3", "BLOCKED_REPORT.md"), dialogText("pre", report));
+          body.append(dialogText("p", "「信頼して続ける」を押すと、表示した報告書を削除します。"));
+        }
+        body.append(dialogText("p", `${names} の設定にこのプロジェクトの信頼を登録し、未コミットの変更を許可して、同じフェーズから再開します（ネットワークの設定は変えません）。`));
+        footer.append(dialogButton("信頼して続ける", () => {
           void runAction(async () => {
             await startRun(project, undefined, undefined, result.recovery);
             onStarted();

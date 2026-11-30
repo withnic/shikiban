@@ -59,7 +59,7 @@ import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
-import { onAgentLimitsChanged, setAgentLimits } from "./limits";
+import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
 import {
   buildProjectRows,
   findSelectedProject,
@@ -305,7 +305,13 @@ function openSetup(dir: string | null): void {
       if (result.projects.selected !== null) {
         refreshAfterWrite(result.projects.selected);
         if (dir === null) {
-          void checkNewProjectTrust(result.projects.selected, showCodexTrustWarning).catch(reportError);
+          // Phase 0 opens with the selected agent, so only that one is asked.
+          const agent = getEffectiveSelectedAgent();
+          void checkNewProjectTrust(
+            result.projects.selected,
+            agent === null ? null : reifuAgentName(agent),
+            showCodexTrustWarning,
+          ).catch(reportError);
         }
       }
     },

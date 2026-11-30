@@ -90,6 +90,7 @@ fn main() -> ExitCode {
         "logs" => handle_logs(&args, effective_scenario),
         "status" => handle_status(&args, effective_scenario),
         "codex" => handle_codex_trust(&args),
+        "trust" => handle_agent_trust(&args),
         "limits" => handle_limits_clear(&args),
         "sync" => handle_sync(&args, effective_scenario),
         "link" => handle_link(&args, effective_scenario),
@@ -372,6 +373,9 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
     }
     if let Some(limits) = agent_limits() {
         report["agent_limits"] = limits;
+    }
+    if let Some(trust) = agent_trust(&root) {
+        report["trust"] = Value::Object(trust);
     }
     if let Ok(gate) = env::var("FAKE_REIFU_GATE") {
         // `approved` / `unapproved`: an npm run test:e2e gate (reifu 017).
@@ -896,6 +900,67 @@ fn handle_limits_clear(args: &[String]) -> ExitCode {
     }
     println!("{}", json!({"agent": agent, "cleared": cleared}));
     ExitCode::SUCCESS
+}
+
+/// `FAKE_REIFU_AGENT_TRUST`（`{"claude":"unknown",...}`）で `status --json` の `trust` を返す（reifu 018）。
+/// `reifu trust` で登録したエージェント（`<root>/.fake-trusted-<agent>` がある）は `trusted`。
+fn agent_trust(root: &str) -> Option<serde_json::Map<String, Value>> {
+    let text = env::var("FAKE_REIFU_AGENT_TRUST").ok()?;
+    let Value::Object(mut trust) = serde_json::from_str(&text).ok()? else {
+        return None;
+    };
+    for (agent, value) in trust.iter_mut() {
+        if std::path::Path::new(root)
+            .join(format!(".fake-trusted-{agent}"))
+            .is_file()
+        {
+            *value = json!("trusted");
+        }
+    }
+    Some(trust)
+}
+
+/// `trust <dir> --agent a,b --json`。`untrusted` のものと、`FAKE_REIFU_TRUST_FAIL` の名前のものは失敗する。
+fn handle_agent_trust(args: &[String]) -> ExitCode {
+    let (Some(root), Some(agents)) = (args.get(1), find_flag_value(args, "--agent")) else {
+        eprintln!("expected trust <dir> --agent <agents> --json");
+        return ExitCode::from(1);
+    };
+    if !has_flag(args, "--json") {
+        eprintln!("expected trust <dir> --agent <agents> --json");
+        return ExitCode::from(1);
+    }
+    if let Ok(path) = env::var("FAKE_REIFU_ARGS_FILE") {
+        let _ = fs::write(path, json!(args).to_string());
+    }
+    let current = agent_trust(root).unwrap_or_default();
+    let fail = env::var("FAKE_REIFU_TRUST_FAIL").unwrap_or_default();
+    let mut failed = false;
+    let results: Vec<Value> = agents
+        .split(',')
+        .map(|agent| {
+            let config_path = format!(r"C:\Users\demo\.{agent}.json");
+            if current.get(agent).and_then(Value::as_str) == Some("untrusted") {
+                failed = true;
+                return json!({"agent": agent, "trust": "untrusted", "changed": false, "config_path": config_path,
+                              "error": format!("{agent} の設定でこのプロジェクトは信頼しないことになっています")});
+            }
+            if fail.split(',').any(|name| name == agent) {
+                failed = true;
+                return json!({"agent": agent, "trust": "unknown", "changed": false, "config_path": config_path,
+                              "error": "書いた信頼が消えました。Claude Code を閉じてからやり直してください"});
+            }
+            let marker = std::path::Path::new(root).join(format!(".fake-trusted-{agent}"));
+            let changed = !marker.is_file();
+            if fs::write(&marker, "").is_err() {
+                failed = true;
+                return json!({"agent": agent, "trust": "unknown", "error": "cannot write the trust marker"});
+            }
+            json!({"agent": agent, "trust": "trusted", "changed": changed, "config_path": config_path})
+        })
+        .collect();
+    println!("{}", json!({ "agents": results }));
+    ExitCode::from(if failed { 1 } else { 0 })
 }
 
 fn codex_trust(root: &str) -> Option<String> {

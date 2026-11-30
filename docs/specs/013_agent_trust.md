@@ -23,7 +23,7 @@ shikiban 010 §3.4 は Codex の信頼だけを聞いていた。reifu 018 で�
 * 聞くのは「これから使うエージェント」で、`status --json` の `trust` が `unknown` のものだけ。
   * New のあと: Phase 0 で開くエージェント（プロジェクトの画面で選んでいるエージェント。reifu の名前に直す）。
   * ランを始める前: そのランの実装担当・レビュー担当（レビューなしなら実装担当だけ）。再開（`recovery`）では聞かない。
-* `untrusted` のものは聞かずに知らせる（`codex-trust-warning` と同じトースト）: 「<agent> の設定で、このプロジェクトは信頼しないことになっています」。
+* `untrusted` のものは聞かずに知らせる（`codex-trust-warning` と同じトースト）: 「<agent> の設定で、このプロジェクトは信頼しないことになっています」。ランの前に未信頼のものを聞くときは、`untrusted` の知らせは聞いたあとの呼び直しで出す。
 * `trusted`・`not_required` と、`trust` に出ていないエージェント（`is_custom` など）は聞かない。
 
 ### 3.2 ダイアログ
@@ -37,7 +37,7 @@ shikiban 010 §3.4 は Codex の信頼だけを聞いていた。reifu 018 で�
 
 * core: `StatusReport.trust`（`BTreeMap<String, AgentTrust>`。`trusted`・`untrusted`・`unknown`・`not_required`、知らない値は `unknown`）。`TrustReport`（`agents[]` の `agent`・`trust`・`changed`・`config_path`・`backup_path`・`error`）。
 * infra: `ReifuClient::trust_agents(path, dir, agents)` は `reifu trust <dir> --agent a,b --json` を呼ぶ。Exit 1 でも JSON があれば結果を返す。名前は `LIMIT_AGENTS` の 4 つだけ。
-* `reifu_run_start` は、`trust` があれば 3.1 のとおりに `confirm_trust`（`{"confirm_trust":{"agents":[…]}}`）を返す。UI が聞いたあとは `trust_prompt_handled: true`（今の `codex_prompt_handled`）で呼び直す。`trust` がなければ 010 の Codex の確認のまま。
+* `reifu_run_start` は、`trust` があれば 3.1 のとおりに `confirm_trust`（`{"confirm_trust":{"agents":[…]}}`）を返す。UI が聞いたあとは `trust_prompt_handled: true`（`codex_prompt_handled` から改名）で呼び直す。`trust` がなければ 010 の Codex の確認のまま。
 * `reifu_agent_trust_status(project)` は `trust` を返す（ないときは `null`）。`reifu_trust_agents(project, agents)` は `TrustReport` を返す。
 
 ### 3.4 原因を調べる
@@ -47,13 +47,13 @@ shikiban 010 §3.4 は Codex の信頼だけを聞いていた。reifu 018 で�
 
 ## 4. 受け入れ基準
 
-- [ ] New のあとは Phase 0 で開くエージェントだけが聞かれる。ほかの有効なエージェントは出ない
-- [ ] 実装担当 Claude・レビュー担当 Codex のランで、両方が未信頼なら 1 つのダイアログに 2 つ出る。「信頼する」で両方が登録される。全部が信頼済みならダイアログは出ない
-- [ ] 一部だけ失敗したら、成功したものは登録済みのまま、失敗の理由が出る
-- [ ] 「今はしない」のあと、同じ組では聞かれない。新しいエージェントだけ聞かれる
-- [ ] Claude の未信頼で止まったランで「信頼して続ける」が出て、同じフェーズから再開する
-- [ ] `trust` のない reifu では 010 の動きのまま
-- [ ] README・設計書・手動確認の手順に書かれている
+- [x] New のあとは Phase 0 で開くエージェントだけが聞かれる。ほかの有効なエージェントは出ない
+- [x] 実装担当 Claude・レビュー担当 Codex のランで、両方が未信頼なら 1 つのダイアログに 2 つ出る。「信頼する」で両方が登録される。全部が信頼済みならダイアログは出ない
+- [x] 一部だけ失敗したら、成功したものは登録済みのまま、失敗の理由が出る
+- [x] 「今はしない」のあと、同じ組では聞かれない。新しいエージェントだけ聞かれる
+- [x] Claude の未信頼で止まったランで「信頼して続ける」が出て、同じフェーズから再開する
+- [x] `trust` のない reifu では 010 の動きのまま
+- [x] README・設計書・手動確認の手順に書かれている
 
 ## 5. 未確認のこと
 
