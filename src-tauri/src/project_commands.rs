@@ -10,6 +10,7 @@ use serde_json::Value;
 use shikiban_core::config::LauncherKind;
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::launch::{plan_project_command, Launcher};
+use shikiban_infra::app_icon::{read_project_icon, replace_project_icon, AppIcon, ProjectIcon};
 use shikiban_infra::exec::resolve_executable;
 use shikiban_infra::launch::OsLauncher;
 use tauri::State;
@@ -17,7 +18,7 @@ use tauri::State;
 use crate::app::ManagedRuntime;
 use crate::commands::{run_blocking, selected_project_target, LaunchResult};
 use crate::error::{lock_error, CommandResult};
-use crate::run_checks::read_project_config;
+use crate::run_checks::{project_preset, read_project_config};
 
 const MAX_WORDS: usize = 32;
 const MAX_COMMAND_CHARS: usize = 200;
@@ -219,6 +220,49 @@ pub async fn run_project_command(
     .await
 }
 
+/// アイコンを扱うのは `ts-electron` のプロジェクトだけ（017 §3.1）。
+const ICON_PRESET: &str = "ts-electron";
+
+fn project_root(runtime: &State<'_, ManagedRuntime>, project: &str) -> CommandResult<String> {
+    let guard = runtime.0.lock().map_err(|_| lock_error())?;
+    selected_project_target(&guard, project)
+}
+
+/// `ts-electron` のプロジェクトなら今のアイコン、ほかは `None`。
+pub(crate) fn icon_for_project(root: &str) -> Option<ProjectIcon> {
+    (project_preset(root).as_deref() == Some(ICON_PRESET)).then(|| read_project_icon(root))
+}
+
+pub(crate) fn replace_icon_for_project(root: &str, source: &str) -> CommandResult<AppIcon> {
+    if project_preset(root).as_deref() != Some(ICON_PRESET) {
+        return Err(UiError::new(
+            ErrorCode::PathInvalid,
+            "アイコンを差し替えられるのは ts-electron のプロジェクトだけです",
+        ));
+    }
+    replace_project_icon(root, source)
+}
+
+#[tauri::command]
+pub async fn project_icon(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<Option<ProjectIcon>> {
+    let root = project_root(&runtime, &project)?;
+    run_blocking(move || Ok(icon_for_project(&root))).await
+}
+
+/// 選んだ画像を確かめてから `build/icon.png` に置き換える（017 §3.2）。
+#[tauri::command]
+pub async fn replace_app_icon(
+    project: String,
+    path: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<AppIcon> {
+    let root = project_root(&runtime, &project)?;
+    run_blocking(move || replace_icon_for_project(&root, &path)).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -351,6 +395,34 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(read_project_commands(&dunce_root(dir.path())).is_empty());
+    }
+
+    #[test]
+    fn csp_only_adds_data_images() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        assert_eq!(
+            config["app"]["security"]["csp"],
+            "default-src 'self'; img-src 'self' data:"
+        );
+    }
+
+    #[test]
+    fn icons_are_only_for_ts_electron_projects() {
+        let (_dir, root) = project(r#"{"project":{"preset":"ts-electron"}}"#, &[]);
+        let icon = icon_for_project(&root).expect("electron");
+        assert_eq!((icon.icon, icon.problem), (None, None));
+        let images = tempfile::tempdir().expect("images");
+        let err =
+            replace_icon_for_project(&root, &images.path().join("missing.png").to_string_lossy())
+                .expect_err("missing");
+        assert_eq!(err.code, ErrorCode::PathInvalid);
+
+        let (_dir, root) = project(r#"{"project":{"preset":"rust-cli"}}"#, &[]);
+        assert!(icon_for_project(&root).is_none());
+        let err = replace_icon_for_project(&root, r"C:\x.png").expect_err("rust");
+        assert!(err.message.contains("ts-electron"));
+        assert!(!Path::new(&root).join("build").exists());
     }
 
     #[test]

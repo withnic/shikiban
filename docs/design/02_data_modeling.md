@@ -277,6 +277,12 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `ready` が偽になるのは、`workflow.require_files` のどれかがない（絶対パス・`..` を含むものもないとみなす）か、`command` が英数字と `. _ : / = @ + -` の語を空白で区切ったもの（32 語・200 文字まで）でないとき。
 * `run_project_command(project, step)` は step だけを受け取り、`.reifu.jsonc` を読み直して、最初の語を `PATH` / `PATHEXT` で解決し、`cmd.exe /d /k <解決したパス> <残りの語>` をプロジェクトで設定の `launcher` で起動する。返す `LaunchResult.name` は `command`。
 
+## 作ったアプリのアイコン（仕様 017）
+
+* `project_icon(project)` は、`.reifu.jsonc` の `project.preset` が `ts-electron` のときだけ `{icon: {data_url, width, height} | null, problem: string | null}` を返す（ほかは `null`）。`icon` も `problem` もなければ `build/icon.png` がない。
+* `replace_app_icon(project, path)` は、PNG の印と IHDR・正方形・256〜4096（大きさは IHDR で先に確かめ、通ったものだけを最後まで読む）・10 MB までを確かめ、`build`（リンク・ジャンクションでプロジェクトの外を指すものは拒否）の一時ファイルに書いてから `build/icon.png` に置き換える。合わないときは `path_invalid` で、何も書かない。
+* 表示は `data:image/png;base64,…` で、CSP は `default-src 'self'; img-src 'self' data:`。
+
 ## Phase 0 の資料（仕様 015）
 
 * `add_phase0_references(project, paths)` は、選択中のプロジェクトの `docs/references/` にファイルをコピーし、相対パス（`docs/references/要件.pdf`）の一覧を返す。20 個まで・1 つ 50 MB まで。ファイルでないもの・相対パス・上限を超えるもの・`docs` か `docs/references` がリンク（ジャンクション）でプロジェクトの外を指すものは、何もコピーせずに断る（`path_invalid` / `path_outside_root`）。同じ名前は上書きせず `名前 (2).拡張子`。コピーの途中で失敗したら、その呼び出しでコピーしたものを消して `storage_failed`。

@@ -380,6 +380,39 @@ export async function runProjectCommand(project: string, step: ProjectCommandSte
   return invoke<LaunchResult>("run_project_command", { project, step });
 }
 
+/** 作ったアプリのアイコン（017）。 */
+export interface AppIcon {
+  data_url: string;
+  width: number;
+  height: number;
+}
+
+/** `icon` も `problem` もなければ、まだアイコンがない。 */
+export interface ProjectIcon {
+  icon: AppIcon | null;
+  problem: string | null;
+}
+
+/** ts-electron のプロジェクトなら今のアイコン、ほかは null。 */
+export async function projectIcon(project: string): Promise<ProjectIcon | null> {
+  return invoke<ProjectIcon | null>("project_icon", { project });
+}
+
+export async function pickIconFile(): Promise<string | null> {
+  const result = await open({
+    directory: false,
+    multiple: false,
+    title: "アイコンの画像を選択",
+    filters: [{ name: "PNG の画像", extensions: ["png"] }],
+  });
+  return typeof result === "string" ? result : null;
+}
+
+/** 画像を確かめてから `build/icon.png` に置き換える（017 §3.2）。 */
+export async function replaceAppIcon(project: string, path: string): Promise<AppIcon> {
+  return invoke<AppIcon>("replace_app_icon", { project, path });
+}
+
 export async function addProject(path: string): Promise<ProjectListResponse> {
   return invoke<ProjectListResponse>("add_project", { path });
 }

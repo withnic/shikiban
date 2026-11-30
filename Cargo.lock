@@ -3630,6 +3630,7 @@ version = "0.1.4"
 dependencies = [
  "dunce",
  "junction",
+ "png",
  "serde",
  "serde_json",
  "sha2 0.11.2",

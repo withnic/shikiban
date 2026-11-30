@@ -28,6 +28,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 winreg = "0.56.0"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 tempfile = "3.27.0"
+png = "0.18.1"
 junction = "2.1.0"
 tauri = { version = "2.12.7", features = [] }
 tauri-build = { version = "2.7.6", features = [] }

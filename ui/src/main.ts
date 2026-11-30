@@ -15,7 +15,11 @@ import {
 import {
   type AgentDef,
   type ProjectCommand,
+  type ProjectIcon,
+  pickIconFile,
   projectCommands,
+  projectIcon,
+  replaceAppIcon,
   runProjectCommand,
   type UpdateNotices,
   type UpdateProduct,
@@ -62,6 +66,7 @@ import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { showPhase0Dialog } from "./phase0_dialog";
 import { projectCommandToast, renderProjectCommands } from "./project_commands";
+import { ICON_REPLACED, renderAppIcon } from "./app_icon";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
@@ -508,6 +513,7 @@ function renderDetail(project: ProjectListItem | null): void {
     rerenderReifuPanelOnly();
     rerenderRunOnly();
     rerenderProjectCommandsOnly();
+    rerenderAppIconOnly();
     void refreshProjectStatus(project.path, true);
 
     const rootKey = normalizePathKey(project.path);
@@ -571,6 +577,7 @@ async function refreshProjectStatus(
         rerenderReifuPanelOnly();
       }
       void refreshProjectCommands(projectPath);
+      void refreshAppIcon(projectPath);
     }
   }
 }
@@ -587,6 +594,47 @@ async function refreshProjectCommands(projectPath: string): Promise<void> {
   }
   projectCommandsCache.set(normalizePathKey(projectPath), commands);
   if (isCurrentProject(projectPath)) rerenderProjectCommandsOnly();
+}
+
+/** プロジェクトごとのアイコン（017）。ts-electron でなければ null。 */
+const appIconCache = new Map<string, ProjectIcon | null>();
+let replacingIcon = false;
+
+async function refreshAppIcon(projectPath: string): Promise<void> {
+  let state: ProjectIcon | null = null;
+  try {
+    state = await projectIcon(projectPath);
+  } catch {
+    // 選択が変わった・読めないときは出さない。
+  }
+  appIconCache.set(normalizePathKey(projectPath), state);
+  if (isCurrentProject(projectPath)) rerenderAppIconOnly();
+}
+
+function rerenderAppIconOnly(): void {
+  const slot = document.getElementById("project-icon-slot");
+  const project = getSelectedProject();
+  if (slot === null || project === null) return;
+  renderAppIcon(slot, appIconCache.get(normalizePathKey(project.path)) ?? null, replacingIcon, () => {
+    void handleReplaceIcon(project.path);
+  });
+}
+
+async function handleReplaceIcon(projectPath: string): Promise<void> {
+  try {
+    const path = await pickIconFile();
+    if (path === null) return;
+    replacingIcon = true;
+    rerenderAppIconOnly();
+    const icon = await replaceAppIcon(projectPath, path);
+    appIconCache.set(normalizePathKey(projectPath), { icon, problem: null });
+    showToast(toastContainer, ICON_REPLACED, "info");
+  } catch (err) {
+    showToast(toastContainer, formatError(err).text, "error");
+  } finally {
+    replacingIcon = false;
+    if (isCurrentProject(projectPath)) rerenderAppIconOnly();
+  }
 }
 
 function rerenderProjectCommandsOnly(): void {

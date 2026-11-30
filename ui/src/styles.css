@@ -1252,3 +1252,15 @@ body {
   color: var(--text-muted, inherit);
   font-size: 0.9em;
 }
+
+.app-icon-preview {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.app-icon-size {
+  font-size: 13px;
+  color: var(--text-muted, inherit);
+}

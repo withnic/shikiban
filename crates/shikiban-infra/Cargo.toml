@@ -7,10 +7,12 @@ publish.workspace = true
 
 [dependencies]
 dunce = { workspace = true }
+png = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 shikiban-core = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
 zip = { workspace = true }
@@ -21,7 +23,6 @@ winreg = { workspace = true }
 
 [dev-dependencies]
 junction = { workspace = true }
-tempfile = { workspace = true }
 
 [[test]]
 name = "launch_console_test"

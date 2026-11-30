@@ -213,6 +213,11 @@ export function renderProjectView(
     commandsSlot.id = "project-commands-slot";
     commandsSlot.className = "action-group";
     toolbar.appendChild(commandsSlot);
+    // 作ったアプリのアイコン（017）。ts-electron のときだけ main.ts が中身を入れる。
+    const iconSlot = document.createElement("div");
+    iconSlot.id = "project-icon-slot";
+    iconSlot.className = "action-group";
+    toolbar.appendChild(iconSlot);
 
     // エディター起動グループ
     const enabledEditors = getEnabledEditors(config.editors);

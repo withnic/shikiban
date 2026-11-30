@@ -49,6 +49,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトの列挙 |
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
+|  | `app_icon` | 作ったアプリのアイコン（`build/icon.png`）の読み込みと、PNG・大きさを確かめてからの置き換え |
 |  | `references` | Phase 0 の資料を `docs/references/` にコピーする（上限・同じ名前の番号付け・プロジェクトの外を指すリンクの拒否） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
 |  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト）、`processes`（Windows API のプロセス一覧と裏で続くインストーラーの検出） |
@@ -59,7 +60,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
-| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・Phase 0 の資料・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
+| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・Phase 0 の資料・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
 
 ### 2.2 IPC コマンド
 
@@ -86,7 +87,7 @@ shikiban/
 │   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
-│   │   ├── src/{lib,store,fs,exec,launch,references,reifu_client,git_client}.rs
+│   │   ├── src/{lib,store,fs,exec,launch,references,app_icon,reifu_client,git_client}.rs
 │   │   ├── src/setup/{mod,registry,reifu_download,runner}.rs
 │   │   └── tests/{fixtures/, *.rs}
 │   ├── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
@@ -99,7 +100,7 @@ shikiban/
 │   └── src/{main,app,commands,executables,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
-│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,commit_dialog,run_view,settings,first_run_setup,toast}.ts
+│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
 │       └── *.test.ts
 ├── docs/
 │   ├── design/
@@ -122,7 +123,7 @@ shikiban/
   * New・導入では、ジャンクションを解決した対象の直下に `.git` がなければ、ドライブのルートまで最も近い親の `.git` ファイルまたはディレクトリを探す。プレビューで親を表示し、適用時にも reifu の起動前に再検査する。入れ子になる場合はユーザーの確認を必須とする。
 * **Tauri の権限・ネットワーク境界**:
   * フロントエンドには shell / fs プラグインを渡さない。capability は `core:default` と、フォルダー選択用の `dialog:allow-open` だけ（updater の `check` / `download` / `install` / `download-and-install` は明示的に deny し、更新は Rust 側の `updates` のコマンドからだけ行う）。プロセス起動・ファイル読み取り・reifu ダウンロードはすべて Rust 側の IPC コマンドで行い、引数をそこで検証する。
-  * CSP は `default-src 'self'`。reifu の導入と旧版の置き換え（`shikiban-infra::setup::reifu_download`）は、許可ホスト 4 種（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）への接続・リダイレクトを許可し、SHA-256 検証が完了してから書き込む。shikiban 自身の配布元は Tauri の設定で固定し、配布物を公開鍵で検証してからインストーラーを起動する。
+  * CSP は `default-src 'self'; img-src 'self' data:`（`data:` の画像は作ったアプリのアイコンの表示のため。仕様 017）。reifu の導入と旧版の置き換え（`shikiban-infra::setup::reifu_download`）は、許可ホスト 4 種（`api.github.com` / `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）への接続・リダイレクトを許可し、SHA-256 検証が完了してから書き込む。shikiban 自身の配布元は Tauri の設定で固定し、配布物を公開鍵で検証してからインストーラーを起動する。
 * **OS / WSL 差異**:
   * パスは Windows 形式で扱い、`\\?\` は `dunce` で外す。UNC（`\\wsl$` を含む）は MVP では拒否する。
   * 生成・編集するファイルは UTF-8（BOM なし）・LF。
@@ -214,6 +215,7 @@ shikiban/
 * `2026-11-29`（仕様 010 §3.4）: Codex は信頼していないプロジェクトの `.codex/` を読まない。信頼は利用者の `~/.codex/config.toml` に残り、ほかの Codex のセッションにも効くので、shikiban は聞いてから `reifu codex trust` を呼び、自分では書かない。断ったときはアプリの終了まで同じプロジェクトでは聞かない。
 * `2026-11-30`（仕様 012 §3.1）: 利用の上限はプロジェクトではなくアカウントのものなので、どのプロジェクトの `status --json` で読んだ `agent_limits` も、UI のひとつの値として全体に使う。`until` を過ぎたものは読み直さずに上限中でなくし、1 分ごとに表示を更新する。shikiban は上限を自分で記録しない（記録は reifu の利用者ごとの場所にある）。
 * `2026-11-30`（仕様 012 §3.2）: run 開始のダイアログでは上限中のエージェントを選べなくするが、プロジェクトの画面のエージェントの選択は既定のエージェントとして保存されるので選べるままにして、「エージェントを起動」を押せなくする。選んであった担当が上限中のときは選んだままにして理由を出し、復帰すれば何もせずに押せるようにする。「上限を解除」は課金でリセットしたときのためで、確かめてから `reifu limits clear` を呼ぶ（エージェントは deny しているので、shikiban の操作だけが解除する）。
+* `2026-11-30`（仕様 017）: アイコンは reifu 020 が決めた `build/icon.png` だけを扱い、PNG 以外の変換や大きさの変換はしない（画像処理の依存を増やさず、electron-builder が `build/icon.png` から Windows のアイコンを作る）。大きさは IHDR で先に確かめ、通ったものだけを最後まで読んで壊れていないかを見る（巨大な画像を展開しない）。一時ファイルから置き換えるので、途中で失敗しても前のアイコンが残る。表示のために CSP に `img-src 'self' data:` だけを足す。
 * `2026-11-30`（仕様 016）: 作ったプログラムのコマンドは、プリセットが決めた `.reifu.jsonc` の `workflow.commands` から読む（shikiban がプリセットごとのコマンドを持たない）。UI からはコマンドの文字列を受け取らず step だけを受け取り、`cmd.exe` に渡せる文字だけの語に限る。開発用のサーバーやアプリは止めるまで動き、インストーラーの作成はログを読みたいので、shikiban の中でログを出さずに外部ターミナルで `cmd /k` にして、終わってもターミナルを残す。
 * `2026-11-30`（仕様 015）: Phase 0 の資料は、エージェントがプロジェクトの外を読めないことがあるので `docs/references/` にコピーする。設計書の隣に置き、コミットするかは設計のコミットの一覧で利用者が決める（資料をコミットしない設定は足さない）。最初の指示に足すのは決まった文だけにして、ファイル名をコマンドの引数に入れない（名前に引数を壊す文字があっても起動が安全なまま）。
 * `2026-11-30`（仕様 011 §3.1・§3.2）: New の時点ではまだ何を作るかが決まっていないので、プリセットは「Phase 0 で決める」（`minimal`）を勧め、Phase 0 で決めたもの（`recommended_preset`）に設計のコミットのときに切り替える。切り替えは `.reifu.jsonc`・`AGENTS.md`・`.gitignore` などを書き換えるので、「コミット」を 2 回押しにして、切り替えで変わったファイルを確かめてからコミットさせる（1 回でコミットまで進めると、見ていない変更が入る）。
