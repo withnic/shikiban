@@ -49,6 +49,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトの列挙 |
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
+|  | `references` | Phase 0 の資料を `docs/references/` にコピーする（上限・同じ名前の番号付け・プロジェクトの外を指すリンクの拒否） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
 |  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト）、`processes`（Windows API のプロセス一覧と裏で続くインストーラーの検出） |
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認、起動時バックグラウンド検出（実行ファイル・セットアップ） |
@@ -58,7 +59,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
-| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
+| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・Phase 0 の資料・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
 
 ### 2.2 IPC コマンド
 
@@ -85,7 +86,7 @@ shikiban/
 │   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
-│   │   ├── src/{lib,store,fs,exec,launch,reifu_client,git_client}.rs
+│   │   ├── src/{lib,store,fs,exec,launch,references,reifu_client,git_client}.rs
 │   │   ├── src/setup/{mod,registry,reifu_download,runner}.rs
 │   │   └── tests/{fixtures/, *.rs}
 │   ├── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
@@ -98,7 +99,7 @@ shikiban/
 │   └── src/{main,app,commands,executables,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
-│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,commit_dialog,run_view,settings,first_run_setup,toast}.ts
+│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,commit_dialog,run_view,settings,first_run_setup,toast}.ts
 │       └── *.test.ts
 ├── docs/
 │   ├── design/
@@ -213,6 +214,7 @@ shikiban/
 * `2026-11-29`（仕様 010 §3.4）: Codex は信頼していないプロジェクトの `.codex/` を読まない。信頼は利用者の `~/.codex/config.toml` に残り、ほかの Codex のセッションにも効くので、shikiban は聞いてから `reifu codex trust` を呼び、自分では書かない。断ったときはアプリの終了まで同じプロジェクトでは聞かない。
 * `2026-11-30`（仕様 012 §3.1）: 利用の上限はプロジェクトではなくアカウントのものなので、どのプロジェクトの `status --json` で読んだ `agent_limits` も、UI のひとつの値として全体に使う。`until` を過ぎたものは読み直さずに上限中でなくし、1 分ごとに表示を更新する。shikiban は上限を自分で記録しない（記録は reifu の利用者ごとの場所にある）。
 * `2026-11-30`（仕様 012 §3.2）: run 開始のダイアログでは上限中のエージェントを選べなくするが、プロジェクトの画面のエージェントの選択は既定のエージェントとして保存されるので選べるままにして、「エージェントを起動」を押せなくする。選んであった担当が上限中のときは選んだままにして理由を出し、復帰すれば何もせずに押せるようにする。「上限を解除」は課金でリセットしたときのためで、確かめてから `reifu limits clear` を呼ぶ（エージェントは deny しているので、shikiban の操作だけが解除する）。
+* `2026-11-30`（仕様 015）: Phase 0 の資料は、エージェントがプロジェクトの外を読めないことがあるので `docs/references/` にコピーする。設計書の隣に置き、コミットするかは設計のコミットの一覧で利用者が決める（資料をコミットしない設定は足さない）。最初の指示に足すのは決まった文だけにして、ファイル名をコマンドの引数に入れない（名前に引数を壊す文字があっても起動が安全なまま）。
 * `2026-11-30`（仕様 011 §3.1・§3.2）: New の時点ではまだ何を作るかが決まっていないので、プリセットは「Phase 0 で決める」（`minimal`）を勧め、Phase 0 で決めたもの（`recommended_preset`）に設計のコミットのときに切り替える。切り替えは `.reifu.jsonc`・`AGENTS.md`・`.gitignore` などを書き換えるので、「コミット」を 2 回押しにして、切り替えで変わったファイルを確かめてからコミットさせる（1 回でコミットまで進めると、見ていない変更が入る）。
 * `2026-11-30`（仕様 013 §3.1・§3.2）: 信頼の確認は、これから使うエージェントだけにする（New のあとは Phase 0 で開くもの、ランの前はその担当）。使わないエージェントまで聞くと、利用者の設定を必要以上に書き換えるため。未信頼のものは 1 つのダイアログでまとめて聞き、登録は `reifu trust` に任せる（shikiban は利用者の設定を自分で書かない）。一部のエージェントの登録に失敗しても、成功したものは戻さず、失敗の理由だけを出してランを始めない。
 * `2026-11-30`（仕様 014 §3.1・§3.2）: GUI から選べる制限時間は 60・90・120 分だけにし、無制限は CLI に残す。止まらないランは画面からは区別がつかず、上限のある時間で止めて延ばす方が分かりやすいため。時間切れからの再開は、ネットワークの再開と違って設定を何も変えず、制限時間だけを延ばす。

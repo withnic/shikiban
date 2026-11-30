@@ -348,6 +348,18 @@ export async function pickProjectFolder(): Promise<string | null> {
   return typeof result === "string" ? result : null;
 }
 
+/** Phase 0 に添える資料を選ぶ（複数可）。キャンセルなら空。 */
+export async function pickReferenceFiles(): Promise<string[]> {
+  const result = await open({ directory: false, multiple: true, title: "Phase 0 に添える資料を選択" });
+  if (result === null) return [];
+  return Array.isArray(result) ? result : [result];
+}
+
+/** 資料を `docs/references/` にコピーし、プロジェクトからの相対パスを返す（015 §3.2）。 */
+export async function addPhase0References(project: string, paths: readonly string[]): Promise<string[]> {
+  return invoke<string[]>("add_phase0_references", { project, paths });
+}
+
 export async function addProject(path: string): Promise<ProjectListResponse> {
   return invoke<ProjectListResponse>("add_project", { path });
 }

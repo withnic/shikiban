@@ -57,6 +57,7 @@ import {
 } from "./api";
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
+import { showPhase0Dialog } from "./phase0_dialog";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
@@ -223,9 +224,12 @@ function rerenderStageSlotOnly(): void {
   renderStageSlot(stageSlot, vm, {
     onNextPromptAction: (promptKind) => {
       const agent = getEffectiveSelectedAgent();
-      if (agent !== null) {
-        void handleLaunchAgent(agent.id, undefined, promptKind);
+      if (agent === null) return;
+      if (promptKind === "phase0") {
+        showPhase0Dialog(project.path, () => handleLaunchAgent(agent.id, undefined, "phase0"));
+        return;
       }
+      void handleLaunchAgent(agent.id, undefined, promptKind);
     },
     onRefreshStatus: () => {
       void refreshProjectStatus(project.path, false);

@@ -24,6 +24,7 @@ use shikiban_infra::fs::{
 };
 use shikiban_infra::git_client::GitClient;
 use shikiban_infra::launch::OsLauncher;
+use shikiban_infra::references::{add_references, has_references, PHASE0_REFERENCES_HINT};
 use shikiban_infra::reifu_client::ReifuClient;
 use shikiban_infra::setup::SetupService;
 use tauri::{AppHandle, Emitter, State};
@@ -168,6 +169,9 @@ pub async fn launch_agent(
         };
         if let Some((client, path, root)) = investigation {
             append_investigation_phase(&mut snapshot.prompts, &client, &path, &root);
+        }
+        if let Ok(root) = resolve_project_dir(&snapshot.selected, &OsFsProbe) {
+            append_references_hint(&mut snapshot.prompts, prompt, &root);
         }
 
         let result = execute_agent_launch(
@@ -388,6 +392,13 @@ fn append_investigation_phase(
             prompts.investigate.push_str(" 対象フェーズ：");
             prompts.investigate.push_str(&phase.name);
         }
+    }
+}
+
+/// `docs/references/` に資料があれば、Phase 0 の最初の指示に決まった文を足す（015 §3.3）。
+fn append_references_hint(prompts: &mut Prompts, prompt: Option<PromptKind>, root: &str) {
+    if prompt == Some(PromptKind::Phase0) && has_references(root) {
+        prompts.phase0.push_str(PHASE0_REFERENCES_HINT);
     }
 }
 
@@ -993,6 +1004,20 @@ pub async fn preset_apply(
     let (client, path, root) = project_reifu_context(&runtime, &project)?;
     let setup_service = setup_manager.service();
     run_blocking(move || preset_apply_on_disk(&client, &path, &root, &preset, &setup_service)).await
+}
+
+/// Phase 0 に添える資料を `docs/references/` にコピーする（015 §3.2）。
+#[tauri::command]
+pub async fn add_phase0_references(
+    project: String,
+    paths: Vec<String>,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<Vec<String>> {
+    let root = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        selected_project_target(&guard, &project)?
+    };
+    run_blocking(move || add_references(&root, &paths)).await
 }
 
 #[tauri::command]
@@ -2141,6 +2166,34 @@ pub(crate) mod tests {
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn references_hint_is_added_only_to_phase0_when_docs_references_has_files() {
+        let project = tempfile::tempdir().expect("project");
+        let root = project.path().to_string_lossy().into_owned();
+        let original = Prompts::default();
+        let mut prompts = original.clone();
+        append_references_hint(&mut prompts, Some(PromptKind::Phase0), &root);
+        assert_eq!(prompts.phase0, original.phase0);
+
+        std::fs::create_dir_all(project.path().join("docs/references")).expect("dir");
+        append_references_hint(&mut prompts, Some(PromptKind::Phase0), &root);
+        assert_eq!(
+            prompts.phase0, original.phase0,
+            "an empty folder adds nothing"
+        );
+
+        std::fs::write(project.path().join("docs/references/memo.md"), "memo").expect("write");
+        append_references_hint(&mut prompts, Some(PromptKind::AddFeature), &root);
+        append_references_hint(&mut prompts, None, &root);
+        assert_eq!(prompts, original);
+        append_references_hint(&mut prompts, Some(PromptKind::Phase0), &root);
+        assert_eq!(
+            prompts.phase0,
+            format!("{}{PHASE0_REFERENCES_HINT}", original.phase0)
+        );
+        assert!(!prompts.phase0.contains("memo.md"));
     }
 
     #[test]

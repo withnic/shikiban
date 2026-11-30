@@ -270,6 +270,11 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。
 
+## Phase 0 の資料（仕様 015）
+
+* `add_phase0_references(project, paths)` は、選択中のプロジェクトの `docs/references/` にファイルをコピーし、相対パス（`docs/references/要件.pdf`）の一覧を返す。20 個まで・1 つ 50 MB まで。ファイルでないもの・相対パス・上限を超えるもの・`docs` か `docs/references` がリンク（ジャンクション）でプロジェクトの外を指すものは、何もコピーせずに断る（`path_invalid` / `path_outside_root`）。同じ名前は上書きせず `名前 (2).拡張子`。コピーの途中で失敗したら、その呼び出しでコピーしたものを消して `storage_failed`。
+* Phase 0 の起動のとき、`docs/references/` にファイルがあれば、`prompts.phase0` の最後に決まった文 ` The user put reference files in docs/references/. Read them before asking questions.` を足す。ファイル名は引数に入れない。
+
 ## プリセットの切り替えのデータ（仕様 011）
 
 * `NewDefaults.preset_chosen` は、`preset` を 011 から保存したか。ない（偽の）ときは、011 より前に既定のまま保存された値として使わず、「Phase 0 で決める」（`minimal`）を選ぶ。New・「reifu を導入」の完了のたびに `true` で保存する。
