@@ -62,7 +62,22 @@
       "Bash(Remove-Item*-Recurse*)",
       "Bash(rd /s*)",
       "Bash(rmdir /s*)",
-      "Bash(del /s*)"
+      "Bash(del /s*)",
+      "Bash(agy)",
+      "Bash(agy *)",
+      "Bash(agy.exe*)",
+      "Bash(agy.cmd*)",
+      "Bash(reifu run*agy*)",
+      "Bash(reifu run*antigravity*)",
+      "Bash(reifu run --implementer agy*)",
+      "Bash(reifu run --implementer=agy*)",
+      "Bash(reifu run --reviewer agy*)",
+      "Bash(reifu run --reviewer=agy*)",
+      "Bash(reifu run --implementer antigravity*)",
+      "Bash(reifu run --implementer=antigravity*)",
+      "Bash(reifu run --reviewer antigravity*)",
+      "Bash(reifu run --reviewer=antigravity*)",
+      "Edit(~/AppData/Local/reifu/**)"
     ]
   }
 }
