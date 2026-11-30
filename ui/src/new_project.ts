@@ -18,6 +18,42 @@ function localFolder(path: string): boolean {
     && !path.split(/[\\/]/u).some((part) => part === "." || part === "..");
 }
 
+/** 「Phase 0 で決める」で作るプリセット。 */
+export const PHASE0_PRESET = "minimal";
+
+const PRESET_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "go-cli": "Go のコマンドラインツール",
+  "rust-cli": "Rust のコマンドラインツール",
+  "ts-web": "TypeScript の Web アプリ",
+  "ts-electron": "TypeScript の Windows アプリ（Electron）",
+};
+
+/** 組み込みのプリセットには説明を付ける（`ts-electron — TypeScript の Windows アプリ（Electron）`）。 */
+export function presetDescriptionLabel(name: string, builtin = true): string {
+  const description = builtin ? PRESET_DESCRIPTIONS[name] : undefined;
+  return description === undefined ? name : `${name} — ${description}`;
+}
+
+export function presetOptionLabel(preset: Preset): string {
+  if (preset.name === PHASE0_PRESET) return "Phase 0 で決める（おすすめ）";
+  return presetDescriptionLabel(preset.name, preset.source === "builtin");
+}
+
+/** 「Phase 0 で決める」（minimal）を一番上にし、minimal を 2 つ並べない。 */
+export function orderedPresets(presets: readonly Preset[]): Preset[] {
+  return [
+    ...presets.filter((preset) => preset.name === PHASE0_PRESET),
+    ...presets.filter((preset) => preset.name !== PHASE0_PRESET),
+  ];
+}
+
+/** 011 より前に保存されたプリセット（多くは既定の rust-cli）は使わず、「Phase 0 で決める」にする。 */
+export function initialPreset(defaults: NewDefaults): string {
+  return defaults.preset_chosen === true && defaults.preset !== "" ? defaults.preset : PHASE0_PRESET;
+}
+
+export const PHASE0_HINT = "何を作るかを Phase 0 で話したあと、設計のコミットのときに合うプリセットへ切り替えます";
+
 export function canPreviewSetup(request: SetupRequest, presets: readonly Preset[]): boolean {
   return presets.some(({ name }) => name === request.preset)
     && (request.kind === "new"
@@ -64,8 +100,8 @@ export function showSetupDialog(
   const title = dir === null ? "New" : "reifu を導入";
   const dialog = openDialog(title);
   const request: SetupRequest = dir === null
-    ? { kind: "new", name: "", parent: defaults.parent || workspaceDirs[0] || "", preset: defaults.preset }
-    : { kind: "init", dir, preset: defaults.preset };
+    ? { kind: "new", name: "", parent: defaults.parent || workspaceDirs[0] || "", preset: initialPreset(defaults) }
+    : { kind: "init", dir, preset: initialPreset(defaults) };
   const locations = [...workspaceDirs];
   const hasWorkspace = (path: string) =>
     workspaceDirs.some((dir) => normalizePathKey(dir) === normalizePathKey(path));
@@ -188,14 +224,20 @@ export function showSetupDialog(
         const select = document.createElement("select");
         select.className = "select";
         select.disabled = pending;
-        for (const preset of presets) {
-          const option = dialogText("option", preset.name);
+        for (const preset of orderedPresets(presets)) {
+          const option = dialogText("option", presetOptionLabel(preset));
           option.value = preset.name;
           select.append(option);
         }
         select.value = request.preset;
-        select.addEventListener("change", () => { request.preset = select.value; update(); });
-        dialog.append(dialogField("プリセット", select), targetError);
+        const phase0Hint = dialogText("p", "");
+        phase0Hint.className = "setup-preset-hint";
+        const showHint = () => {
+          phase0Hint.textContent = request.preset === PHASE0_PRESET ? PHASE0_HINT : "";
+        };
+        showHint();
+        select.addEventListener("change", () => { request.preset = select.value; showHint(); update(); });
+        dialog.append(dialogField("プリセット", select), phase0Hint, targetError);
         update();
         footer.append(confirm);
         if (pending) dialog.append(dialogText("p", "読み込み中…"));
@@ -294,7 +336,7 @@ export function showSetupDialog(
     try {
       presets = await listPresets();
       if (!presets.some((preset) => preset.name === request.preset)) {
-        request.preset = presets[0]?.name ?? "";
+        request.preset = orderedPresets(presets)[0]?.name ?? "";
       }
     } catch (error) {
       step = { kind: "error", message: `プリセットの取得\n${formatError(error).text}` };

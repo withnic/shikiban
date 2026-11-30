@@ -92,6 +92,8 @@ pub enum ReifuCommandKind {
     Scan,
     Network,
     CodexTrust,
+    /// `reifu preset apply --json`。Exit 2 は書き換えのあとの sync が止まったとき（`synced: false`）。
+    PresetApply,
     /// `reifu trust --json`。Exit 1 でも結果の JSON を返す（失敗したエージェントがあるとき）。
     Trust,
     LimitsClear,
@@ -396,6 +398,7 @@ pub fn classify_exit_code(
         }
         Some(3) if kind == ReifuCommandKind::LinkCheck => Ok(ReifuExitOutcome::LinkIssues),
         Some(1) if kind == ReifuCommandKind::Trust => Ok(ReifuExitOutcome::ResultNotice),
+        Some(2) if kind == ReifuCommandKind::PresetApply => Ok(ReifuExitOutcome::ResultNotice),
         code => {
             let code_label = code
                 .map(|c| c.to_string())
@@ -548,6 +551,35 @@ pub struct StatusReport {
     /// プロジェクトで使うエージェントの信頼（reifu 018）。古い reifu では `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<BTreeMap<String, AgentTrust>>,
+    /// Phase 0 で決めたプリセット（`01_project_overview.md` の `<!-- reifu:preset=… -->`、reifu 014）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_preset: Option<String>,
+}
+
+/// `reifu preset apply <name> <dir> --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetApplyReport {
+    pub preset: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub files: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub skipped: Vec<String>,
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+}
+
+/// `reifu preset apply <name> <dir> --json` の引数を組み立てる。
+pub fn args_preset_apply(dir: &str, preset: &str) -> Result<Vec<String>, UiError> {
+    validate_preset_name(preset)?;
+    Ok(["preset", "apply", preset, dir, "--json"]
+        .map(str::to_owned)
+        .into())
 }
 
 /// エージェントのプロジェクトの信頼（reifu 018）。知らない値は `Unknown`。

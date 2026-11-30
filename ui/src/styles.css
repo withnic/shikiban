@@ -1246,3 +1246,9 @@ body {
 .limit-actions[hidden] {
   display: none;
 }
+
+.setup-preset-hint {
+  margin: 4px 0 0;
+  color: var(--text-muted, inherit);
+  font-size: 0.9em;
+}

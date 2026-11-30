@@ -255,6 +255,11 @@ type PhaseRunRecord struct {
 - `reifu codex trust <dir> --json` は、登録したら `{"trust":"trusted","changed":true,"config_path":"…","backup_path":"…"}` を返す（設定を新しく作ったときは `backup_path` なし）。信頼済みは `changed: false` で Exit 0。明示的な `untrusted` は `trust: "untrusted"` で Exit 1（書き換えない）。読み書きの失敗も Exit 1。
 - `reifu run` は組み込みの Codex に `-c sandbox_workspace_write.network_access=<値>` と `-c approval_policy="<値>"` を渡すので、信頼していなくてもネットワークの設定は効く。`run_started` と `run_plan` に `codex_trust` が入る（Codex を使うときだけ）。
 
+## プリセットの切り替え（reifu 014）
+
+- `status --json` の `recommended_preset` は、`docs/design/01_project_overview.md` の最初の `<!-- reifu:preset=<name> -->` の値（記録がない・名前が不正なときは出ない）。`minimal` の Phase 0 でエージェントが書く。
+- `reifu preset apply <name> <dir> --json` は `{"preset":"ts-electron","previous":"minimal","changed":true,"files":[…],"skipped":[…],"synced":true,"backup_path":".reifu.jsonc.bak"}` を返す。プリセットで決まるところ（許すコマンド・検査のコマンド・`AGENTS.md` の Development commands・`.gitignore`・生成時のままの `prompts/add_feature.md` など）だけを書き換え、直してあったファイルは `skipped` に入れて書き換えない。同じプリセットは `changed: false` で Exit 0。知らないプリセット・検査に通らない設定は何も書かずに Exit 1。書き換えのあとの sync が止まったときは `synced: false` と sync と同じ終了コード（2）。
+
 ## エージェントの信頼（reifu 018）
 
 - `status --json` の `trust` は、`agents.targets` のエージェントと（`~/.gemini/antigravity-cli/` があれば）`agy` の信頼: `{"trust":{"claude":"trusted","codex":"unknown","gemini":"not_required","agy":"trusted"}}`。値は `trusted`・`untrusted`・`unknown`・`not_required`（Gemini CLI の `security.folderTrust.enabled` が無効）。

@@ -24,6 +24,9 @@ pub struct NewDefaults {
     pub parent: String,
     #[serde(default)]
     pub preset: String,
+    /// `preset` を 011 から保存した（利用者が選んだ）か。ない古い値は既定のまま保存されたものとして使わない。
+    #[serde(default)]
+    pub preset_chosen: bool,
     #[serde(default)]
     pub agent: String,
 }
@@ -170,6 +173,7 @@ impl AppState {
         }
         if !preset.is_empty() {
             self.new_defaults.preset = preset.to_string();
+            self.new_defaults.preset_chosen = true;
         }
     }
 

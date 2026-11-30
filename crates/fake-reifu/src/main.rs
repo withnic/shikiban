@@ -154,17 +154,65 @@ fn target_dir(args: &[String]) -> String {
 }
 
 fn handle_preset(args: &[String]) -> ExitCode {
+    if args.get(1).map(String::as_str) == Some("apply") {
+        return handle_preset_apply(args);
+    }
     if args.get(1).map(String::as_str) != Some("list") {
         eprintln!("expected `preset list`");
         return ExitCode::from(1);
     }
-    let presets = json!([
+    let mut presets = json!([
         { "name": "rust-cli", "source": "builtin" },
         { "name": "go-cli", "source": "builtin" },
         { "name": "ts-app", "source": "user" }
     ]);
+    // `FAKE_REIFU_MORE_PRESETS` adds minimal and ts-electron (011's preset switch).
+    if env::var_os("FAKE_REIFU_MORE_PRESETS").is_some() {
+        if let Some(list) = presets.as_array_mut() {
+            list.push(json!({ "name": "minimal", "source": "builtin" }));
+            list.push(json!({ "name": "ts-electron", "source": "builtin" }));
+        }
+    }
     println!("{presets}");
     ExitCode::SUCCESS
+}
+
+/// `preset apply <name> <dir> --json`。`.reifu.jsonc` の `project.preset` を書き換える。
+/// `FAKE_REIFU_PRESET_APPLY` が `fail` なら Exit 1、`unsynced` なら書き換えて `synced: false` で Exit 2。
+fn handle_preset_apply(args: &[String]) -> ExitCode {
+    let (Some(preset), Some(root)) = (args.get(2), args.get(3)) else {
+        eprintln!("expected preset apply <name> <dir> --json");
+        return ExitCode::from(1);
+    };
+    if !has_flag(args, "--json") {
+        eprintln!("expected preset apply <name> <dir> --json");
+        return ExitCode::from(1);
+    }
+    if let Ok(path) = env::var("FAKE_REIFU_ARGS_FILE") {
+        let _ = fs::write(path, json!(args).to_string());
+    }
+    let mode = env::var("FAKE_REIFU_PRESET_APPLY").unwrap_or_default();
+    if mode == "fail" {
+        eprintln!(".reifu.jsonc の検査に通りません");
+        return ExitCode::from(1);
+    }
+    let config = std::path::Path::new(root).join(".reifu.jsonc");
+    let previous = fs::read_to_string(&config)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value["project"]["preset"].as_str().map(str::to_owned));
+    if fs::write(&config, json!({"project": {"preset": preset}}).to_string()).is_err() {
+        eprintln!("cannot write .reifu.jsonc");
+        return ExitCode::from(1);
+    }
+    let synced = mode != "unsynced";
+    println!(
+        "{}",
+        json!({"preset": preset, "previous": previous, "changed": true,
+               "files": [".gitignore", ".reifu.jsonc", "AGENTS.md"], "skipped": ["prompts/add_feature.md"],
+               "synced": synced, "backup_path": ".reifu.jsonc.bak"})
+    );
+    ExitCode::from(if synced { 0 } else { 2 })
 }
 
 fn handle_setup(command: &str, args: &[String], scenario: &str) -> ExitCode {
@@ -376,6 +424,9 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
     }
     if let Some(trust) = agent_trust(&root) {
         report["trust"] = Value::Object(trust);
+    }
+    if let Ok(preset) = env::var("FAKE_REIFU_RECOMMENDED_PRESET") {
+        report["recommended_preset"] = json!(preset);
     }
     if let Ok(gate) = env::var("FAKE_REIFU_GATE") {
         // `approved` / `unapproved`: an npm run test:e2e gate (reifu 017).

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applySetup, checkSetupTarget, listPresets, pickProjectFolder, previewSetup, type SetupReport, type SetupRequest, type SetupResult } from "./api";
-import { canPreviewSetup, nextSetupStep, showSetupDialog, validProjectName } from "./new_project";
+import { canPreviewSetup, initialPreset, nextSetupStep, orderedPresets, PHASE0_HINT, PHASE0_PRESET, presetOptionLabel, showSetupDialog, validProjectName } from "./new_project";
 
 const report: SetupReport = {
   root: "C:\\work\\demo", preset: "rust-cli", files: ["AGENTS.md"], changed_paths: [], warnings: [],
@@ -246,4 +246,51 @@ it("adds an unlisted location only on apply and shows a workspace save error aft
   expect(find("p", "プロジェクトを登録しました。")).toBeDefined();
   expect(body.find((element) => element.attributes.get("role") === "alert")?.textContent)
     .toContain("設定が変更されました");
+});
+
+it("puts Phase 0 first, never lists minimal twice, and describes the built-in presets", () => {
+  const presets = [
+    { name: "rust-cli", source: "builtin" }, { name: "ts-app", source: "user" },
+    { name: "minimal", source: "builtin" }, { name: "ts-electron", source: "builtin" },
+  ];
+  expect(orderedPresets(presets).map(presetOptionLabel)).toEqual([
+    "Phase 0 で決める（おすすめ）",
+    "rust-cli — Rust のコマンドラインツール",
+    "ts-app",
+    "ts-electron — TypeScript の Windows アプリ（Electron）",
+  ]);
+  expect(orderedPresets(presets).filter((preset) => preset.name === "minimal")).toHaveLength(1);
+});
+
+it("uses Phase 0 unless the user chose a preset since 011", () => {
+  expect(initialPreset({ parent: "", preset: "rust-cli", agent: "" })).toBe(PHASE0_PRESET);
+  expect(initialPreset({ parent: "", preset: "", agent: "", preset_chosen: true })).toBe(PHASE0_PRESET);
+  expect(initialPreset({ parent: "", preset: "go-cli", agent: "", preset_chosen: true })).toBe("go-cli");
+});
+
+it("selects Phase 0 by default, explains it, and creates with minimal", async () => {
+  vi.useFakeTimers();
+  const body = new TestElement("body");
+  vi.stubGlobal("document", { body, createElement: (tag: string) => new TestElement(tag) });
+  vi.stubGlobal("window", globalThis);
+  vi.mocked(listPresets).mockResolvedValue([{ name: "rust-cli", source: "builtin" }, { name: "minimal", source: "builtin" }]);
+  vi.mocked(checkSetupTarget).mockResolvedValue(undefined);
+  vi.mocked(previewSetup).mockResolvedValue({ report: { ...report, preset: "minimal" }, parent_repo: null, missing_tools: [] });
+  showSetupDialog(defaults, "C:\\work\\demo", vi.fn(), vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  const select = body.find((element) => element.tag === "select")!;
+  expect(select.value).toBe("minimal");
+  expect(select.children.map((option) => option.textContent)).toEqual(["Phase 0 で決める（おすすめ）", "rust-cli — Rust のコマンドラインツール"]);
+  expect(body.find((element) => element.textContent === PHASE0_HINT)).toBeDefined();
+  select.value = "rust-cli";
+  select.dispatchEvent(new Event("change"));
+  expect(body.find((element) => element.textContent === PHASE0_HINT)).toBeUndefined();
+  select.value = "minimal";
+  select.dispatchEvent(new Event("change"));
+  await vi.advanceTimersByTimeAsync(200);
+  const confirm = body.find((element) => element.tag === "button" && element.textContent === "確認")!;
+  confirm.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(previewSetup).toHaveBeenCalledWith(expect.objectContaining({ preset: "minimal" }));
+  expect(body.find((element) => element.textContent.includes("このプリセットのランには"))).toBeUndefined();
 });

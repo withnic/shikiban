@@ -138,6 +138,26 @@ impl ReifuClient {
         parse_presets(&out.stdout)
     }
 
+    /// `reifu preset apply <name> <dir> --json`。sync が止まっても（Exit 2）結果を返す。
+    pub fn preset_apply(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        preset: &str,
+    ) -> Result<shikiban_core::reifu::PresetApplyReport, UiError> {
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::PresetApply,
+            shikiban_core::reifu::args_preset_apply(dir, preset)?,
+            self.timeouts.standard,
+            Some(dir),
+            "reifu preset apply",
+        )?;
+        serde_json::from_str(&out.stdout).map_err(|err| {
+            UiError::new(ErrorCode::ReifuFailed, format!("reifu preset apply: {err}"))
+        })
+    }
+
     /// `reifu new <dir> --preset <p> [--dry-run] --json`
     pub fn new_project(
         &self,

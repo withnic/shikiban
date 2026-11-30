@@ -255,6 +255,9 @@ function rerenderStageSlotOnly(): void {
           showCommitDialog(project.path, () => {
             showToast(toastContainer, "設計をコミットしました", "info");
             refreshAfterWrite(project.path);
+          }, {
+            onPresetChanged: () => refreshAfterWrite(project.path),
+            onOpenSetup: () => openFirstRunSetup(),
           });
           break;
       }

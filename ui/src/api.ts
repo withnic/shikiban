@@ -61,8 +61,32 @@ export interface ConfigResponse {
 export interface NewDefaults {
   parent: string;
   preset: string;
+  /** 011 から保存した（利用者が選んだ）プリセットか。ない古い値は使わない。 */
+  preset_chosen?: boolean;
   agent: string;
 }
+
+/** 設計のコミットで出す、Phase 0 で決めたプリセット（011）。 */
+export interface PresetRecommendation {
+  current: string | null;
+  recommended: string;
+}
+export interface PresetApplyResult {
+  report: {
+    preset: string;
+    previous: string | null;
+    changed: boolean;
+    files: string[];
+    skipped: string[];
+    synced: boolean;
+    backup_path?: string;
+  };
+  missing_tools: MissingPresetTool[];
+}
+export const presetRecommendation = (project: string) =>
+  invoke<PresetRecommendation | null>("preset_recommendation", { project });
+export const presetApply = (project: string, preset: string) =>
+  invoke<PresetApplyResult>("preset_apply", { project, preset });
 
 export interface Preset {
   name: string;

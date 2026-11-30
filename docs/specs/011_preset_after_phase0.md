@@ -52,10 +52,10 @@ shikiban は、New で「Phase 0 で決める」を勧め、設計のコミッ�
 
 ## 4. 受け入れ基準
 
-- [ ] New・「reifu を導入」の一番上に「Phase 0 で決める（おすすめ）」があり、`minimal` で作る。`minimal` は 2 つ並ばない。組み込みのプリセットに説明が付く（UI のテスト）
-- [ ] 利用者が選んでいない既定の `rust-cli` は「Phase 0 で決める」になり、利用者が選んだものは次も選ばれる
-- [ ] 「Phase 0 で決める」では、ツールの警告が出ない
-- [ ] 設計のコミットで、`recommended_preset` が今と違うときだけ切り替えのチェックが出る。チェックありの「コミット」で `reifu preset apply` を呼び、一覧を取り直し、2 回目でコミットする。失敗したらコミットしない。チェックなしなら切り替えずにコミットする（偽の reifu のテストと UI のテスト）
-- [ ] 切り替えたあとに要るツールがなければ警告が出る
-- [ ] 005〜010 の既存のテストが通る
-- [ ] `README.md`・設計書・`docs/manual/001_e2e_checklist.md`・`docs/reference/reifu_cli.md` に書かれている（手動確認: 「Phase 0 で決める」で New → Phase 0 で TS Electron に決める → 設計のコミットで切り替え → ランで `npm install` まで進む）
+- [x] New・「reifu を導入」の一番上に「Phase 0 で決める（おすすめ）」があり、`minimal` で作る。`minimal` は 2 つ並ばない。組み込みのプリセットに説明が付く（UI のテスト）
+- [x] 利用者が選んでいない既定の `rust-cli` は「Phase 0 で決める」になり、利用者が選んだものは次も選ばれる
+- [x] 「Phase 0 で決める」では、ツールの警告が出ない
+- [x] 設計のコミットで、`recommended_preset` が今と違うときだけ切り替えのチェックが出る。チェックありの「コミット」で `reifu preset apply` を呼び、一覧を取り直し、2 回目でコミットする。失敗したらコミットしない。チェックなしなら切り替えずにコミットする（偽の reifu のテストと UI のテスト）
+- [x] 切り替えたあとに要るツールがなければ警告が出る
+- [x] 005〜010 の既存のテストが通る
+- [x] `README.md`・設計書・`docs/manual/001_e2e_checklist.md`・`docs/reference/reifu_cli.md` に書かれている（手動確認: 「Phase 0 で決める」で New → Phase 0 で TS Electron に決める → 設計のコミットで切り替え → ランで `npm install` まで進む）

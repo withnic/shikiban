@@ -116,6 +116,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::run_checks::reifu_clear_limit,
             crate::run_checks::reifu_trust_codex,
             crate::run_checks::reifu_agent_trust_status,
+            crate::commands::preset_recommendation,
+            crate::commands::preset_apply,
             crate::run_checks::reifu_trust_agents,
             crate::run_checks::reifu_investigate,
             crate::run_checks::reifu_scan_unpushed,

@@ -908,6 +908,93 @@ fn require_git_root(root: &str) -> CommandResult<()> {
     Ok(())
 }
 
+/// 設計のコミットで出す、Phase 0 で決めたプリセット（011 §3.2）。
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PresetRecommendation {
+    current: Option<String>,
+    recommended: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PresetApplyResult {
+    report: shikiban_core::reifu::PresetApplyReport,
+    missing_tools: Vec<MissingPresetTool>,
+}
+
+/// `recommended_preset` が `minimal` でなく、今と違い、一覧にあるときだけ返す。
+fn preset_recommendation_on_disk(
+    client: &ReifuClient,
+    path: &str,
+    root: &str,
+) -> CommandResult<Option<PresetRecommendation>> {
+    let Some(recommended) = client.status(path, root)?.recommended_preset else {
+        return Ok(None);
+    };
+    let current = crate::run_checks::project_preset(root);
+    if recommended == "minimal" || current.as_deref() == Some(recommended.as_str()) {
+        return Ok(None);
+    }
+    if !client
+        .preset_list(path)?
+        .iter()
+        .any(|preset| preset.name == recommended)
+    {
+        return Ok(None);
+    }
+    Ok(Some(PresetRecommendation {
+        current,
+        recommended,
+    }))
+}
+
+fn preset_apply_on_disk(
+    client: &ReifuClient,
+    path: &str,
+    root: &str,
+    preset: &str,
+    setup_service: &SetupService,
+) -> CommandResult<PresetApplyResult> {
+    validate_preset_in_list(preset, &client.preset_list(path)?)?;
+    let report = client.preset_apply(path, root, preset)?;
+    Ok(PresetApplyResult {
+        missing_tools: setup_service.missing_tools_for_preset(&report.preset),
+        report,
+    })
+}
+
+fn project_reifu_context(
+    runtime: &State<'_, ManagedRuntime>,
+    project: &str,
+) -> CommandResult<(ReifuClient, String, String)> {
+    let guard = runtime.0.lock().map_err(|_| lock_error())?;
+    Ok((
+        guard.reifu_client.clone(),
+        guard.config.general.reifu_path.clone(),
+        selected_project_target(&guard, project)?,
+    ))
+}
+
+#[tauri::command]
+pub async fn preset_recommendation(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<Option<PresetRecommendation>> {
+    let (client, path, root) = project_reifu_context(&runtime, &project)?;
+    run_blocking(move || preset_recommendation_on_disk(&client, &path, &root)).await
+}
+
+#[tauri::command]
+pub async fn preset_apply(
+    project: String,
+    preset: String,
+    runtime: State<'_, ManagedRuntime>,
+    setup_manager: State<'_, SetupManager>,
+) -> CommandResult<PresetApplyResult> {
+    let (client, path, root) = project_reifu_context(&runtime, &project)?;
+    let setup_service = setup_manager.service();
+    run_blocking(move || preset_apply_on_disk(&client, &path, &root, &preset, &setup_service)).await
+}
+
 #[tauri::command]
 pub async fn commit_preview(
     project: String,
@@ -2045,5 +2132,105 @@ pub(crate) mod tests {
             res.stage.as_ref().map(|s| s.stage),
             Some(shikiban_core::stage::Stage::Running)
         );
+    }
+
+    fn preset_client(vars: &[(&str, &str)]) -> ReifuClient {
+        ReifuClient::new().with_extra_env(
+            vars.iter()
+                .chain(&[("FAKE_REIFU_MORE_PRESETS", "1")])
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn preset_recommendation_only_when_phase0_chose_another_listed_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap();
+        std::fs::write(
+            tmp.path().join(".reifu.jsonc"),
+            r#"{"project":{"preset":"minimal"}}"#,
+        )
+        .unwrap();
+        let bin = fake_reifu_executable();
+        let recommended = |preset: &str| {
+            preset_recommendation_on_disk(
+                &preset_client(&[("FAKE_REIFU_RECOMMENDED_PRESET", preset)]),
+                bin,
+                root,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            recommended("ts-electron"),
+            Some(PresetRecommendation {
+                current: Some("minimal".into()),
+                recommended: "ts-electron".into(),
+            })
+        );
+        assert_eq!(recommended("minimal"), None);
+        assert_eq!(recommended("python-cli"), None, "not in reifu preset list");
+        assert_eq!(
+            preset_recommendation_on_disk(&preset_client(&[]), bin, root).unwrap(),
+            None,
+            "older reifu or no record"
+        );
+        std::fs::write(
+            tmp.path().join(".reifu.jsonc"),
+            r#"{"project":{"preset":"ts-electron"}}"#,
+        )
+        .unwrap();
+        assert_eq!(recommended("ts-electron"), None, "already switched");
+    }
+
+    #[test]
+    fn preset_apply_switches_and_reports_missing_tools_or_fails_without_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("app");
+        std::fs::create_dir(&project).unwrap();
+        let root = project.to_str().unwrap();
+        let config = project.join(".reifu.jsonc");
+        std::fs::write(&config, r#"{"project":{"preset":"minimal"}}"#).unwrap();
+        let bin = fake_reifu_executable();
+        let service = isolated_setup_service(tmp.path());
+        let args = tmp.path().join("args.json");
+
+        let ok = preset_client(&[("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap())]);
+        let result = preset_apply_on_disk(&ok, bin, root, "ts-electron", &service).unwrap();
+        assert_eq!(result.report.preset, "ts-electron");
+        assert_eq!(result.report.previous.as_deref(), Some("minimal"));
+        assert!(result.report.synced);
+        assert_eq!(result.report.skipped, ["prompts/add_feature.md"]);
+        assert!(
+            result
+                .missing_tools
+                .iter()
+                .any(|tool| tool.id == shikiban_core::setup::SetupItemId::NodeJs),
+            "{:?}",
+            result.missing_tools
+        );
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        assert_eq!(recorded, ["preset", "apply", "ts-electron", root, "--json"]);
+        assert_eq!(
+            crate::run_checks::project_preset(root).as_deref(),
+            Some("ts-electron")
+        );
+
+        let unsynced = preset_client(&[("FAKE_REIFU_PRESET_APPLY", "unsynced")]);
+        let result = preset_apply_on_disk(&unsynced, bin, root, "go-cli", &service).unwrap();
+        assert!(!result.report.synced, "sync stopped after rewriting");
+
+        std::fs::write(&config, r#"{"project":{"preset":"minimal"}}"#).unwrap();
+        let fail = preset_client(&[("FAKE_REIFU_PRESET_APPLY", "fail")]);
+        let err = preset_apply_on_disk(&fail, bin, root, "ts-electron", &service).unwrap_err();
+        assert!(err.message.contains("検査に通りません"), "{}", err.message);
+        assert_eq!(
+            crate::run_checks::project_preset(root).as_deref(),
+            Some("minimal")
+        );
+
+        let unknown = preset_apply_on_disk(&ok, bin, root, "python-cli", &service).unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::NameInvalid);
     }
 }

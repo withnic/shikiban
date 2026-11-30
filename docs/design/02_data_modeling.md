@@ -270,6 +270,13 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。
 
+## プリセットの切り替えのデータ（仕様 011）
+
+* `NewDefaults.preset_chosen` は、`preset` を 011 から保存したか。ない（偽の）ときは、011 より前に既定のまま保存された値として使わず、「Phase 0 で決める」（`minimal`）を選ぶ。New・「reifu を導入」の完了のたびに `true` で保存する。
+* New・「reifu を導入」の選択肢は `minimal` を「Phase 0 で決める（おすすめ）」として一番上に置き、組み込みのプリセットだけに説明（`ts-electron — TypeScript の Windows アプリ（Electron）`）を付ける。
+* `status --json` の `recommended_preset` は任意（古い reifu・記録がないときは出ない）。`preset_recommendation(project)` は、それが `minimal` でなく、`.reifu.jsonc` の `project.preset` と違い、`reifu preset list` にあるときだけ `{current, recommended}` を返す（ほかは `null`）。
+* `preset_apply(project, preset)` は一覧にあることを確かめてから `reifu preset apply <preset> <dir> --json` を呼び、`{report: {preset, previous, changed, files, skipped, synced, backup_path}, missing_tools}` を返す。Exit 2（書き換えのあとの sync が止まった）でも結果を返し、UI が `synced: false` を知らせる。Exit 1 は `ReifuFailed`（何も書かれていない）。
+
 ## 全エージェントの信頼のデータ（仕様 013）
 
 * `status --json` の `trust` は任意（古い reifu では出ない）。キーは reifu のエージェントの名前、値は `trusted`・`untrusted`・`unknown`・`not_required`（知らない値は `unknown`）。`trust` があれば Codex も `trust.codex` で判定し、`codex` は使わない。

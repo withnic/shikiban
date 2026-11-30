@@ -51,6 +51,7 @@ fn setup_defaults_distinguish_new_from_init_and_keep_agent_selection() {
     state.update_new_defaults_for_setup(None, "go-cli");
     assert_eq!(state.new_defaults.parent, r"C:\work");
     assert_eq!(state.new_defaults.preset, "go-cli");
+    assert!(state.new_defaults.preset_chosen, "saved from 011 on");
     assert_eq!(state.new_defaults.agent, "codex");
     state.new_defaults.parent = r"\\server\share".into();
     assert!(validate_state(&state)
@@ -268,4 +269,11 @@ fn remembers_run_roles_and_notify_without_persisting_per_run_permissions() {
     defaults.remember(&options);
     assert!(defaults.no_review);
     assert!(defaults.reviewer.is_empty());
+}
+
+#[test]
+fn new_defaults_saved_before_011_are_not_chosen() {
+    let defaults: shikiban_core::state::NewDefaults =
+        serde_json::from_str(r#"{"parent":"C:/w","preset":"rust-cli","agent":"codex"}"#).unwrap();
+    assert!(!defaults.preset_chosen);
 }
