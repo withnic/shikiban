@@ -41,7 +41,21 @@
       "run_shell_command(Remove-Item*-Recurse*)",
       "run_shell_command(rd /s*)",
       "run_shell_command(rmdir /s*)",
-      "run_shell_command(del /s*)"
+      "run_shell_command(del /s*)",
+      "run_shell_command(agy)",
+      "run_shell_command(agy *)",
+      "run_shell_command(agy.exe*)",
+      "run_shell_command(agy.cmd*)",
+      "run_shell_command(reifu run*agy*)",
+      "run_shell_command(reifu run*antigravity*)",
+      "run_shell_command(reifu run --implementer agy*)",
+      "run_shell_command(reifu run --implementer=agy*)",
+      "run_shell_command(reifu run --reviewer agy*)",
+      "run_shell_command(reifu run --reviewer=agy*)",
+      "run_shell_command(reifu run --implementer antigravity*)",
+      "run_shell_command(reifu run --implementer=antigravity*)",
+      "run_shell_command(reifu run --reviewer antigravity*)",
+      "run_shell_command(reifu run --reviewer=antigravity*)"
     ]
   }
 }
