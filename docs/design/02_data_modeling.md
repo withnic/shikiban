@@ -217,7 +217,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `status` は他の操作と並行して実行してよい（読み取りのみ）。
 * ランの中止は reifu の stdin パイプを閉じて行う（`--cancel-on-stdin-eof`）。10 秒たっても終わらなければプロセスを強制終了する。
 * 実行中のランがある状態でウィンドウを閉じようとしたら確認ダイアログを出す。「ランを中止して終了」で全ランの stdin を閉じ、最長 10 秒待つ。期限に達したら残っている reifu プロセスを強制終了する。
-* ランの表示状態は NDJSON から作る。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
+* ランの表示状態は NDJSON から作る。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`step_started` と、`log` の出どころ（フェーズ・ステップ・担当）が変わったときに `── <phase> / <step> / <agent> ──`（担当がなければ `── <phase> / <step> ──`）の見出しを 1 行挟む（仕様 018）。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
 
 ## 5. エラー方針・終了コード
 
@@ -306,6 +306,7 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 ## 利用の上限のデータ（仕様 012）
 
 * `status --json` の `agent_limits` は任意（古い reifu・上限中のエージェントがないときは出ない）。キーは reifu のエージェントの名前（`claude`・`codex`・`gemini`・`agy`）で、値は `detected_at`・`until`（RFC 3339。ないときは復帰する時刻が不明）・`message`。shikiban の設定のエージェントは reifu の名前に直して照らし合わせる（`antigravity` とコマンドが `agy` のものは `agy`）。
+* フェーズの記録の `failure_kind` が `review_failed`（レビュー担当が完了にしない・判定なし）・`implement_incomplete`（実装担当が終わらなかったと報告）なら、調査の `agent_report`（`phase`・`kind`・`error`）を返す（reifu 022、仕様 018）。ダイアログは `error` と、「再開」でレビュー（または実装）からやり直すことを出す。
 * フェーズの記録（`logs --json`）の `failure_kind: "usage_limit"` と `limit_agent`・`limit_until` から、調査の `usage_limit`（`phase`・`agent`・`until`）を返す。ネットワーク・秘密情報・Codex の信頼より先に判定する。
 * `reifu_clear_limit(agent)` は `reifu limits clear <agent> --json` を呼ぶ。プロジェクトは渡さない。組み込みの 4 つ以外の名前は reifu を呼ばずに断る。
 

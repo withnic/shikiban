@@ -517,6 +517,10 @@ fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
                                "error": "gate \"npm run test:e2e\" failed (exit code 1) after 9 fix attempts",
                                "failure_kind": "gate_failed", "gate_command": "npm run test:e2e", "gate_attempts": 9,
                                "resume_step": "implement_commit"})
+                    } else if scenario == "review_failed" {
+                        json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
+                               "error": "the review did not pass (verdict: fail): Phase 2 は未完了です。; see .reifu/runs/demo-run/02_launch_review.md",
+                               "failure_kind": "review_failed", "review_verdict": "fail", "resume_step": "review"})
                     } else if scenario == "usage_limit" {
                         json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
                                "error": "implement with \"codex\": codex hit its usage limit; try again after 2026-11-29T14:30:00Z",

@@ -951,6 +951,9 @@ pub struct RunProgress {
     pub error: Option<String>,
     implementer: String,
     reviewer: String,
+    /// 最後に挟んだログの見出し（`── phase / step / agent ──`）。
+    #[serde(skip)]
+    log_heading: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -960,6 +963,14 @@ pub struct SecretScanFailure {
 }
 
 impl RunProgress {
+    /// ログを最後の 500 行だけ残して足す。
+    fn push_log(&mut self, line: String) {
+        if self.logs.len() == 500 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line);
+    }
+
     pub fn apply(&mut self, event: &RunEvent) {
         use RunEventType::*;
         if event.event_type == Other || self.result.is_some() {
@@ -1075,13 +1086,24 @@ impl RunProgress {
         if event.event_type == Heartbeat {
             self.last_heartbeat = Some(event.timestamp.clone());
         }
+        // ステップが始まったとき（出力がまだなくても）と、出力の出どころが
+        // 変わったときに、どのフェーズ・ステップ・担当の出力かの見出しを挟む。
+        if matches!(event.event_type, StepStarted | Log) {
+            if let (Some(phase), Some(step)) = (&event.phase, &event.step) {
+                let heading = match event.agent.as_deref().filter(|a| !a.is_empty()) {
+                    Some(agent) => format!("── {phase} / {step} / {agent} ──"),
+                    None => format!("── {phase} / {step} ──"),
+                };
+                if self.log_heading.as_deref() != Some(heading.as_str()) {
+                    self.push_log(heading.clone());
+                    self.log_heading = Some(heading);
+                }
+            }
+        }
         if let Some(text) = event.text.as_ref().filter(|_| event.event_type == Log) {
             let text = text.strip_suffix('\n').unwrap_or(text);
             for line in text.split('\n') {
-                if self.logs.len() == 500 {
-                    self.logs.pop_front();
-                }
-                self.logs.push_back(line.trim_end_matches('\r').to_owned());
+                self.push_log(line.trim_end_matches('\r').to_owned());
             }
         }
         self.result = match event.event_type {

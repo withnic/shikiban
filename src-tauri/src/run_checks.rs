@@ -152,6 +152,13 @@ pub(crate) enum Investigation {
         phase: String,
         scan: ScanReport,
     },
+    /// レビュー担当が完了にしないと報告した（`review_failed`）か、実装担当が
+    /// 終わらなかったと報告した（`implement_incomplete`）（reifu 022）。
+    AgentReport {
+        phase: String,
+        kind: String,
+        error: Option<String>,
+    },
     Unknown {
         phase: Option<String>,
         report: Option<String>,
@@ -419,6 +426,13 @@ fn inspect(
                 phase: phase.name.clone(),
                 command: phase.gate_command.clone(),
                 attempts: phase.gate_attempts,
+            });
+        }
+        Some(kind @ ("review_failed" | "implement_incomplete")) => {
+            return Ok(Investigation::AgentReport {
+                phase: phase.name.clone(),
+                kind: kind.to_owned(),
+                error: phase.error.clone(),
             });
         }
         _ => {}
@@ -1188,6 +1202,17 @@ mod tests {
             (phase.as_str(), command.as_deref(), attempts),
             ("02_launch", Some("npm run test:e2e"), 9)
         );
+
+        let Investigation::AgentReport { phase, kind, error } =
+            inspect(&client("review_failed", &[]), bin, root, None).unwrap()
+        else {
+            panic!("expected the review report");
+        };
+        assert_eq!(
+            (phase.as_str(), kind.as_str()),
+            ("02_launch", "review_failed")
+        );
+        assert!(error.is_some_and(|e| e.contains("Phase 2 は未完了です")));
 
         let err = check_gate_approved(
             &client("ok", &[("FAKE_REIFU_GATE", "unapproved")]),

@@ -734,3 +734,41 @@ fn parses_agent_trust_and_the_trust_report() {
     );
     assert!(classify_exit_code(ReifuCommandKind::Status, Some(1), "").is_err());
 }
+
+#[test]
+fn inserts_a_log_heading_when_the_phase_step_or_agent_changes() {
+    use serde_json::json;
+    let mut progress = RunProgress::default();
+    let step = |phase: &str, step: &str, agent: &str| json!({"phase": phase, "step": step, "agent": agent});
+    // 出力がまだなくても、ステップの始まりで見出しが出る。
+    progress.apply(&progress_event(
+        "step_started",
+        step("04_alerts", "implement", "claude"),
+    ));
+    let mut log = step("04_alerts", "implement", "claude");
+    log["text"] = json!("line 1\nline 2\n");
+    progress.apply(&progress_event("log", log.clone()));
+    progress.apply(&progress_event("log", log));
+    progress.apply(&progress_event(
+        "step_started",
+        step("04_alerts", "review", "codex"),
+    ));
+    progress.apply(&progress_event(
+        "step_started",
+        json!({"phase": "04_alerts", "step": "review_gate"}),
+    ));
+    progress.apply(&progress_event("log", json!({"text": "no source"})));
+    assert_eq!(
+        progress.logs.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "── 04_alerts / implement / claude ──",
+            "line 1",
+            "line 2",
+            "line 1",
+            "line 2",
+            "── 04_alerts / review / codex ──",
+            "── 04_alerts / review_gate ──",
+            "no source",
+        ]
+    );
+}

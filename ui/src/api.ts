@@ -545,6 +545,7 @@ export type Investigation =
   | { cause: "timeout"; recovery: RunRecovery; timeout: string | null }
   | { cause: "gate_failed"; phase: string; command: string | null; attempts: number }
   | { cause: "secrets"; phase: string; scan: ScanReport }
+  | { cause: "agent_report"; phase: string; kind: string; error: string | null }
   | { cause: "unknown"; phase: string | null; report: string | null };
 
 export type CodexTrust = "trusted" | "untrusted" | "unknown";

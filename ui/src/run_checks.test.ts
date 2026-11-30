@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentTrustStatus, clearAgentLimit, codexTrustStatus, investigateRun, scanUnpushed, startRun, trustAgents, trustCodex } from "./api";
 import { buildProjectRows, presetLabel, renderProjectList } from "./projects";
 import { renderProjectView } from "./project_view";
-import { canInvestigate, checkNewProjectTrust, durationMinutes, longerTimeouts, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
+import { agentReportMessage, canInvestigate, checkNewProjectTrust, durationMinutes, longerTimeouts, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
 import { agentLimits, setAgentLimits } from "./limits";
 
 vi.mock(import("./api"), async (importOriginal) => ({
@@ -261,6 +261,11 @@ it("offers to trust Codex and resume when the network failure happened without t
   await settle();
   expect(startRun).toHaveBeenCalledWith("demo", undefined, undefined, recovery);
   expect(started).toHaveBeenCalledOnce();
+});
+
+it("explains a stop that an agent reported", () => {
+  expect(agentReportMessage("review_failed")).toContain("レビューからやり直します");
+  expect(agentReportMessage("implement_incomplete")).toContain("実装からやり直します");
 });
 
 it("explains a usage limit before anything else and clears it after confirmation", async () => {

@@ -299,6 +299,11 @@ export function showInvestigation(
         body.append(dialogText("p", `コミット前の検査${command}が、${result.attempts} 回直させても通りませんでした。変更はコミットせずに残っています。ログを見て直してから「再開」を押すと、検査からやり直します。`));
         break;
       }
+      case "agent_report": {
+        body.append(dialogText("p", agentReportMessage(result.kind)));
+        if (result.error !== null) body.append(dialogText("pre", result.error));
+        break;
+      }
       case "usage_limit": {
         body.append(dialogText("p", usageLimitMessage(result.agent, result.until)));
         footer.append(clearLimitButton(result.agent, result.agent, () => dialog.close()));
@@ -319,6 +324,13 @@ export function showInvestigation(
   }).catch((err: unknown) => {
     body.replaceChildren(dialogText("pre", formatError(err).text));
   });
+}
+
+/** 担当の報告で止まったときの説明（reifu 022）。 */
+export function agentReportMessage(kind: string): string {
+  return kind === "implement_incomplete"
+    ? "実装担当が「最後まで実装できなかった」と報告したので、コミットせずに止まりました。変更は残っています。理由を見て直すか、フェーズを分けてから「再開」を押すと、実装からやり直します。"
+    : "レビュー担当がこのフェーズを完了にしない（または判定を書かなかった）と報告したので、次のフェーズに進まずに止まりました。変更はコミットせずに残っています。理由を見て直してから「再開」を押すと、レビューからやり直します。";
 }
 
 /** 上限で止まったときの説明。復帰の時刻を過ぎていれば、そのまま再開できると伝える。 */
