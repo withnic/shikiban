@@ -95,6 +95,9 @@ pub(crate) struct RunRecovery {
     report: Option<String>,
     #[serde(default)]
     trust_codex: bool,
+    /// 時間切れから再開するときの制限時間（分）。UI が選んで付ける（reifu 017）。
+    #[serde(default)]
+    timeout_minutes: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -111,6 +114,17 @@ pub(crate) enum Investigation {
         phase: String,
         agent: String,
         until: Option<String>,
+    },
+    /// 1 回の制限時間を超えて止まった（reifu 017）。`timeout` は `30m0s` の形。
+    Timeout {
+        recovery: RunRecovery,
+        timeout: Option<String>,
+    },
+    /// コミット前の検査（ゲート）が直しきれなかった（reifu 017）。
+    GateFailed {
+        phase: String,
+        command: Option<String>,
+        attempts: u32,
     },
     Secrets {
         phase: String,
@@ -189,7 +203,30 @@ pub(crate) fn recovery_options(
         skip_completed: false,
         allow_dirty: true,
         notify: false, // reifu restores the checkpoint notification mode
+        timeout_minutes: recovery.timeout_minutes,
     })
+}
+
+/// Refuses a run whose gate the user has not approved yet (reifu 017). Approving
+/// stays in the terminal because the gate runs outside the agent sandboxes.
+pub(crate) fn check_gate_approved(
+    client: &ReifuClient,
+    executable: &str,
+    root: &str,
+) -> CommandResult<()> {
+    match client.status(executable, root)?.gate {
+        Some(gate) if !gate.is_approved => Err(gate_unapproved_error(&gate.gate.commands())),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn gate_unapproved_error(commands: &str) -> UiError {
+    UiError::new(
+        ErrorCode::ReifuFailed,
+        format!(
+            "コミット前の検査（ゲート）のコマンドが承認されていません（{commands}）。ターミナルで reifu gate を実行して中身を確かめ、reifu gate approve を実行してください"
+        ),
+    )
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -260,7 +297,11 @@ pub(crate) fn prepare_checked_run(
     network: Option<NetworkChoice>,
     recovery: Option<&RunRecovery>,
 ) -> CommandResult<RunOptions> {
-    if recovery.is_some_and(|recovery| recovery.trust_codex) {
+    if let Some(minutes) = recovery.and_then(|recovery| recovery.timeout_minutes) {
+        // Only the timeout changes; args_run checks the value.
+        options.timeout_minutes = Some(minutes);
+        options.allow_dirty = true;
+    } else if recovery.is_some_and(|recovery| recovery.trust_codex) {
         client.trust_codex(executable, root)?;
         // Resuming the blocked phase keeps the changes its agent left behind.
         options.allow_dirty = true;
@@ -330,6 +371,28 @@ fn inspect(
             });
         }
     }
+    match phase.failure_kind.as_deref() {
+        Some("timeout") => {
+            return Ok(Investigation::Timeout {
+                recovery: RunRecovery {
+                    run_id: run.run_id.clone(),
+                    phase: phase.name.clone(),
+                    report,
+                    trust_codex: false,
+                    timeout_minutes: None,
+                },
+                timeout: phase.timeout.clone(),
+            });
+        }
+        Some("gate_failed") => {
+            return Ok(Investigation::GateFailed {
+                phase: phase.name.clone(),
+                command: phase.gate_command.clone(),
+                attempts: phase.gate_attempts,
+            });
+        }
+        _ => {}
+    }
     if phase.status == PhaseStatus::Failed
         && (secret_scan
             .is_some_and(|reason| reason.run_id == run.run_id && reason.phase == phase.name)
@@ -363,6 +426,7 @@ fn inspect(
                     phase: phase.name.clone(),
                     report,
                     trust_codex,
+                    timeout_minutes: None,
                 };
                 return Ok(if trust_codex {
                     Investigation::CodexTrust { recovery }
@@ -479,6 +543,7 @@ mod tests {
             skip_completed: false,
             allow_dirty: false,
             notify: false,
+            timeout_minutes: None,
         }
     }
 
@@ -755,6 +820,91 @@ mod tests {
 
         let none = client("ok", &[]).status(bin, root).unwrap();
         assert!(none.agent_limits.is_empty());
+    }
+
+    #[test]
+    fn timeout_is_reported_and_resumes_with_a_longer_timeout_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let args = dir.path().join("args.json");
+        // 時間切れの前にネットワークの失敗のログがあっても、時間切れとして出す。
+        let client = client(
+            "timeout",
+            &[
+                ("FAKE_REIFU_PHASE_LOG", "npm ERR! code EACCES"),
+                ("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap()),
+            ],
+        );
+        let Investigation::Timeout {
+            mut recovery,
+            timeout,
+        } = inspect(&client, bin, root, None).unwrap()
+        else {
+            panic!("expected timeout investigation");
+        };
+        assert_eq!(
+            (recovery.phase.as_str(), timeout.as_deref()),
+            ("02_launch", Some("30m0s"))
+        );
+
+        recovery.timeout_minutes = Some(45);
+        let options = recovery_options(&client, bin, root, &recovery).unwrap();
+        assert!(
+            start_checked_run(&client, bin, root, &options, None, false, Some(&recovery)).is_err()
+        );
+
+        recovery.timeout_minutes = Some(90);
+        let options = recovery_options(&client, bin, root, &recovery).unwrap();
+        let run = start_checked_run(&client, bin, root, &options, None, false, Some(&recovery))
+            .unwrap()
+            .unwrap();
+        run.wait(RUN_CANCEL_GRACE, |_| {}).unwrap();
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&args).unwrap()).unwrap();
+        let joined = recorded.join(" ");
+        assert!(
+            joined.contains("--resume")
+                && joined.contains("--allow-dirty")
+                && joined.contains("--timeout 90m"),
+            "{joined}"
+        );
+        // ネットワークの設定も Codex の信頼も変えない。
+        assert!(!dir.path().join(".fake-network-on").exists());
+        assert!(!dir.path().join(".fake-codex-trusted").exists());
+    }
+
+    #[test]
+    fn gate_failure_and_unapproved_gate_are_explained() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let bin = fake_reifu_executable();
+        let Investigation::GateFailed {
+            phase,
+            command,
+            attempts,
+        } = inspect(&client("gate_failed", &[]), bin, root, None).unwrap()
+        else {
+            panic!("expected gate investigation");
+        };
+        assert_eq!(
+            (phase.as_str(), command.as_deref(), attempts),
+            ("02_launch", Some("npm run test:e2e"), 9)
+        );
+
+        let err = check_gate_approved(
+            &client("ok", &[("FAKE_REIFU_GATE", "unapproved")]),
+            bin,
+            root,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("npm run test:e2e") && err.message.contains("reifu gate approve"),
+            "{}",
+            err.message
+        );
+        check_gate_approved(&client("ok", &[("FAKE_REIFU_GATE", "approved")]), bin, root).unwrap();
+        check_gate_approved(&client("ok", &[]), bin, root).unwrap();
     }
 
     #[test]

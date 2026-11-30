@@ -1,4 +1,4 @@
-import { startWithNetworkCheck } from "./run_checks";
+import { startWithNetworkCheck, TIMEOUT_CHOICES, timeoutLabel } from "./run_checks";
 import { type AgentLimit, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { activeLimit, agentLabel, agentLimits, limitBlocker, onAgentLimitsChanged } from "./limits";
@@ -141,6 +141,9 @@ export function showRunDialog(
   const allowDirty = checkbox(false);
   const confirmDirty = checkbox(false);
   const notify = checkbox(defaults.notify);
+  const timeout = document.createElement("select");
+  timeout.add(new Option("プリセットの既定", ""));
+  for (const minutes of TIMEOUT_CHOICES) timeout.add(new Option(timeoutLabel(minutes), String(minutes)));
   const reviewerField = dialogField("別のレビュー担当", reviewer);
   const confirmation = dialogField("未コミットの変更がある状態で実行することを確認しました", confirmDirty);
   const message = dialogText("pre", "");
@@ -164,6 +167,7 @@ export function showRunDialog(
       skip_completed: skipCompleted.checked,
       allow_dirty: allowDirty.checked,
       notify: notify.checked,
+      timeout_minutes: timeout.value === "" ? null : Number(timeout.value),
     };
     void (async () => {
       if (!await startWithNetworkCheck(project, options)) return;
@@ -225,6 +229,7 @@ export function showRunDialog(
     dialogField("未コミットの変更を許可（--allow-dirty）", allowDirty),
     confirmation,
     dialogField("通知（--notify）", notify),
+    dialogField("1 回の制限時間（--timeout）", timeout),
     blocker,
     limitActions,
     message,
@@ -245,11 +250,23 @@ const results = {
   failed: "失敗", canceled: "中止", timed_out: "タイムアウト",
 };
 
+/** 手順の表示。ゲート（reifu 017）はコマンドと何回目かを添える。 */
+export function formatStep(progress: Pick<RunUpdate["progress"], "step" | "gate_command" | "gate_attempt">): string | null {
+  const { step } = progress;
+  if (step === "implement_gate" || step === "review_gate") {
+    const detail = [progress.gate_command, progress.gate_attempt == null ? null : `${progress.gate_attempt} 回目`]
+      .filter(Boolean).join("・");
+    return detail ? `コミット前の検査（${detail}）` : "コミット前の検査";
+  }
+  if (step === "implement_gate_fix" || step === "review_gate_fix") return "検査の直し";
+  return step;
+}
+
 export function formatRunProgress(progress: RunUpdate["progress"]): string {
   return [
     progress.phase_total ? `フェーズ ${progress.phase_index} / ${progress.phase_total}` : "",
     progress.phase,
-    progress.step,
+    formatStep(progress),
     progress.agent,
     `${Math.floor(progress.elapsed_ms / 1000)} 秒`,
   ].filter(Boolean).join(" · ");

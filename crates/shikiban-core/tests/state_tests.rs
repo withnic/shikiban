@@ -252,6 +252,7 @@ fn remembers_run_roles_and_notify_without_persisting_per_run_permissions() {
         skip_completed: false,
         allow_dirty: true,
         notify: false,
+        timeout_minutes: None,
     };
     defaults.remember(&options);
     assert_eq!(defaults.implementer, "gemini");

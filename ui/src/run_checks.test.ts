@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearAgentLimit, codexTrustStatus, investigateRun, scanUnpushed, startRun, trustCodex } from "./api";
 import { buildProjectRows, presetLabel, renderProjectList } from "./projects";
 import { renderProjectView } from "./project_view";
-import { canInvestigate, checkNewProjectTrust, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
+import { canInvestigate, checkNewProjectTrust, durationMinutes, longerTimeouts, showInvestigation, showPublishCheck, startWithNetworkCheck, usageLimitMessage } from "./run_checks";
 import { agentLimits, setAgentLimits } from "./limits";
 
 vi.mock(import("./api"), async (importOriginal) => ({
@@ -197,6 +197,42 @@ it("explains a usage limit before anything else and clears it after confirmation
   expect(clearAgentLimit).toHaveBeenCalledWith("codex");
   expect(agentLimits()).toEqual({});
   expect(investigation.open).toBe(false);
+});
+
+it("resumes a timed out phase with a longer timeout only", async () => {
+  expect(canInvestigate(undefined, "timed_out")).toBe(true);
+  expect(durationMinutes("30m0s")).toBe(30);
+  expect(durationMinutes("1h30m0s")).toBe(90);
+  expect(durationMinutes("bogus")).toBeNull();
+  expect(longerTimeouts("30m0s")).toEqual([60, 90, 120]);
+  expect(longerTimeouts("1h0m0s")).toEqual([90, 120]);
+  expect(longerTimeouts("2h0m0s")).toEqual([]);
+
+  const recovery = { run_id: "demo-run", phase: "02_launch", report: null };
+  vi.mocked(investigateRun).mockResolvedValue({ cause: "timeout", recovery, timeout: "1h0m0s" });
+  vi.mocked(startRun).mockResolvedValue("started");
+  const launch = vi.fn().mockResolvedValue(undefined);
+  const started = vi.fn();
+  showInvestigation("demo", null, launch, started);
+  await settle();
+  const investigation = currentDialog();
+  expect(investigation.text).toContain("1 回の制限時間（1h0m0s）を超えた");
+  expect(investigation.querySelectorAll("button").map((button) => button.textContent))
+    .not.toContain("60 分に延ばして再開");
+  expect(launch).not.toHaveBeenCalled();
+  click("2 時間に延ばして再開");
+  await settle();
+  expect(startRun).toHaveBeenCalledWith("demo", undefined, undefined, { ...recovery, timeout_minutes: 120 });
+  expect(started).toHaveBeenCalled();
+});
+
+it("explains a gate failure without launching an agent", async () => {
+  vi.mocked(investigateRun).mockResolvedValue({ cause: "gate_failed", phase: "02_launch", command: "npm run test:e2e", attempts: 9 });
+  const launch = vi.fn().mockResolvedValue(undefined);
+  showInvestigation("demo", null, launch, vi.fn());
+  await settle();
+  expect(currentDialog().text).toContain("コミット前の検査（npm run test:e2e）が、9 回直させても通りませんでした");
+  expect(launch).not.toHaveBeenCalled();
 });
 
 it("offers investigation for failed and blocked runs and resumes with the displayed report", async () => {

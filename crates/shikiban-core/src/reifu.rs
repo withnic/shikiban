@@ -71,7 +71,13 @@ pub struct RunOptions {
     pub allow_dirty: bool,
     #[serde(default)]
     pub notify: bool,
+    /// 1 回の制限時間（分）。`None` は `.reifu.jsonc` の `workflow.step_timeout`（reifu 017）。
+    #[serde(default)]
+    pub timeout_minutes: Option<u32>,
 }
+
+/// GUI から選べる 1 回の制限時間（分）。無制限は CLI だけで使う。
+pub const TIMEOUT_CHOICES: [u32; 3] = [60, 90, 120];
 
 /// 終了コード判定用のサブコマンド種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,6 +360,16 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
     if options.notify {
         args.push("--notify".to_string());
     }
+    if let Some(minutes) = options.timeout_minutes {
+        if !TIMEOUT_CHOICES.contains(&minutes) {
+            return Err(UiError::new(
+                ErrorCode::UnsafeArgument,
+                format!("制限時間は 60・90・120 分から選んでください（{minutes} 分）"),
+            ));
+        }
+        args.push("--timeout".to_string());
+        args.push(format!("{minutes}m"));
+    }
 
     args.push("--stream-json".to_string());
     args.push("--cancel-on-stdin-eof".to_string());
@@ -523,6 +539,48 @@ pub struct StatusReport {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub agent_limits: BTreeMap<String, AgentLimit>,
+    /// コミット前の検査（ゲート）と承認の状態（reifu 017）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateStatus>,
+}
+
+/// reifu のゲートの設定（`workflow.gate_steps` など、既定を当てた値）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Gate {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub gate_steps: Vec<Vec<String>>,
+    #[serde(default)]
+    pub gate_retries: u32,
+    #[serde(default)]
+    pub gate_timeout: String,
+}
+
+impl Gate {
+    /// 表示用のコマンド（`npm run test:e2e`）。複数なら「、」でつなぐ。
+    pub fn commands(&self) -> String {
+        self.gate_steps
+            .iter()
+            .map(|step| step.join(" "))
+            .collect::<Vec<_>>()
+            .join("、")
+    }
+}
+
+/// `status --json` の `gate`。ゲートが空なら `is_approved` は真。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateStatus {
+    #[serde(default)]
+    pub gate: Gate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Gate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_approved: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// reifu が残した利用の上限。`until` がないときは復帰する時刻が分からない。
@@ -656,6 +714,15 @@ pub struct PhaseRunRecord {
     pub limit_agent: Option<String>,
     #[serde(default)]
     pub limit_until: Option<String>,
+    /// ゲートを直させた回数（reifu 017）。
+    #[serde(default)]
+    pub gate_attempts: u32,
+    /// `gate_failed` のとき、通らなかったゲートのコマンド。
+    #[serde(default)]
+    pub gate_command: Option<String>,
+    /// `timeout` のとき、止めた制限時間（`30m0s`）。
+    #[serde(default)]
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -720,6 +787,11 @@ pub struct RunEvent {
     pub error: Option<String>,
     #[serde(default)]
     pub warning: Option<String>,
+    /// ゲートの手順のコマンドと何回目か（reifu 017）。
+    #[serde(default)]
+    pub gate_command: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub denied_commands: Vec<String>,
     #[serde(default)]
@@ -795,6 +867,9 @@ pub struct RunProgress {
     pub phase_total: u32,
     pub step: Option<String>,
     pub agent: Option<String>,
+    /// ゲートの手順（`implement_gate` など）のコマンドと何回目か。
+    pub gate_command: Option<String>,
+    pub gate_attempt: Option<u32>,
     pub elapsed_ms: i64,
     pub last_heartbeat: Option<String>,
     pub logs: std::collections::VecDeque<String>,
@@ -856,6 +931,8 @@ impl RunProgress {
                 self.phase = Some(phase.clone());
                 self.step = None;
                 self.agent = None;
+                self.gate_command = None;
+                self.gate_attempt = None;
                 self.elapsed_ms = 0;
             }
             let status = match event.event_type {
@@ -893,7 +970,12 @@ impl RunProgress {
             if self.step.as_ref() != Some(step) {
                 self.step = Some(step.clone());
                 self.elapsed_ms = 0;
-                self.agent = if step.starts_with("review") {
+                self.gate_command = None;
+                self.gate_attempt = None;
+                // The gate is run by reifu itself, not by an agent.
+                self.agent = if step.ends_with("_gate") {
+                    None
+                } else if step.starts_with("review") {
                     Some(self.reviewer.clone())
                 } else if step.starts_with("implement") {
                     Some(self.implementer.clone())
@@ -905,6 +987,10 @@ impl RunProgress {
         }
         if let Some(agent) = &event.agent {
             self.agent = Some(agent.clone());
+        }
+        if event.gate_command.is_some() {
+            self.gate_command.clone_from(&event.gate_command);
+            self.gate_attempt = event.attempt;
         }
         if matches!(
             event.event_type,

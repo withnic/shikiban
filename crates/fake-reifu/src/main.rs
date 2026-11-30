@@ -373,6 +373,11 @@ fn handle_status(args: &[String], scenario: &str) -> ExitCode {
     if let Some(limits) = agent_limits() {
         report["agent_limits"] = limits;
     }
+    if let Ok(gate) = env::var("FAKE_REIFU_GATE") {
+        // `approved` / `unapproved`: an npm run test:e2e gate (reifu 017).
+        let steps = json!({"gate_steps": [["npm", "run", "test:e2e"]], "gate_retries": 9, "gate_timeout": "15m0s"});
+        report["gate"] = json!({"gate": steps, "is_approved": gate == "approved"});
+    }
     println!("{report}");
     ExitCode::SUCCESS
 }
@@ -448,7 +453,16 @@ fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
                 "implementer": "codex", "reviewer": "claude",
                 "phases": [
                     {"name": "01_foundation", "file": "prompts/phases/01_foundation.md", "status": "completed"},
-                    if scenario == "usage_limit" {
+                    if scenario == "timeout" {
+                        json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
+                               "error": "implement with \"codex\": step timed out after 30m0s (context deadline exceeded); resume with a longer --timeout",
+                               "failure_kind": "timeout", "timeout": "30m0s", "resume_step": "implement"})
+                    } else if scenario == "gate_failed" {
+                        json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
+                               "error": "gate \"npm run test:e2e\" failed (exit code 1) after 9 fix attempts",
+                               "failure_kind": "gate_failed", "gate_command": "npm run test:e2e", "gate_attempts": 9,
+                               "resume_step": "implement_commit"})
+                    } else if scenario == "usage_limit" {
                         json!({"name": "02_launch", "file": "prompts/phases/02_launch.md", "status": "failed",
                                "error": "implement with \"codex\": codex hit its usage limit; try again after 2026-11-29T14:30:00Z",
                                "failure_kind": "usage_limit", "limit_agent": "codex", "limit_until": "2026-11-29T14:30:00Z"})
@@ -847,6 +861,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
 /// `FAKE_REIFU_CODEX_TRUST`（`trusted`・`untrusted`・`unknown`）で `status --json` の `codex.trust` を返す。
 /// `codex trust` で登録したあと（`<root>/.fake-codex-trusted` がある）は `trusted`。
 /// `FAKE_REIFU_AGENT_LIMITS` は、上限の JSON（`{"codex":{...}}`）を置いたファイルのパス。
+/// `FAKE_REIFU_GATE`（`approved`・`unapproved`）で `status --json` に `npm run test:e2e` のゲートを返す。
 fn agent_limits() -> Option<Value> {
     let path = env::var("FAKE_REIFU_AGENT_LIMITS").ok()?;
     let limits: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;

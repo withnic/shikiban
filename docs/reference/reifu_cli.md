@@ -261,6 +261,12 @@ type PhaseRunRecord struct {
 - 上限で止まったフェーズは、`logs --json` のフェーズの記録と `phase_failed` に `failure_kind: "usage_limit"`・`limit_agent`・`limit_until` が入る。上限中のエージェントでランを始めると、reifu は Exit 1 で断り、`--stream-json` では `run_failed` に同じフィールドが入る。
 - `reifu limits clear <agent> --json` は `{"agent":"codex","cleared":true}` を返す（記録がなければ `cleared: false`）。組み込み以外のエージェントは Exit 1。プリセットの `deny_commands` に `reifu limits clear*` があるので、エージェントからは呼べない。
 
+## ゲートと制限時間（reifu 017）
+
+- `reifu run --timeout <時間>`（`90m` など）は、`.reifu.jsonc` の `workflow.step_timeout`（プリセットの既定は 30m・ts-web 45m・ts-electron 60m）を上書きする。時間切れで止まったフェーズは `failure_kind: "timeout"` と `timeout`（`30m0s`）を残し、`error` に `context deadline exceeded` が入る。
+- ゲート（`workflow.gate_steps`・`gate_retries`・`gate_timeout`）は実装・レビューのコミットの前に reifu が動かす。手順は `implement_gate`・`review_gate`（イベントに `gate_command`・`attempt`）で、直させる呼び出しは `implement_gate_fix`・`review_gate_fix`。直しきれなければ `failure_kind: "gate_failed"`・`gate_command`・`gate_attempts` を残して Exit 2。
+- `status --json` の `gate` は `{"gate":{"gate_steps":[["npm","run","test:e2e"]],"gate_retries":9,"gate_timeout":"15m0s"},"approved":{…},"approved_at":"…","is_approved":true}`。承認されていないゲートでは `reifu run` が Exit 1 で断る。承認は `reifu gate approve [dir]`（プリセットの `deny_commands` に `reifu gate approve*` があり、エージェントからは呼べない）。
+
 ## バージョンの確認と更新（reifu 012）
 
 - `reifu version --json` の `version` は現在の版。開発ビルドでは `dev` の場合がある。

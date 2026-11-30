@@ -7,7 +7,29 @@ import { clearLimitButton } from "./limit_actions";
 
 
 export function canInvestigate(stage: Stage | undefined, result: RunUpdate["progress"]["result"] | undefined): boolean {
-  return stage === "blocked" || result === "blocked" || result === "failed";
+  return stage === "blocked" || result === "blocked" || result === "failed" || result === "timed_out";
+}
+
+/** GUI から選べる制限時間（分）。core の TIMEOUT_CHOICES と同じ。 */
+export const TIMEOUT_CHOICES = [60, 90, 120] as const;
+
+/** Go の時間（"30m0s"・"1h30m0s"）を分にする。読めなければ null。 */
+export function durationMinutes(text: string | null): number | null {
+  if (text === null) return null;
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(text);
+  if (match === null || text === "") return null;
+  const [, h = "0", m = "0", s = "0"] = match;
+  return Number(h) * 60 + Number(m) + Number(s) / 60;
+}
+
+export function timeoutLabel(minutes: number): string {
+  return minutes >= 120 && minutes % 60 === 0 ? `${minutes / 60} 時間` : `${minutes} 分`;
+}
+
+/** 時間切れから再開するときの選択肢。今の制限時間以下は出さない。 */
+export function longerTimeouts(timeout: string | null): number[] {
+  const current = durationMinutes(timeout) ?? 0;
+  return TIMEOUT_CHOICES.filter((minutes) => minutes > current);
 }
 
 export async function startWithNetworkCheck(project: string, options: RunOptions): Promise<boolean> {
@@ -181,6 +203,27 @@ export function showInvestigation(
             onStarted();
           });
         }, true));
+        break;
+      }
+      case "timeout": {
+        const choices = longerTimeouts(result.timeout);
+        const limit = result.timeout === null ? "" : `（${result.timeout}）`;
+        body.append(dialogText("p", choices.length
+          ? `1 回の制限時間${limit}を超えたので止まりました。フェーズが大きいときは、時間を延ばして同じところから続けられます（ネットワークの設定は変えません）。`
+          : `1 回の制限時間${limit}を超えたので止まりました。これより長くは GUI から選べないので、フェーズを分けるか、ターミナルで reifu run --resume --timeout を指定してください。`));
+        for (const minutes of choices) {
+          footer.append(dialogButton(`${timeoutLabel(minutes)}に延ばして再開`, () => {
+            void runAction(async () => {
+              await startRun(project, undefined, undefined, { ...result.recovery, timeout_minutes: minutes });
+              onStarted();
+            });
+          }, minutes === choices[0]));
+        }
+        break;
+      }
+      case "gate_failed": {
+        const command = result.command === null ? "" : `（${result.command}）`;
+        body.append(dialogText("p", `コミット前の検査${command}が、${result.attempts} 回直させても通りませんでした。変更はコミットせずに残っています。ログを見て直してから「再開」を押すと、検査からやり直します。`));
         break;
       }
       case "usage_limit": {

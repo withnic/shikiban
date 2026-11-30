@@ -275,3 +275,11 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `status --json` の `agent_limits` は任意（古い reifu・上限中のエージェントがないときは出ない）。キーは reifu のエージェントの名前（`claude`・`codex`・`gemini`・`agy`）で、値は `detected_at`・`until`（RFC 3339。ないときは復帰する時刻が不明）・`message`。shikiban の設定のエージェントは reifu の名前に直して照らし合わせる（`antigravity` とコマンドが `agy` のものは `agy`）。
 * フェーズの記録（`logs --json`）の `failure_kind: "usage_limit"` と `limit_agent`・`limit_until` から、調査の `usage_limit`（`phase`・`agent`・`until`）を返す。ネットワーク・秘密情報・Codex の信頼より先に判定する。
 * `reifu_clear_limit(agent)` は `reifu limits clear <agent> --json` を呼ぶ。プロジェクトは渡さない。組み込みの 4 つ以外の名前は reifu を呼ばずに断る。
+
+## 制限時間とゲートのデータ（仕様 014）
+
+* `RunOptions.timeout_minutes` は `null` か 60・90・120。値があるときだけ `reifu run` に `--timeout <N>m` を渡し、ほかの値は `UnsafeArgument` で断る。覚える既定（`RunDefaults`）には入れない。
+* `RunRecovery.timeout_minutes` は時間切れから再開するときだけ UI が付ける。付いているときはネットワークの設定も Codex の信頼も変えず、`--resume --allow-dirty --timeout <N>m` で始める。
+* フェーズの記録の `failure_kind: "timeout"` と `timeout`（`30m0s`）から調査の `timeout`（`recovery`・`timeout`）を、`failure_kind: "gate_failed"` と `gate_command`・`gate_attempts` から調査の `gate_failed`（`phase`・`command`・`attempts`）を返す。利用の上限の次、秘密情報・ネットワークより先に判定する。
+* `status --json` の `gate` は任意（古い reifu では出ない）: `gate`（`gate_steps`・`gate_retries`・`gate_timeout`）・`approved`・`approved_at`・`is_approved`。`is_approved` が偽なら `reifu_run_start` が `ReifuFailed` で断る。
+* ランのイベントの `gate_command`・`attempt`（1 始まり）を進み具合の `gate_command`・`gate_attempt` に持つ。手順が変わったら消す。`implement_gate`・`review_gate` ではエージェントの名前を出さない。

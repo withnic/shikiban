@@ -83,6 +83,7 @@ fn builds_run_args_for_all_option_combinations() {
         skip_completed: false,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &minimal).unwrap(),
@@ -122,6 +123,7 @@ fn builds_run_args_for_all_option_combinations() {
         skip_completed: false,
         allow_dirty: true,
         notify: true,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &with_reviewer_and_flags).unwrap(),
@@ -148,6 +150,7 @@ fn builds_run_args_for_all_option_combinations() {
         skip_completed: false,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &no_review).unwrap(),
@@ -194,6 +197,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         skip_completed: false,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &bad_impl).unwrap_err().code,
@@ -208,6 +212,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         skip_completed: false,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &bad_rev).unwrap_err().code,
@@ -222,6 +227,7 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         skip_completed: false,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &conflict).unwrap_err().code,
@@ -595,6 +601,7 @@ fn builds_skip_completed_run_args_and_rejects_resume_conflict() {
         skip_completed: true,
         allow_dirty: false,
         notify: false,
+        timeout_minutes: None,
     };
     assert_eq!(
         args_run(SAMPLE_DIR, &options).unwrap(),
@@ -613,4 +620,80 @@ fn builds_skip_completed_run_args_and_rejects_resume_conflict() {
         args_run(SAMPLE_DIR, &options).unwrap_err().code,
         ErrorCode::UnsafeArgument
     );
+}
+
+#[test]
+fn builds_timeout_run_args_and_rejects_other_minutes() {
+    let mut options = RunOptions {
+        implementer: "codex".into(),
+        reviewer: None,
+        no_review: false,
+        resume: true,
+        skip_completed: false,
+        allow_dirty: true,
+        notify: false,
+        timeout_minutes: Some(90),
+    };
+    let args = args_run(SAMPLE_DIR, &options).unwrap();
+    assert_eq!(
+        args[args.len() - 4..],
+        ["--timeout", "90m", "--stream-json", "--cancel-on-stdin-eof"]
+    );
+    for minutes in [0, 30, 45, 121, 1440] {
+        options.timeout_minutes = Some(minutes);
+        assert_eq!(
+            args_run(SAMPLE_DIR, &options).unwrap_err().code,
+            ErrorCode::UnsafeArgument,
+            "minutes={minutes}"
+        );
+    }
+}
+
+#[test]
+fn gate_steps_show_the_command_and_attempt_without_an_agent() {
+    use serde_json::json;
+
+    let mut progress = RunProgress::default();
+    progress.apply(&progress_event(
+        "run_started",
+        json!({"state": progress_state()}),
+    ));
+    progress.apply(&progress_event(
+        "step_started",
+        json!({"phase":"02","step":"implement_gate","gate_command":"npm run test:e2e","attempt":2}),
+    ));
+    assert_eq!(progress.step.as_deref(), Some("implement_gate"));
+    assert_eq!(progress.agent, None);
+    assert_eq!(progress.gate_command.as_deref(), Some("npm run test:e2e"));
+    assert_eq!(progress.gate_attempt, Some(2));
+    progress.apply(&progress_event(
+        "step_started",
+        json!({"phase":"02","step":"implement_gate_fix"}),
+    ));
+    assert_eq!(progress.agent.as_deref(), Some("codex"));
+    assert_eq!(progress.gate_command, None);
+    progress.apply(&progress_event(
+        "step_started",
+        json!({"phase":"02","step":"review_gate","gate_command":"npm run test:e2e","attempt":1}),
+    ));
+    assert_eq!(progress.agent, None);
+    assert_eq!(progress.gate_attempt, Some(1));
+}
+
+#[test]
+fn parses_gate_status() {
+    let minimal = r#"{"root":"C:/p","env":"windows","state_missing":false,"has_issues":true,"links":[],"skills":[],"targets":{},"runner":{}}"#;
+    let mut json: serde_json::Value = serde_json::from_str(minimal).unwrap();
+    assert_eq!(parse_status_report(&json.to_string()).unwrap().gate, None);
+    json["gate"] = serde_json::json!({
+        "gate": {"gate_steps": [["npm","run","test:e2e"],["npm","test"]], "gate_retries": 9, "gate_timeout": "15m0s"},
+        "is_approved": false
+    });
+    let gate = parse_status_report(&json.to_string())
+        .unwrap()
+        .gate
+        .unwrap();
+    assert!(!gate.is_approved);
+    assert_eq!(gate.gate.gate_retries, 9);
+    assert_eq!(gate.gate.commands(), "npm run test:e2e、npm test");
 }

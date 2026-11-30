@@ -7,6 +7,7 @@ fn make_status(runner: RunnerStatus) -> StatusReport {
     StatusReport {
         codex: None,
         agent_limits: Default::default(),
+        gate: None,
         sandbox: None,
         root: r"C:\projects\sample".to_string(),
         env: Some("windows".to_string()),

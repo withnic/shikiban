@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -42,6 +42,14 @@ it("formats the active phase, step, agent and elapsed time", () => {
     result: null,
     error: null,
   })).toBe("フェーズ 2 / 2 · 02 · review_commit · claude · 3 秒");
+});
+
+it("labels gate steps with the command and attempt", () => {
+  expect(formatStep({ step: "implement_gate", gate_command: "npm run test:e2e", gate_attempt: 1 }))
+    .toBe("コミット前の検査（npm run test:e2e・1 回目）");
+  expect(formatStep({ step: "review_gate", gate_command: null, gate_attempt: null })).toBe("コミット前の検査");
+  expect(formatStep({ step: "review_gate_fix" })).toBe("検査の直し");
+  expect(formatStep({ step: "implement" })).toBe("implement");
 });
 
 

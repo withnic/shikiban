@@ -388,6 +388,8 @@ export interface RunOptions {
   skip_completed: boolean;
   allow_dirty: boolean;
   notify: boolean;
+  /** 1 回の制限時間（分）。null は .reifu.jsonc の workflow.step_timeout。 */
+  timeout_minutes?: number | null;
 }
 
 export interface RunUpdate {
@@ -400,6 +402,8 @@ export interface RunUpdate {
     phase_total: number;
     step: string | null;
     agent: string | null;
+    gate_command?: string | null;
+    gate_attempt?: number | null;
     elapsed_ms: number;
     last_heartbeat: string | null;
     logs: string[];
@@ -426,6 +430,8 @@ export interface RunRecovery {
   phase: string;
   report: string | null;
   trust_codex?: boolean;
+  /** 時間切れから再開するときの制限時間（分）。 */
+  timeout_minutes?: number | null;
 }
 
 export interface ScanReport {
@@ -444,6 +450,8 @@ export interface ScanReport {
 export type Investigation =
   | { cause: "network" | "codex_trust"; recovery: RunRecovery }
   | { cause: "usage_limit"; phase: string; agent: string; until: string | null }
+  | { cause: "timeout"; recovery: RunRecovery; timeout: string | null }
+  | { cause: "gate_failed"; phase: string; command: string | null; attempts: number }
   | { cause: "secrets"; phase: string; scan: ScanReport }
   | { cause: "unknown"; phase: string | null; report: string | null };
 

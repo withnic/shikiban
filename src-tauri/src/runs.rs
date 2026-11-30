@@ -14,8 +14,8 @@ use crate::app::ManagedRuntime;
 use crate::commands::{require_selected_project, run_blocking, selected_project_target};
 use crate::error::{lock_error, CommandResult};
 use crate::run_checks::{
-    check_run_network, prepare_checked_run, recovery_options, restore_blocked_report,
-    start_prepared_run, NetworkChoice, RunRecovery,
+    check_gate_approved, check_run_network, prepare_checked_run, recovery_options,
+    restore_blocked_report, start_prepared_run, NetworkChoice, RunRecovery,
 };
 
 #[derive(Default)]
@@ -176,7 +176,9 @@ pub async fn reifu_run_start(
             let _gate = updates.allow_start()?;
             StartReservation::acquire(&runs, &key)?
         };
-        if recovery.is_some() || matches!(network, Some(NetworkChoice::Enable)) {
+        // --timeout needs reifu 017, like the recovery checks.
+        let timeout = options.as_ref().is_some_and(|o| o.timeout_minutes.is_some());
+        if recovery.is_some() || timeout || matches!(network, Some(NetworkChoice::Enable)) {
             crate::setup::require_current_reifu(&app)?;
         }
 
@@ -186,6 +188,7 @@ pub async fn reifu_run_start(
             options
                 .ok_or_else(|| UiError::new(ErrorCode::UnsafeArgument, "ランの設定がありません"))?
         };
+        check_gate_approved(&client, &reifu_path, &root)?;
         let Some(options) = check_run_network(
             &client,
             &reifu_path,
