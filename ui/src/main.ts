@@ -127,15 +127,15 @@ const runUpdates = new Map<string, RunUpdate>();
 const runningProjects = new Set<string>();
 const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");
 let updateNotices: UpdateNotices = { reifu: null, shikiban: null };
-let updating = false;
+let updating: UpdateProduct | null = null;
 let updateNoticeRequest = 0;
 
-function currentUpdateBlockReason(): string {
-  return updateBlockReason(runningProjects.size > 0, latestSetupStateEvent?.installing_item != null, updating);
+function currentUpdateBlockReason(product: UpdateProduct): string {
+  return updateBlockReason(runningProjects.size > 0, latestSetupStateEvent?.installing_item != null, updating, product);
 }
 
 function renderUpdates(): void {
-  renderUpdateNotices(updateNoticesElement, updateNotices, currentUpdateBlockReason(),
+  renderUpdateNotices(updateNoticesElement, updateNotices, currentUpdateBlockReason,
     (product, version) => {
       void startUpdate(product, version).then((message) => showToast(toastContainer, message, "info"))
         .catch(reportError);
@@ -155,16 +155,16 @@ async function refreshUpdates(): Promise<void> {
 }
 
 async function startUpdate(product: UpdateProduct, version: string): Promise<string> {
-  const reason = currentUpdateBlockReason();
+  const reason = currentUpdateBlockReason(product);
   if (reason) throw new Error(reason);
-  updating = true;
+  updating = product;
   renderUpdates();
   try {
     const result = await applyUpdate(product, version);
     await refreshUpdates().catch(reportError);
     return result;
   } finally {
-    updating = false;
+    updating = null;
     renderUpdates();
   }
 }
@@ -365,7 +365,7 @@ function openFirstRunSetup(): void {
   showFirstRunSetupDialog({
     initialState: latestSetupStateEvent,
     requiredReifuUpdate: () => updateNotices.reifu?.required ? updateNotices.reifu : null,
-    updateBlockReason: currentUpdateBlockReason,
+    updateBlockReason: () => currentUpdateBlockReason("reifu"),
     onUpdateReifu: (version) => startUpdate("reifu", version),
     onStateChange: handleFirstRunState,
     onAgentLaunched: (result) => {

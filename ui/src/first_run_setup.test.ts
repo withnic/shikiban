@@ -776,7 +776,7 @@ describe("update notices", () => {
     const apply = vi.fn();
     const skip = vi.fn();
     const host = updates as unknown as HTMLElement;
-    renderUpdateNotices(host, { reifu: required, shikiban }, "", apply, skip);
+    renderUpdateNotices(host, { reifu: required, shikiban }, () => "", apply, skip);
     expect(indexHtml).toMatch(/id="setup-incomplete-banner"[\s\S]+id="update-notices"/);
     expect(setup.hidden).toBe(false);
     expect(updates.children[0]!.children.map((node) => node.textContent)).toEqual([
@@ -790,11 +790,11 @@ describe("update notices", () => {
     updates.children[1]!.children[2]!.click();
     expect(apply.mock.calls).toEqual([["reifu", "0.9.0"], ["shikiban", "0.1.4"]]);
     expect(skip.mock.calls).toEqual([["shikiban", "0.1.4"]]);
-    renderUpdateNotices(host, { reifu, shikiban }, "", apply, skip);
+    renderUpdateNotices(host, { reifu, shikiban }, () => "", apply, skip);
     expect(updates.children[0]!.children[0]!.textContent).toBe("reifu の新しい版 v0.9.1 があります（今 v0.9.0）");
     updates.children[0]!.children[2]!.click();
     expect(skip).toHaveBeenLastCalledWith("reifu", "0.9.1");
-    renderUpdateNotices(host, { reifu: null, shikiban: null }, "", apply, skip);
+    renderUpdateNotices(host, { reifu: null, shikiban: null }, () => "", apply, skip);
     expect(updates.children).toEqual([]);
   });
 
@@ -805,11 +805,23 @@ describe("update notices", () => {
     setupDomStub();
     const container = new TestElement("div");
     renderUpdateNotices(container as unknown as HTMLElement, { reifu, shikiban },
-      updateBlockReason(running, installing, false), vi.fn(), vi.fn());
+      (product) => updateBlockReason(running, installing, null, product), vi.fn(), vi.fn());
     for (const notice of container.children) {
       expect(notice.children[1]!.disabled).toBe(true);
       expect(notice.children.at(-1)!.textContent).toBe(text);
     }
+  });
+
+  it("says 更新中 only on the product being updated", () => {
+    setupDomStub();
+    const container = new TestElement("div");
+    renderUpdateNotices(container as unknown as HTMLElement, { reifu, shikiban },
+      (product) => updateBlockReason(false, false, "reifu", product), vi.fn(), vi.fn());
+    const [reifuNotice, shikibanNotice] = container.children;
+    expect(reifuNotice!.children[1]!.disabled).toBe(true);
+    expect(reifuNotice!.children.at(-1)!.textContent).toBe("更新中…");
+    expect(shikibanNotice!.children[1]!.disabled).toBe(true);
+    expect(shikibanNotice!.children.at(-1)!.textContent).toBe("reifu の更新が終わってから更新できます");
   });
 
   it("offers the required update on the setup row", () => {
