@@ -228,6 +228,101 @@ pub fn open_with_default_app(_: &std::path::Path) -> Result<(), UiError> {
     ))
 }
 
+/// エクスプローラーで指定したファイルを選択した状態で開く（仕様 021）。
+#[cfg(windows)]
+pub fn reveal_in_explorer(path: &std::path::Path) -> Result<(), UiError> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const S_OK: i32 = 0;
+    const S_FALSE: i32 = 1;
+    const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ILCreateFromPathW(path: *const u16) -> *mut c_void;
+        fn ILFree(pidl: *mut c_void);
+        fn SHOpenFolderAndSelectItems(
+            pidl_folder: *const c_void,
+            cidl: u32,
+            apidl: *const *const c_void,
+            flags: u32,
+        ) -> i32;
+    }
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct PidlGuard(*mut c_void);
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { ILFree(self.0) };
+            }
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
+    let should_uninit = match hr {
+        S_OK | S_FALSE => true,
+        RPC_E_CHANGED_MODE => false,
+        _ => {
+            return Err(UiError::new(
+                ErrorCode::LaunchFailed,
+                format!(
+                    "エクスプローラーを開けませんでした（COM 初期化エラー 0x{:08x}）",
+                    hr as u32
+                ),
+            ));
+        }
+    };
+    let _com = ComGuard(should_uninit);
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let pidl = unsafe { ILCreateFromPathW(wide.as_ptr()) };
+    if pidl.is_null() {
+        return Err(UiError::new(
+            ErrorCode::LaunchFailed,
+            "エクスプローラーで開くパスを解決できませんでした",
+        ));
+    }
+    let _pidl = PidlGuard(pidl);
+
+    let open_hr = unsafe { SHOpenFolderAndSelectItems(pidl, 0, null(), 0) };
+    if open_hr < 0 {
+        return Err(UiError::new(
+            ErrorCode::LaunchFailed,
+            format!(
+                "エクスプローラーを開けませんでした（Windows エラー 0x{:08x}）",
+                open_hr as u32
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn reveal_in_explorer(_: &std::path::Path) -> Result<(), UiError> {
+    Err(UiError::new(
+        ErrorCode::LaunchFailed,
+        "フォルダーで開く操作は Windows に対応しています",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

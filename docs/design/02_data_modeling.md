@@ -277,6 +277,8 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 * `label` は `Start` が「起動」、`Run` が「開発者モードで起動」（`Start` がないときは「起動」）、`Package` が「インストーラーを作る」。
 * `ready` が偽になるのは、`workflow.require_files` のどれかがない（絶対パス・`..` を含むものもないとみなす）か、`command` が英数字と `. _ : / = @ + -` の語を空白で区切ったもの（32 語・200 文字まで）でないとき。
 * `run_project_command(project, step)` は step だけを受け取り、`.reifu.jsonc` を読み直して、最初の語を `PATH` / `PATHEXT` で解決し、`cmd.exe /d /k <解決したパス> <残りの語>` をプロジェクトで設定の `launcher` で起動する。返す `LaunchResult.name` は `command`。
+* `project_installer(project)` は、`Package` コマンドがあるプロジェクトの出力先（`.reifu.jsonc` の `workflow.package_output` → `package.json` の `build.directories.output` → 既定 `release`・`dist`）直下の通常ファイルから最新の `.exe` / `.msi` を探し、`{name, modified_ms}` を返す（仕様 021）。絶対パス・`..`・リンクやジャンクションでのプロジェクト外脱出・サブディレクトリは除外する。
+* `open_project_installer_folder(project)` は UI からファイルパスを受け取らず、`project` だけから最新のインストーラーを再検出して Windows の `SHOpenFolderAndSelectItems` でエクスプローラー上に選択表示し、ファイル名を返す。
 
 ## 作ったアプリのアイコン（仕様 017）
 

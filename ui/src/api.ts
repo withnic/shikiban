@@ -382,6 +382,21 @@ export async function runProjectCommand(project: string, step: ProjectCommandSte
   return invoke<LaunchResult>("run_project_command", { project, step });
 }
 
+/** 作ったインストーラーの情報（021 §3.1）。絶対パスは含めない。 */
+export interface ProjectInstaller {
+  name: string;
+  modified_ms: number | null;
+}
+
+export async function projectInstaller(project: string): Promise<ProjectInstaller | null> {
+  return invoke<ProjectInstaller | null>("project_installer", { project });
+}
+
+/** 最新のインストーラーをエクスプローラーで選択した状態で開き、ファイル名を返す（021 §3.2）。 */
+export async function openProjectInstallerFolder(project: string): Promise<string> {
+  return invoke<string>("open_project_installer_folder", { project });
+}
+
 /** 作ったアプリのアイコン（017）。 */
 export interface AppIcon {
   data_url: string;

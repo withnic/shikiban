@@ -121,6 +121,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::commands::add_phase0_references,
             crate::project_commands::project_commands,
             crate::project_commands::run_project_command,
+            crate::project_commands::project_installer,
+            crate::project_commands::open_project_installer_folder,
             crate::project_commands::project_icon,
             crate::project_commands::replace_app_icon,
             crate::run_checks::reifu_trust_agents,

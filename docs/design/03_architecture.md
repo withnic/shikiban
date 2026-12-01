@@ -50,6 +50,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
 |  | `app_icon` | 作ったアプリのアイコン（`build/icon.png`）の読み込みと、PNG・大きさを確かめてからの置き換え |
+|  | `installer` | 出力先フォルダー直下から最新のインストーラー（`.exe` / `.msi`）を検出する（仕様 021） |
 |  | `references` | Phase 0 の資料を `docs/references/` にコピーする（上限・同じ名前の番号付け・プロジェクトの外を指すリンクの拒否） |
 |  | `reifu_client` / `git_client` | `exec` の上に、reifu と Git の操作を型付きで用意する。ランの管理（stdin パイプ、行単位の読み取り、中止、10 秒後の強制終了）は `reifu_client` |
 |  | `setup` | `SetupService`（環境確認・単一導入・Git グローバル設定・プリセット不足ツール確認）、`registry`（レジストリ `Path` 読み書き・`WM_SETTINGCHANGE`・プロセス `PATH` 取り直し）、`reifu_download`（許可ホスト限定 HTTPS 取得・SHA-256 検証・zip 展開）、`runner`（行単位ストリーミング実行・中止・タイムアウト）、`processes`（Windows API のプロセス一覧と裏で続くインストーラーの検出） |
@@ -87,7 +88,7 @@ shikiban/
 │   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
-│   │   ├── src/{lib,store,fs,exec,launch,references,app_icon,reifu_client,git_client}.rs
+│   │   ├── src/{lib,store,fs,exec,launch,references,app_icon,installer,reifu_client,git_client}.rs
 │   │   ├── src/setup/{mod,registry,reifu_download,runner}.rs
 │   │   └── tests/{fixtures/, *.rs}
 │   ├── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
@@ -224,3 +225,4 @@ shikiban/
 * `2026-11-30`（仕様 014 §3.4）: ゲートのコマンドはエージェントのサンドボックスの外で動くので、GUI からは承認しない。承認されていなければ始める前に理由と `reifu gate approve` を示し、人がターミナルで中身を見て承認する。
 * `2026-11-30`（仕様 019）: 普段の画面は「作る・動かす・止まったら調べる」だけにし、細かい欄は設定の「詳細を表示する」（プロモード）の奥に置く。段階の欄の「次: <ボタン名>」は、実行中に「次: 中止」と出て中止が次の手順に見えたのでやめ、進み具合はランの欄の矢印の図で見せる。フェーズを未完了に戻す操作は、レビューの判定（reifu 022）で未完了のまま進むことがなくなったので置かない。
 * `2026-12-01`（仕様 020）: 途中のフェーズからのやり直しは、`--resume`（止まったステップから続ける）では足りない場面がある（フェーズの中身を直したあと、そのフェーズから作り直したい）ので、開始ダイアログで `--from` / `--phase` を選べるようにした。今後も起きそうなので、プロモードではなく普段の画面に置く。
+* `2026-12-01`（仕様 021）: 作ったインストーラーを取り出す操作は、shikiban から `.exe` を直接実行せず、Windows の `SHOpenFolderAndSelectItems` でエクスプローラー上に選択表示する。UI にはファイル名と更新日時だけを返し、開くときはプロジェクトから Rust 側で再検出することで任意パス指定を防ぎ、`explorer.exe /select,` のカンマや空白の引数解釈問題も避ける。出力先直下の通常ファイルだけを見ることで、`win-unpacked/` 内の中間バイナリ誤検出も防ぐ。

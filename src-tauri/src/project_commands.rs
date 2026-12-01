@@ -12,7 +12,8 @@ use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::launch::{plan_project_command, Launcher};
 use shikiban_infra::app_icon::{read_project_icon, replace_project_icon, AppIcon, ProjectIcon};
 use shikiban_infra::exec::resolve_executable;
-use shikiban_infra::launch::OsLauncher;
+use shikiban_infra::installer::{find_latest_installer, DetectedInstaller, ProjectInstaller};
+use shikiban_infra::launch::{reveal_in_explorer, OsLauncher};
 use tauri::State;
 
 use crate::app::ManagedRuntime;
@@ -218,6 +219,72 @@ pub async fn run_project_command(
         execute_project_command(&root, step, launcher_kind, &resolve_executable, &OsLauncher)
     })
     .await
+}
+
+fn has_package_command(config: &Value) -> bool {
+    config
+        .get("workflow")
+        .and_then(|workflow| workflow.get("commands"))
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry.get("step").and_then(Value::as_str) == Some(ProjectStep::Package.reifu_name())
+                    && entry.get("run").and_then(Value::as_str).is_some()
+            })
+        })
+}
+
+fn package_output_setting(config: &Value) -> Option<&str> {
+    config
+        .get("workflow")
+        .and_then(|workflow| workflow.get("package_output"))
+        .and_then(Value::as_str)
+}
+
+fn detect_project_installer(root: &str) -> Option<DetectedInstaller> {
+    let config = read_project_config(root)?;
+    if !has_package_command(&config) {
+        return None;
+    }
+    find_latest_installer(root, package_output_setting(&config))
+}
+
+/// `Package` コマンドがあるプロジェクトの最新インストーラー情報（021 §3.1）。
+pub(crate) fn installer_for_project(root: &str) -> Option<ProjectInstaller> {
+    detect_project_installer(root).map(|found| found.info)
+}
+
+/// 最新のインストーラーを再検出し、エクスプローラーで選択した状態で開く（021 §3.2）。
+pub(crate) fn open_installer_folder_with(
+    root: &str,
+    opener: &dyn Fn(&Path) -> CommandResult<()>,
+) -> CommandResult<String> {
+    let found = detect_project_installer(root).ok_or_else(|| {
+        UiError::new(
+            ErrorCode::PathInvalid,
+            "インストーラーが見つかりません。「インストーラーを作る」で作ってからもう一度試してください",
+        )
+    })?;
+    opener(&found.path)?;
+    Ok(found.info.name)
+}
+
+#[tauri::command]
+pub async fn project_installer(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<Option<ProjectInstaller>> {
+    let root = project_root(&runtime, &project)?;
+    run_blocking(move || Ok(installer_for_project(&root))).await
+}
+
+#[tauri::command]
+pub async fn open_project_installer_folder(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<String> {
+    let root = project_root(&runtime, &project)?;
+    run_blocking(move || open_installer_folder_with(&root, &reveal_in_explorer)).await
 }
 
 /// アイコンを扱うのは `ts-electron` のプロジェクトだけ（017 §3.1）。
@@ -480,5 +547,61 @@ mod tests {
         .expect_err("no command");
         assert!(err.message.contains("Run"));
         assert_eq!(launcher.0.borrow().len(), 1);
+    }
+
+    #[test]
+    fn installer_detection_requires_package_command_and_honors_package_output() {
+        let (_dir, root) = project(ELECTRON, &["package.json"]);
+        assert!(installer_for_project(&root).is_none());
+        let err = open_installer_folder_with(&root, &|_| Ok(())).expect_err("missing installer");
+        assert_eq!(err.code, ErrorCode::PathInvalid);
+
+        let release = Path::new(&root).join("release");
+        std::fs::create_dir_all(&release).expect("release");
+        let exe = release.join("my-app Setup 1.0.0.exe");
+        std::fs::write(&exe, b"exe").expect("exe");
+        let info = installer_for_project(&root).expect("detected");
+        assert_eq!(info.name, "my-app Setup 1.0.0.exe");
+        assert!(info.modified_ms.is_some());
+
+        let opened = RefCell::new(Vec::new());
+        let opened_name = open_installer_folder_with(&root, &|path| {
+            opened.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        })
+        .expect("open");
+        assert_eq!(opened_name, "my-app Setup 1.0.0.exe");
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [std::path::PathBuf::from(dunce_root(&exe))]
+        );
+
+        // Package コマンドがないプロジェクトでは release/ に .exe があっても検出しない
+        let (_dir, no_pkg) = project(
+            r#"{"workflow":{"commands":[{"step":"Run","run":"cargo run"}]}}"#,
+            &[],
+        );
+        std::fs::create_dir_all(Path::new(&no_pkg).join("release")).expect("release");
+        std::fs::write(Path::new(&no_pkg).join("release").join("a.exe"), b"exe").expect("exe");
+        assert!(installer_for_project(&no_pkg).is_none());
+
+        // workflow.package_output を優先する
+        let (_dir, custom) = project(
+            r#"{"workflow":{"package_output":"out/installers","commands":[{"step":"Package","run":"npm run package"}]}}"#,
+            &[],
+        );
+        std::fs::create_dir_all(Path::new(&custom).join("release")).expect("release");
+        std::fs::write(
+            Path::new(&custom).join("release").join("ignored.exe"),
+            b"exe",
+        )
+        .expect("ignored");
+        let out_dir = Path::new(&custom).join("out").join("installers");
+        std::fs::create_dir_all(&out_dir).expect("out");
+        std::fs::write(out_dir.join("custom.msi"), b"msi").expect("msi");
+        assert_eq!(
+            installer_for_project(&custom).expect("custom").name,
+            "custom.msi"
+        );
     }
 }

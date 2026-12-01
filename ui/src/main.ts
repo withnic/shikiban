@@ -16,9 +16,12 @@ import {
   type AgentDef,
   type ProjectCommand,
   type ProjectIcon,
+  type ProjectInstaller,
+  openProjectInstallerFolder,
   pickIconFile,
   projectCommands,
   projectIcon,
+  projectInstaller,
   replaceAppIcon,
   runProjectCommand,
   type UpdateNotices,
@@ -65,7 +68,7 @@ import {
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { showPhase0Dialog } from "./phase0_dialog";
-import { projectCommandToast, renderProjectCommands } from "./project_commands";
+import { installerOpenedToast, projectCommandToast, renderProjectCommands } from "./project_commands";
 import { ICON_REPLACED, renderAppIcon } from "./app_icon";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
@@ -582,17 +585,15 @@ async function refreshProjectStatus(
   }
 }
 
-/** プロジェクトごとの「作ったプログラム」のボタン（016）。段階を読み直すたびに読み直す。 */
-const projectCommandsCache = new Map<string, ProjectCommand[]>();
+/** プロジェクトごとの「作ったプログラム」のボタンと最新インストーラー（016・021）。段階を読み直すたびに読み直す。 */
+const projectCommandsCache = new Map<string, { commands: ProjectCommand[]; installer: ProjectInstaller | null }>();
 
 async function refreshProjectCommands(projectPath: string): Promise<void> {
-  let commands: ProjectCommand[] = [];
-  try {
-    commands = await projectCommands(projectPath);
-  } catch {
-    // 選択が変わった・読めないときは出さない。
-  }
-  projectCommandsCache.set(normalizePathKey(projectPath), commands);
+  const [commands, installer] = await Promise.all([
+    projectCommands(projectPath).catch((): ProjectCommand[] => []),
+    projectInstaller(projectPath).catch((): ProjectInstaller | null => null),
+  ]);
+  projectCommandsCache.set(normalizePathKey(projectPath), { commands, installer });
   if (isCurrentProject(projectPath)) rerenderProjectCommandsOnly();
 }
 
@@ -641,11 +642,25 @@ function rerenderProjectCommandsOnly(): void {
   const slot = document.getElementById("project-commands-slot");
   const project = getSelectedProject();
   if (slot === null || project === null) return;
-  renderProjectCommands(slot, projectCommandsCache.get(normalizePathKey(project.path)) ?? [], (step) => {
-    void runProjectCommand(project.path, step)
-      .then((res) => showToast(toastContainer, projectCommandToast(res.name), "info"))
-      .catch((err: unknown) => showToast(toastContainer, formatError(err).text, "error"));
-  });
+  const cached = projectCommandsCache.get(normalizePathKey(project.path));
+  renderProjectCommands(
+    slot,
+    cached?.commands ?? [],
+    (step) => {
+      void runProjectCommand(project.path, step)
+        .then((res) => showToast(toastContainer, projectCommandToast(res.name), "info"))
+        .catch((err: unknown) => showToast(toastContainer, formatError(err).text, "error"));
+    },
+    cached?.installer ?? null,
+    () => {
+      void openProjectInstallerFolder(project.path)
+        .then((name) => showToast(toastContainer, installerOpenedToast(name), "info"))
+        .catch((err: unknown) => {
+          showToast(toastContainer, formatError(err).text, "error");
+          void refreshProjectCommands(project.path);
+        });
+    },
+  );
 }
 
 function matchesReportProject(reportRoot: string, projectPath: string): boolean {

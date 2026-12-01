@@ -2,6 +2,7 @@ pub mod app_icon;
 pub mod exec;
 pub mod fs;
 pub mod git_client;
+pub mod installer;
 pub mod launch;
 pub mod references;
 pub mod reifu_client;
