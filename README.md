@@ -171,7 +171,7 @@ AI エージェント（Claude Code、Codex、Antigravity、Gemini CLI）とエ�
 
 ### 起動とビルド
 
-エクスプローラーで [`build.bat`](build.bat) をダブルクリックすると、アプリ（`target\release\shikiban.exe`）とインストーラー（`target\release\bundle\nsis`）を作れます。コマンドで行うときは次のとおりです。
+エクスプローラーで [`build.bat`](build.bat) をダブルクリックすると、アプリ（`target\release\shikiban.exe`）とインストーラー（`target\release\bundle\nsis\shikiban_<版>_x64-setup.exe`）を作り、インストーラーを選んだ状態でフォルダーを開きます。コマンドで行うときは次のとおりです。
 
 ```powershell
 npm run tauri dev     # 開発モードで起動

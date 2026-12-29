@@ -29,7 +29,13 @@ if not "%CODE%"=="0" goto failed
 echo.
 echo ビルドしました
 echo   アプリ:         %CD%\target\release\shikiban.exe
-echo   インストーラー: %CD%\target\release\bundle\nsis
+for /f "delims=" %%F in ('dir /b /o-d "target\release\bundle\nsis\*-setup.exe"') do (
+    set "SETUP=%CD%\target\release\bundle\nsis\%%F"
+    goto found
+)
+:found
+echo   インストーラー: %SETUP%
+if /i not "%~1"=="--no-pause" explorer /select,"%SETUP%"
 goto finish
 
 :failed

@@ -147,6 +147,35 @@ impl AppState {
         Ok(())
     }
 
+    /// 登録済みのパスを `resolve` の返すパスに付け替える（`None` はそのまま）。
+    /// 付け替え先がすでに登録済みなら 1 件にまとめる。変わったら `true`。
+    pub fn relocate_projects(&mut self, resolve: impl Fn(&str) -> Option<String>) -> bool {
+        let mut changed = false;
+        let mut kept: Vec<ProjectEntry> = Vec::with_capacity(self.projects.len());
+        for mut entry in std::mem::take(&mut self.projects) {
+            if let Some(next) = resolve(&entry.path) {
+                changed = true;
+                if self.selected.as_deref().map(normalize_path_key)
+                    == Some(normalize_path_key(&entry.path))
+                {
+                    self.selected = Some(next.clone());
+                }
+                entry.path = next;
+            }
+            let key = normalize_path_key(&entry.path);
+            match kept.iter_mut().find(|p| normalize_path_key(&p.path) == key) {
+                Some(same) => {
+                    if entry.last_opened_at > same.last_opened_at {
+                        same.last_opened_at = entry.last_opened_at;
+                    }
+                }
+                None => kept.push(entry),
+            }
+        }
+        self.projects = kept;
+        changed
+    }
+
     /// プロジェクトを一覧から外す（ファイルは消さない）。
     pub fn remove_project(&mut self, path: &str) -> bool {
         let key = normalize_path_key(path);
@@ -305,5 +334,37 @@ impl RunDefaults {
         };
         self.no_review = options.no_review;
         self.notify = options.notify;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relocate_projects_moves_selection_and_merges_duplicates() {
+        let mut state = AppState::default();
+        state
+            .upsert_project(r"C:\p\hub", "2026-01-01T00:00:00Z")
+            .unwrap();
+        state
+            .upsert_project(r"C:\p\other", "2026-01-02T00:00:00Z")
+            .unwrap();
+        state.selected = Some(r"C:\p\hub".to_string());
+        let resolve = |p: &str| (p == r"C:\p\hub").then(|| r"C:\p\hub\main".to_string());
+
+        assert!(state.relocate_projects(resolve));
+        assert_eq!(state.selected.as_deref(), Some(r"C:\p\hub\main"));
+        let paths: Vec<_> = state.projects.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, [r"C:\p\hub\main", r"C:\p\other"]);
+        assert!(!state.relocate_projects(resolve));
+
+        // main も登録済みなら 1 件にまとめ、新しいほうの日時を残す
+        state
+            .upsert_project(r"C:\p\hub", "2026-01-03T00:00:00Z")
+            .unwrap();
+        assert!(state.relocate_projects(resolve));
+        assert_eq!(state.projects.len(), 2);
+        assert_eq!(state.projects[0].last_opened_at, "2026-01-03T00:00:00Z");
     }
 }

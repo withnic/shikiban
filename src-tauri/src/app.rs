@@ -70,7 +70,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let state_store = StateStore::new(&app_dir);
-            let state_load = state_store.load();
+            let mut state_load = state_store.load();
+            // 登録後に bare 構成へ組み替えたプロジェクトは、既定のワークツリーに付け替える。
+            // 保存に失敗しても、次の起動でまた付け替えるので続ける。
+            if state_load
+                .state
+                .relocate_projects(shikiban_infra::fs::resolve_bare_hub_default_worktree)
+                && state_load.warning.is_none()
+            {
+                let _ = state_store.save(&state_load.state);
+            }
 
             let busy_tracker = Arc::new(ProjectBusyTracker::new());
             let reifu_client = ReifuClient::with_busy_tracker(Arc::clone(&busy_tracker));
