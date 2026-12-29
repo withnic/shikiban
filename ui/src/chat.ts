@@ -340,6 +340,8 @@ export class ChatController {
         conv.sending = false;
         conv.pendingStart = false;
         conv.activeTurn = null;
+        // 送れなかった文を書き直さなくて済むよう、入力欄に戻す。
+        if (conv.draft === "") conv.draft = text;
         pushMessage(conv, {
           id: this.nextMessageId++,
           role: "error",
@@ -543,6 +545,18 @@ interface ChatPaneElements {
   charCountEl: HTMLSpanElement;
   sendBtn: HTMLButtonElement;
   stopBtn: HTMLButtonElement;
+}
+
+/** 直前に描いた会話の内容。同じなら作り直さず、文字の選択を保つ。 */
+const renderedMessagesKey = new WeakMap<HTMLElement, string>();
+const messageElements = new WeakMap<ChatMessage, { text: string; element: HTMLElement }>();
+
+function messageElement(msg: ChatMessage): HTMLElement {
+  const cached = messageElements.get(msg);
+  if (cached !== undefined && cached.text === msg.text) return cached.element;
+  const element = renderMessageElement(msg);
+  messageElements.set(msg, { text: msg.text, element });
+  return element;
 }
 
 const paneElementsMap = new WeakMap<HTMLElement, ChatPaneElements>();
@@ -820,6 +834,32 @@ export function renderChatPane(
   elements.editRadio.checked = Boolean(conv?.allowEdit);
   elements.resetBtn.disabled = project === null || !available;
 
+  const messagesKey = JSON.stringify([
+    project,
+    agent,
+    conv?.sending ?? false,
+    conv?.messages.map((msg) => [msg.id, msg.text.length]) ?? [],
+  ]);
+  if (renderedMessagesKey.get(container) !== messagesKey) {
+    renderedMessagesKey.set(container, messagesKey);
+    renderMessages(elements, project, agent, available, conv);
+  }
+
+  const desiredDraft = conv && available ? conv.draft : "";
+  if (elements.inputEl.value !== desiredDraft) {
+    elements.inputEl.value = desiredDraft;
+  }
+
+  syncComposerControls(elements, controller);
+}
+
+function renderMessages(
+  elements: ChatPaneElements,
+  project: string | null,
+  agent: ChatAgent,
+  available: boolean,
+  conv: ChatConversation | null,
+): void {
   // スクロール末尾付近にいるときだけ自動追従する
   const distanceFromBottom =
     elements.messagesEl.scrollHeight -
@@ -845,7 +885,7 @@ export function renderChatPane(
     elements.messagesEl.appendChild(empty);
   } else {
     for (const msg of conv.messages) {
-      elements.messagesEl.appendChild(renderMessageElement(msg));
+      elements.messagesEl.appendChild(messageElement(msg));
     }
   }
 
@@ -859,11 +899,4 @@ export function renderChatPane(
   if (stickToBottom) {
     elements.messagesEl.scrollTop = elements.messagesEl.scrollHeight;
   }
-
-  const desiredDraft = conv && available ? conv.draft : "";
-  if (elements.inputEl.value !== desiredDraft) {
-    elements.inputEl.value = desiredDraft;
-  }
-
-  syncComposerControls(elements, controller);
 }

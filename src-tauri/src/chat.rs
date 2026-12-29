@@ -32,10 +32,33 @@ type ChatKey = (String, ChatAgent);
 struct ChatRegistry {
     active: HashMap<ChatKey, ChatCancel>,
     starting: HashSet<ChatKey>,
+    /// 起動の準備中に「停止」「新しい会話」が押されたもの。起動の直前に取りやめる。
+    abort_starting: HashSet<ChatKey>,
     sessions: HashMap<ChatKey, String>,
     generations: HashMap<ChatKey, u64>,
     next_turn: u64,
     closing: bool,
+}
+
+impl ChatRegistry {
+    fn abort(&mut self, key: &ChatKey) {
+        if let Some(cancel) = self.active.get(key) {
+            cancel.cancel();
+        } else if self.starting.contains(key) {
+            self.abort_starting.insert(key.clone());
+        }
+    }
+
+    /// 起動の直前に呼ぶ。終了中か、準備中に取りやめていればエラー。
+    fn check_can_spawn(&mut self, key: &ChatKey) -> CommandResult<()> {
+        if self.closing {
+            return Err(UiError::new(ErrorCode::Busy, "アプリを終了しています"));
+        }
+        if self.abort_starting.remove(key) {
+            return Err(UiError::new(ErrorCode::Cancelled, "停止しました"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -82,6 +105,7 @@ impl ChatStartReservation {
             ));
         }
         registry.starting.insert(key.clone());
+        registry.abort_starting.remove(&key);
         registry.next_turn = registry.next_turn.saturating_add(1);
         let turn = registry.next_turn;
         let conversation_id = registry.sessions.get(&key).cloned();
@@ -143,10 +167,8 @@ impl Chats {
 
     fn cancel_key(&self, key: &ChatKey) {
         let (lock, _) = &*self.0;
-        let registry = lock.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(cancel) = registry.active.get(key) {
-            cancel.cancel();
-        }
+        let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
+        registry.abort(key);
     }
 
     fn reset_key(&self, key: &ChatKey) {
@@ -155,9 +177,7 @@ impl Chats {
         registry.sessions.remove(key);
         let gen = registry.generations.entry(key.clone()).or_insert(0);
         *gen = gen.saturating_add(1);
-        if let Some(cancel) = registry.active.get(key) {
-            cancel.cancel();
-        }
+        registry.abort(key);
     }
 
     #[cfg(test)]
@@ -381,11 +401,17 @@ pub async fn chat_send(
 
         let (lock, _) = &*chats.0;
         let mut registry = lock.lock().map_err(|_| lock_error())?;
-        if registry.closing {
-            reserved.reservation.release(&mut registry, &chats);
-            return Err(UiError::new(ErrorCode::Busy, "アプリを終了しています"));
-        }
-        let process = ChatProcess::spawn(&req)?;
+        // 予約の Drop も registry のロックを取るので、エラーのときは先に解放する。
+        let process = match registry
+            .check_can_spawn(&key)
+            .and_then(|()| ChatProcess::spawn(&req))
+        {
+            Ok(process) => process,
+            Err(err) => {
+                reserved.reservation.release(&mut registry, &chats);
+                return Err(err);
+            }
+        };
         let cancel = process.cancel_handle();
         let turn = reserved.turn;
         let generation = reserved.generation;
@@ -395,17 +421,24 @@ pub async fn chat_send(
 
         std::thread::spawn(move || {
             let mut parser = ChatStreamParser::new(agent);
+            // 終わりを知らせた直後に次を送れるよう、終わりのイベントは枠を空けてから出す。
+            let mut terminal = None;
             let outcome = process.wait(|line| {
                 for event in parser.parse_line(line) {
+                    if matches!(event.kind, ChatEventKind::Done | ChatEventKind::Error) {
+                        terminal.get_or_insert(event);
+                        continue;
+                    }
                     emit_chat_event(&app, &matched_project, agent, turn, event.kind, &event.text);
                 }
             });
 
             let conv_id = parser.conversation_id().map(str::to_owned);
-            let finished = parser.is_finished();
             chats.finish_turn(&key, generation, conv_id.as_deref());
 
-            if !finished {
+            if let Some(event) = terminal {
+                emit_chat_event(&app, &matched_project, agent, turn, event.kind, &event.text);
+            } else {
                 match outcome {
                     Ok(exit_outcome) => {
                         let (kind, text) = outcome_to_terminal_event(exit_outcome);
@@ -673,6 +706,32 @@ mod tests {
         assert_eq!(chats.session_for_test(&key), None);
         chats.record_session_for_test(key.clone(), "new-id");
         assert_eq!(chats.session_for_test(&key).as_deref(), Some("new-id"));
+    }
+
+    #[test]
+    fn stop_or_reset_while_starting_prevents_the_spawn() {
+        let chats = Chats::default();
+        let key: ChatKey = ("c:\\p".to_owned(), ChatAgent::Claude);
+        for reset in [false, true] {
+            let reserved = ChatStartReservation::acquire(&chats, key.clone()).unwrap();
+            if reset {
+                chats.reset_key(&key);
+            } else {
+                chats.cancel_key(&key);
+            }
+            let mut registry = chats.0 .0.lock().unwrap();
+            assert_eq!(
+                registry.check_can_spawn(&key).unwrap_err().code,
+                ErrorCode::Cancelled
+            );
+            reserved.reservation.release(&mut registry, &chats);
+        }
+        // 何も準備していないときの「停止」は、次の送信に影響しない
+        chats.cancel_key(&key);
+        let reserved = ChatStartReservation::acquire(&chats, key.clone()).unwrap();
+        let mut registry = chats.0 .0.lock().unwrap();
+        assert!(registry.check_can_spawn(&key).is_ok());
+        reserved.reservation.release(&mut registry, &chats);
     }
 
     #[test]

@@ -166,11 +166,13 @@ export class DashboardPoller {
           finishedPaths.push(prevItem.project);
         }
       }
+      // 変化がなければ描き直さない（描き直すと文字の選択が外れる）。
+      const changed = JSON.stringify([...next]) !== JSON.stringify([...this.running]);
       this.running = next;
       for (const path of finishedPaths) {
         this.refreshProject(path);
       }
-      this.onChange();
+      if (changed) this.onChange();
     } catch {
       // Keep previous running snapshot on error.
     } finally {

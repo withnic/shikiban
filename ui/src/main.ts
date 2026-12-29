@@ -1281,6 +1281,8 @@ async function handleSelectProject(path: string): Promise<void> {
 async function handleRemoveProject(path: string): Promise<void> {
   const reqId = ++latestListRequestId;
   try {
+    // 会話が画面から消えるので、動いているチャットを先に止める。
+    await Promise.all([chatCancel(path, "claude"), chatCancel(path, "antigravity")]);
     const updated = await removeProject(path);
     const key = normalizePathKey(path);
     treeStore.delete(key);

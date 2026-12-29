@@ -295,3 +295,19 @@ describe("DashboardPoller", () => {
     expect(overviewCalls).toHaveLength(2);
   });
 });
+
+describe("変化がないときの描画", () => {
+  it("実行中の一覧が同じなら onChange を呼ばない", async () => {
+    const onChange = vi.fn();
+    const poller = new DashboardPoller({
+      fetchOverview: vi.fn(),
+      fetchRunning: vi.fn().mockResolvedValue([]),
+      normalizeKey: (p) => p,
+      formatError: String,
+      onChange,
+    });
+    await poller.pollRunning();
+    await poller.pollRunning();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});

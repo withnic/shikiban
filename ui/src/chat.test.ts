@@ -585,3 +585,23 @@ describe("chat keydown and UI rendering", () => {
     });
   });
 });
+
+describe("送れなかったときの本文", () => {
+  it("断られた本文を入力欄に戻す", async () => {
+    const controller = new ChatController({
+      send: vi.fn().mockRejectedValue(new Error("busy")),
+      cancel: vi.fn(),
+      reset: vi.fn(),
+      formatError: () => "応答待ちです",
+      isProjectRunning: () => false,
+    });
+    controller.setProject("C:\\p");
+    controller.setAgent("claude");
+    controller.setDraft("長い相談");
+    expect(await controller.send()).toBe(false);
+    const conv = controller.getActiveConversation()!;
+    expect(conv.draft).toBe("長い相談");
+    expect(conv.sending).toBe(false);
+    expect(conv.messages.map((m) => m.role)).toEqual(["user", "error"]);
+  });
+});

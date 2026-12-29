@@ -100,7 +100,7 @@ UI の取り直し:
 
 | AI | 引数（相談だけ / 編集も許可） | 続きの会話 | 標準入力 |
 | :---- | :---- | :---- | :---- |
-| Claude | `-p --output-format stream-json --verbose --include-partial-messages` に、`--tools Read,Glob,Grep` / `--permission-mode acceptEdits` | `--resume <id>` | 本文 |
+| Claude | `-p --output-format stream-json --verbose --include-partial-messages` に、`--tools Read,Glob,Grep --strict-mcp-config`（MCP のツールもなくす）/ `--permission-mode acceptEdits` | `--resume <id>` | 本文 |
 | Codex | なし（ダミー） | なし | なし |
 | Antigravity | `--mode` に `plan` / `accept-edits`、`--input-format stream-json --output-format stream-json`。最後に `-p=` | `--conversation <id>`（`-p=` の前） | `{"event":"user","message":{"role":"user","content":"<本文>"}}` と改行 |
 
@@ -108,9 +108,9 @@ UI の取り直し:
 * 会話の ID は AI の出力から取り、`^[0-9A-Za-z-]{1,64}$` に合うものだけを使う。
 * 出力（1 行 1 JSON）の読み方（2026-12-29 に Claude Code 2.1.358・agy 1.6.4 の実物で確認）:
   * Claude: ID は `system` / `init` の `session_id`。本文は `stream_event` の `event.delta.text`（`text_delta`）。`assistant` の全文は、差分を 1 つも受けていないときだけ使う（二重に出さない）。ツールは `assistant` の `tool_use` の `name`。終わりは `result`（`is_error` なら `error`）。
-  * Antigravity: ID は `init` の `conversation_id`。本文は `step_update` の `step_type = agent_response` の `text_delta`。ほかの `step_type`（`user_input` / `system_message` を除く）は `tool`。終わりは `result`（`status` が `SUCCESS` でなければ `error`）。
+  * Antigravity: ID は `init` の `conversation_id`。中身は `event` と同じ名前のキーの下に入る。本文は `step_update.step_type = agent_response` の `step_update.text_delta`。ほかの `step_type`（`user_input` / `system_message` を除く）は `tool`（名前は `tool_name`、なければ `step_type`。同じ `step_index` は 1 回だけ）。終わりは `result`（`result.status` が `SUCCESS` でなければ `error`）。
   * 知らない行・JSON でない行は無視する。終わりのイベントなしで終了したら、終了コードと stderr の末尾 20 行を `error` にする。
-* 同じ「プロジェクト × AI」で同時に送れるのは 1 つ。「停止」はプロセスツリーごと止める。アプリの終了時にも動いているチャットをすべて止める（ランがなければ確認は出さない）。
+* 同じ「プロジェクト × AI」で同時に送れるのは 1 つ。終わりのイベントは、プロセスが終わって次を送れるようになってから出す。起動の準備中の「停止」「新しい会話」では、プロセスを起動しない。送れなかった本文は入力欄に戻す。「停止」はプロセスツリーごと止める。アプリの終了時にも動いているチャットをすべて止める（ランがなければ確認は出さない）。
 * 1 回の応答は 30 分まで。画面に残す会話は 1 つあたり 200 件、1 件 200,000 文字まで。
 * 見つからない・ログインしていない・つながらないときは、AI の出した理由をそのまま見せる。shikiban は別のモデルや設定に切り替えない。
 * 応答は §3.5 と同じ Markdown の表示を使う。

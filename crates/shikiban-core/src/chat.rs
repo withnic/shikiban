@@ -151,6 +151,8 @@ pub fn build_chat_invocation(
             } else {
                 args.push("--tools".to_owned());
                 args.push("Read,Glob,Grep".to_owned());
+                // `--tools` は内蔵ツールだけに効くので、MCP のツールもなくす。
+                args.push("--strict-mcp-config".to_owned());
             }
             if let Some(id) = conversation_id {
                 args.push("--resume".to_owned());
@@ -207,6 +209,8 @@ pub struct ChatStreamParser {
     conversation_id: Option<String>,
     received_delta: bool,
     finished: bool,
+    /// 最後にツールとして知らせた Antigravity の `step_index`。
+    last_tool_step: Option<u64>,
 }
 
 impl ChatStreamParser {
@@ -216,6 +220,7 @@ impl ChatStreamParser {
             conversation_id: None,
             received_delta: false,
             finished: false,
+            last_tool_step: None,
         }
     }
 
@@ -262,9 +267,7 @@ impl ChatStreamParser {
                 let subtype = map.get("subtype").and_then(Value::as_str);
                 if subtype == Some("init") {
                     self.record_conversation_id(map.get("session_id").and_then(Value::as_str));
-                } else if let Some(text) =
-                    non_empty_str(map.get("message")).or_else(|| non_empty_str(map.get("status")))
-                {
+                } else if let Some(text) = non_empty_str(map.get("message")) {
                     events.push(ChatParsedEvent {
                         kind: ChatEventKind::Notice,
                         text: text.to_owned(),
@@ -352,7 +355,11 @@ impl ChatStreamParser {
             "init" => {
                 self.record_conversation_id(map.get("conversation_id").and_then(Value::as_str));
             }
+            // 中身は `event` と同じ名前のキーの下に入る（agy 1.6.4 の実物）。
             "step_update" => {
+                let Some(map) = map.get("step_update").and_then(Value::as_object) else {
+                    return events;
+                };
                 let step_type = map.get("step_type").and_then(Value::as_str).unwrap_or("");
                 match step_type {
                     "agent_response" => {
@@ -365,9 +372,17 @@ impl ChatStreamParser {
                     }
                     "user_input" | "system_message" | "" => {}
                     other => {
+                        // 同じステップは ACTIVE と DONE の 2 回届くので、1 回だけ知らせる。
+                        let index = map.get("step_index").and_then(Value::as_u64);
+                        if index.is_some() && index == self.last_tool_step {
+                            return events;
+                        }
+                        self.last_tool_step = index;
                         events.push(ChatParsedEvent {
                             kind: ChatEventKind::Tool,
-                            text: other.to_owned(),
+                            text: non_empty_str(map.get("tool_name"))
+                                .unwrap_or(other)
+                                .to_owned(),
                         });
                     }
                 }
@@ -384,6 +399,11 @@ impl ChatStreamParser {
             }
             "result" => {
                 self.finished = true;
+                let empty = serde_json::Map::new();
+                let map = map
+                    .get("result")
+                    .and_then(Value::as_object)
+                    .unwrap_or(&empty);
                 let status = map.get("status").and_then(Value::as_str);
                 if status == Some("SUCCESS") {
                     events.push(ChatParsedEvent {
@@ -469,6 +489,7 @@ mod tests {
                 "--include-partial-messages",
                 "--tools",
                 "Read,Glob,Grep",
+                "--strict-mcp-config",
             ]
         );
         assert_eq!(inv.stdin, msg);
@@ -487,6 +508,7 @@ mod tests {
                 "--include-partial-messages",
                 "--tools",
                 "Read,Glob,Grep",
+                "--strict-mcp-config",
                 "--resume",
                 "abc-123-XYZ",
             ]
@@ -683,6 +705,11 @@ mod tests {
             }]
         );
 
+        // 内部状態（Claude Code 2.1.358 の実物）は会話に出さない
+        assert!(parser
+            .parse_line(r#"{"type":"system","subtype":"status","status":"requesting"}"#)
+            .is_empty());
+
         // stream_event delta
         assert_eq!(
             parser.parse_line(
@@ -760,20 +787,20 @@ mod tests {
             .is_empty());
         assert_eq!(parser.conversation_id(), Some("agy-conv-123"));
 
-        // user_input & system_message ignored
+        // user_input & system_message ignored（以下は agy 1.6.4 の実物の形）
         assert!(parser
-            .parse_line(r#"{"event":"step_update","step_type":"user_input","text_delta":"hi"}"#)
+            .parse_line(r#"{"event":"step_update","step_update":{"conversation_id":"agy-conv-123","step_index":0,"state":"DONE","step_type":"user_input"}}"#)
             .is_empty());
         assert!(parser
             .parse_line(
-                r#"{"event":"step_update","step_type":"system_message","text_delta":"sys"}"#
+                r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"system_message","duration_seconds":0.0005159}}"#
             )
             .is_empty());
 
         // agent_response produces delta
         assert_eq!(
             parser.parse_line(
-                r#"{"event":"step_update","step_type":"agent_response","text_delta":"回答"}"#
+                r#"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"回答"}}"#
             ),
             vec![ChatParsedEvent {
                 kind: ChatEventKind::Delta,
@@ -783,12 +810,20 @@ mod tests {
 
         // other step_type produces tool
         assert_eq!(
-            parser.parse_line(r#"{"event":"step_update","step_type":"read_file"}"#),
+            parser.parse_line(
+                r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}"#
+            ),
             vec![ChatParsedEvent {
                 kind: ChatEventKind::Tool,
                 text: "read_file".to_owned()
             }]
         );
+        // 同じステップの DONE では繰り返さない
+        assert!(parser
+            .parse_line(
+                r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"tool","tool_name":"read_file"}}"#
+            )
+            .is_empty());
 
         // notice
         assert_eq!(
@@ -801,7 +836,7 @@ mod tests {
 
         // result ERROR
         assert_eq!(
-            parser.parse_line(r#"{"event":"result","status":"ERROR","error":"network failure"}"#),
+            parser.parse_line(r#"{"event":"result","result":{"status":"ERROR","response":"","error":"network failure"}}"#),
             vec![ChatParsedEvent {
                 kind: ChatEventKind::Error,
                 text: "network failure".to_owned()
@@ -812,7 +847,7 @@ mod tests {
         // result SUCCESS
         let mut ok_parser = ChatStreamParser::new(ChatAgent::Antigravity);
         assert_eq!(
-            ok_parser.parse_line(r#"{"event":"result","status":"SUCCESS"}"#),
+            ok_parser.parse_line(r#"{"event":"result","result":{"status":"SUCCESS","response":"回答\n","num_turns":1}}"#),
             vec![ChatParsedEvent {
                 kind: ChatEventKind::Done,
                 text: String::new()
