@@ -121,7 +121,7 @@ it("checks for updates in settings and opens setup", async () => {
       config_path: "C:\\Users\\me\\AppData\\Roaming\\shikiban\\config.toml",
       default_agent: "claude",
       new_defaults: { parent: "", preset: "", agent: "" },
-      run_defaults: { implementer: "claude", reviewer: "codex", no_review: false, notify: true },
+      run_defaults: { implementer: "claude", reviewer: "codex", no_review: true, notify: true },
       reifu_available: true,
     };
     const checkUpdate = vi.fn<() => Promise<void>>()

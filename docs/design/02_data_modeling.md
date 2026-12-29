@@ -8,7 +8,7 @@
 | :---- | :---- |
 | プロジェクト | shikiban が扱う 1 つのフォルダー。正規化済みのローカル絶対パス（`\\?\` を付けない形）で識別する。エージェントの作業ディレクトリとツリーはこの内側に限る |
 | 登録済みプロジェクト | `state.json` の `projects` にあるもの。「New」「reifu を導入」「フォルダーを追加」で登録され、「一覧から外す」で登録だけ消える |
-| ワークスペースフォルダー | 設定の `workspace_dirs`。直下（1 階層だけ）で `.reifu.jsonc` を持つフォルダーを一覧に自動で出す。New の作る場所の候補にもなる |
+| ワークスペースフォルダー | 設定の `workspace_dirs`。直下（1 階層だけ）で `.reifu.jsonc` を持つフォルダーと、bare 構成の `<hub>`（直下に `.reifu.jsonc` がなく `.bare` フォルダーを持つ）の `<hub>/*`・`<hub>/worktrees/*` のうち `.git` ファイルと `.reifu.jsonc` の両方を持つフォルダーを一覧に自動で出す（リンク・ジャンクションは辿らない）。表示名は bare 配下なら `<hub 名> / <フォルダー名>`。「フォルダーを追加」で `<hub>` を選ぶと `main` → `master` → 最初に見つかったワークツリーを登録する（仕様 022）。New の作る場所の候補にもなる |
 | エージェント定義（`AgentDef`） | 対話を始められる AI エージェント 1 種類。`id`・表示名・コマンド配列・最初の指示の渡し方（`prompt_args`）。内蔵は `claude` / `codex` / `antigravity` / `gemini`。Gemini の既定は無効 |
 | 最初の指示（`prompt`） | 対話の開始時にエージェントへ渡す固定の文字列。設定の `[prompts]` にある `phase0` / `add_feature` / `investigate` のいずれか。プロンプトファイルの中身ではなく「このファイルを読んで従って」という短い指示 |
 | エディター定義（`EditorDef`） | 「エディターで開く」の対象 1 種類。`id`・表示名・コマンド配列（最後にプロジェクトのパスを足して起動）。内蔵は `zed` / `vscode` / `goland` |
@@ -118,7 +118,7 @@ enabled = true
   ],
   "selected": "C:\\Users\\me\\projects\\my-app",
   "new_defaults": { "parent": "C:\\Users\\me\\projects", "preset": "rust-cli", "agent": "claude" },
-  "run_defaults": { "implementer": "claude", "reviewer": "codex", "no_review": false, "notify": true },
+  "run_defaults": { "implementer": "claude", "reviewer": "codex", "no_review": true, "notify": true },
   "skipped_reifu_update": null,
   "skipped_shikiban_update": null
 }
@@ -131,7 +131,7 @@ enabled = true
 * New に前回の親フォルダーがなければ、`workspace_dirs` の先頭を使う。両方なければ場所を選ぶまで確認を無効にする。チェックを入れた場合は、作成・Git 初期化・状態の登録が成功したあとで正規化済みの親を `workspace_dirs` の末尾に保存する。重複と上限（20 件）を保存時にも確認する。設定保存のエラーは `workspace_error` で返し、登録済みプロジェクトを保持する。
 
 * `skipped_reifu_update` と `skipped_shikiban_update` は、それぞれ見送った版を `v` なしで保存する。省略時は未指定。reifu の必須更新には適用しない。
-* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`--resume` と `--skip-completed` の既定値は最新ランと未完了フェーズから毎回判断し、`--allow-dirty` は毎回オフで確認を求める。
+* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`RunDefaults::default()` と開始ダイアログの既定は「レビューなし」（`no_review: true`）とし、開始ダイアログは前回の選択や保存済みの `run_defaults.no_review` にかかわらず毎回「レビューなし」を開いた状態にする（仕様 022）。`--resume` の既定値は最新ランから毎回判断し、`--skip-completed` は reifu 0.20 で廃止されたため使わない（完了済みを飛ばすのは reifu の既定）。`--allow-dirty` は毎回オフで確認を求める。
 
 ### 2.3 reifu の出力（読み取る型）
 
@@ -194,13 +194,13 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 | `not_reifu` | `.reifu.jsonc` がない | 「reifu を導入」 |
 | `no_git` | `runner.git_repo = false` | 「Git を初期化」 |
 | `running` | このアプリでランを実行中 | ボタンなし。進み具合と「中止」はランの欄に出す（仕様 019） |
-| `blocked` | `runner.blocked = true`、または `latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
+| `blocked` | `runner.blocked = true`、または（`runner.phases` が空または `pending_phases` が空でない・不明であり）`latest_run.status` が `blocked` / `failed` | 「`BLOCKED_REPORT.md` またはログを確認して、run を再開（`--resume`）」 |
 | `design_pending` | `runner.phases` が空 | 「Phase 0 開始」 |
 | `uncommitted` | `runner.git_dirty = true` | 「設計をコミット」（フェーズ以外の変更があっても同じボタン。一覧で確認できる） |
-| `ready` | 上のどの行にも該当せず、最新ランが全完了していないか、`runner.pending_phases` が空でない | 「run 開始」。最新ランが全完了で未完了フェーズがあれば「新しいフェーズ: 05_x_clipboard」のように名前を表示する |
-| `done` | 最新ランが全完了し、`runner.pending_phases` が空または不明 | 「機能追加を始める」 |
+| `ready` | 上のどの行にも該当せず、未完了フェーズが不明または空でなく、最新ランが全完了していないか、`runner.pending_phases` が空でない | 「run 開始」。最新ランが全完了で未完了フェーズがあれば「新しいフェーズ: 05_x_clipboard」のように名前を表示する |
+| `done` | （`runner.phases` が空でなく `runner.pending_phases` が空の配列かつ `runner.blocked = false`）または（最新ランが全完了し、`runner.pending_phases` が空または不明） | 「機能追加を始める」 |
 
-最新ランの全完了は `latest_run.status = completed`、`latest_run.total > 0`、`latest_run.completed = latest_run.total` のすべてを満たす状態とする。開始ダイアログでは最新ランの状態が `completed` 以外なら `--resume`、全完了で未完了フェーズがあれば `--skip-completed` を既定で選ぶ。最新ランがなければどちらも選ばない。これに「フェーズを選んで始める」（`--from <phase>`、「このフェーズだけ」なら `--phase <phase>`。既定のフェーズは未完了の最初）を加えた三つの選択肢は排他とし、どれも選ばなくてもよい。開いたときはフェーズを選ぶ方は外しておく。未完了フェーズが不明なら `--skip-completed` を表示しない（仕様 020）。
+最新ランの全完了は `latest_run.status = completed`、`latest_run.total > 0`、`latest_run.completed = latest_run.total` のすべてを満たす状態とする。reifu 0.20 では `runner.phases` が空でなく `pending_phases` が空配列かつ `runner.blocked = false` なら、最新ランが失敗でも完了の台帳を正として未コミットの変更がなければ `done` とする（`pending_phases` がないときは従来どおり）。開始ダイアログでは最新ランの状態が `completed` 以外（または完了数が総数未満）なら `--resume` を既定で選ぶ。これに「フェーズを選んで始める」（`--from <phase>`、「このフェーズだけ」なら `--phase <phase>`。どちらも `--force` を付けて完了済みでもやり直す。既定のフェーズは未完了の最初）を加えた二つの選択肢は排他とし、どちらも選ばなくてもよい。開いたときはフェーズを選ぶ方は外しておく（仕様 020・022）。`--skip-completed` は reifu 0.20 で廃止されたため使わない。
 
 * `RunSummary.status`（= `PhaseStatus`）が取りうる値は `pending` / `implementing` / `implemented` / `reviewing` / `completed` / `failed` / `blocked`（`docs/reference/reifu_cli.md` §4 で確認済み）。未知の値が将来追加された場合は `other` として安全に読み、完了扱いにはしない。
 * 段階は、プロジェクトを選んだとき・更新ボタン・各操作の後・アプリのウィンドウが前面に戻ったときに取り直す。
@@ -218,7 +218,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `status` は他の操作と並行して実行してよい（読み取りのみ）。
 * ランの中止は reifu の stdin パイプを閉じて行う（`--cancel-on-stdin-eof`）。10 秒たっても終わらなければプロセスを強制終了する。
 * 実行中のランがある状態でウィンドウを閉じようとしたら確認ダイアログを出す。「ランを中止して終了」で全ランの stdin を閉じ、最長 10 秒待つ。期限に達したら残っている reifu プロセスを強制終了する。
-* ランの表示状態は NDJSON から作る。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`step_started` と、`log` の出どころ（フェーズ・ステップ・担当）が変わったときに `── <phase> / <step> / <agent> ──`（担当がなければ `── <phase> / <step> ──`）の見出しを 1 行挟む（仕様 018）。開始時の `state` の `implementer`・`reviewer`・`no_review` も持ち、UI は今のフェーズの流れ（実装 → レビュー → 次のフェーズか「完了」）を矢印の図で出す（仕様 019）。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
+* ランの表示状態は NDJSON から作る。reifu 0.20 の `RunState` / `RunPlan` / `PhaseRunRecord` の `agent` キーを読み、古いラン記録の `implementer` / `implement_agent` は serde の alias で互換読み込みする（UI に渡すフィールド名は `implementer` のまま、仕様 022）。最後のハートビートの時刻と、該当するイベントの経過時間を記録する。ログは改行で分けて末尾 500 行を保持する。`step_started` と、`log` の出どころ（フェーズ・ステップ・担当）が変わったときに `── <phase> / <step> / <agent> ──`（担当がなければ `── <phase> / <step> ──`）の見出しを 1 行挟む（仕様 018）。開始時の `state` の `agent`（旧 `implementer`）・`reviewer`・`no_review` も持ち、UI は今のフェーズの流れ（実装 → レビュー → 次のフェーズか「完了」）を矢印の図で出す（仕様 019）。`--resume` で `step_started` が省かれる場合は、コミットなどに付いたステップと開始時の担当から補う。
 
 ## 5. エラー方針・終了コード
 
@@ -260,13 +260,14 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 ## ネットワーク確認と調査のデータ（仕様 009）
 
 * プロジェクト一覧の `preset` は `.reifu.jsonc` の `project.preset` から取得する。最大 64 文字で、読み取れなければ省略する。
+* ネットワーク確認の対象プリセットは `go-cli`・`go-library`・`go-wails`・`kotlin-android`・`python-uv`・`rust-cli`・`rust-rune`・`rust-tauri`・`ts-web`・`ts-electron`（仕様 009・022）。
 * `status --json` の `sandbox` は任意。フィールド全体がない場合はネットワーク無効として扱わない。「このまま始める」の選択は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。
 * `[prompts].investigate` は設定ファイルの任意キーで、Phase 0 と同じ長さ・文字種の検証を行う。対象フェーズ名は reifu の最新ラン記録から取得する。
 * `secret_scan_failed` はラン ID とフェーズ名で相関付ける。アプリを起動し直したときは reifu がフェーズ記録に保存した検出エラーを使う。スキャン結果の IPC は、範囲とコミット数、検出項目のパス・行・コミット・ルール・伏せた値・重さを返す。
 
 ## PATH・バージョン・Codex の信頼のデータ（仕様 010）
 
-* `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.10.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
+* `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.20.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
 * `status --json` の `codex` は任意。`codex.trust`（`trusted`・`untrusted`・`unknown`）がないとき（古い reifu・Codex を使わない）は信頼の確認をしない。
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。

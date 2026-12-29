@@ -245,12 +245,14 @@ fn remembers_run_roles_and_notify_without_persisting_per_run_permissions() {
     use shikiban_core::state::RunDefaults;
 
     let mut defaults = RunDefaults::default();
+    assert!(defaults.no_review);
+    let deserialized_empty: RunDefaults = serde_json::from_str("{}").unwrap();
+    assert!(deserialized_empty.no_review);
     let mut options = RunOptions {
         implementer: "gemini".into(),
         reviewer: Some("codex".into()),
         no_review: false,
         resume: true,
-        skip_completed: false,
         allow_dirty: true,
         notify: false,
         timeout_minutes: None,
@@ -277,4 +279,44 @@ fn new_defaults_saved_before_011_are_not_chosen() {
     let defaults: shikiban_core::state::NewDefaults =
         serde_json::from_str(r#"{"parent":"C:/w","preset":"rust-cli","agent":"codex"}"#).unwrap();
     assert!(!defaults.preset_chosen);
+}
+
+#[test]
+fn formats_bare_hub_worktree_display_names_for_registered_and_workspace_items() {
+    struct BareProbe;
+    impl FsProbe for BareProbe {
+        fn canonicalize(&self, path: &str) -> Result<String, String> {
+            Ok(path.to_string())
+        }
+        fn exists(&self, path: &str) -> bool {
+            self.is_dir(path)
+        }
+        fn is_file(&self, _path: &str) -> bool {
+            false
+        }
+        fn is_dir(&self, path: &str) -> bool {
+            let lower = path.to_lowercase();
+            lower == r"c:\ws\myhub\.bare"
+                || lower == r"c:\ws\myhub\main"
+                || lower == r"c:\ws\myhub\worktrees\feat-a"
+                || lower == r"c:\ws\plain"
+        }
+    }
+
+    let mut state = AppState::default();
+    state
+        .upsert_project(r"C:\ws\myhub\main", "2026-12-29T10:00:00Z")
+        .unwrap();
+    let list = build_project_list(
+        &state,
+        &[
+            r"C:\ws\myhub\worktrees\feat-a".to_string(),
+            r"C:\ws\plain".to_string(),
+        ],
+        &BareProbe,
+    );
+    let name_of = |path: &str| list.iter().find(|p| p.path == path).unwrap().name.as_str();
+    assert_eq!(name_of(r"C:\ws\myhub\main"), "myhub / main");
+    assert_eq!(name_of(r"C:\ws\myhub\worktrees\feat-a"), "myhub / feat-a");
+    assert_eq!(name_of(r"C:\ws\plain"), "plain");
 }

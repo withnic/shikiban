@@ -225,11 +225,10 @@ pub(crate) fn recovery_options(
         ));
     }
     Ok(RunOptions {
-        implementer: run.implementer,
+        implementer: run.agent,
         reviewer: (!run.reviewer.is_empty()).then_some(run.reviewer),
         no_review: false,
         resume: true,
-        skip_completed: false,
         allow_dirty: true,
         notify: false, // reifu restores the checkpoint notification mode
         timeout_minutes: recovery.timeout_minutes,
@@ -460,7 +459,7 @@ fn inspect(
     });
     if stopped
         && claude_untrusted
-        && (run.implementer == "claude" || run.reviewer == "claude")
+        && (run.agent == "claude" || run.reviewer == "claude")
         && (report.as_deref().is_some_and(contains_claude_untrusted)
             || [false, true].into_iter().any(|review| {
                 client
@@ -485,7 +484,7 @@ fn inspect(
     if stopped {
         if let Some(sandbox) = status.sandbox.as_ref() {
             let trust_codex = sandbox.network_access
-                && (run.implementer == "codex" || run.reviewer == "codex")
+                && (run.agent == "codex" || run.reviewer == "codex")
                 && status
                     .codex
                     .is_some_and(|codex| codex.trust != CodexTrust::Trusted);
@@ -677,7 +676,6 @@ mod tests {
             reviewer: None,
             no_review: false,
             resume: false,
-            skip_completed: false,
             allow_dirty: false,
             notify: false,
             timeout_minutes: None,
@@ -731,7 +729,18 @@ mod tests {
             &[("FAKE_REIFU_ARGS_FILE", args.to_str().unwrap())],
         );
 
-        for preset in ["go-cli", "rust-cli", "ts-web", "ts-electron"] {
+        for preset in [
+            "go-cli",
+            "go-library",
+            "go-wails",
+            "kotlin-android",
+            "python-uv",
+            "rust-cli",
+            "rust-rune",
+            "rust-tauri",
+            "ts-web",
+            "ts-electron",
+        ] {
             std::fs::write(&config, format!(r#"{{"project":{{"preset":"{preset}"}}}}"#)).unwrap();
             assert!(start_checked_run(&off, bin, root, &opts, None, false, None)
                 .unwrap()

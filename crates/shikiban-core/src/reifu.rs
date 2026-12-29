@@ -66,8 +66,6 @@ pub struct RunOptions {
     #[serde(default)]
     pub resume: bool,
     #[serde(default)]
-    pub skip_completed: bool,
-    #[serde(default)]
     pub allow_dirty: bool,
     #[serde(default)]
     pub notify: bool,
@@ -348,24 +346,17 @@ pub fn args_link(dir: &str, action: LinkAction) -> Result<Vec<String>, UiError> 
     Ok(args)
 }
 
-/// `reifu run <dir> --implementer <a> [--reviewer <b> | --no-review] [--resume | --skip-completed | --from <p> | --phase <p>] [--allow-dirty] [--notify] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+/// `reifu run <dir> --agent <a> [--reviewer <b> | --no-review] [--resume | (--from <p> | --phase <p>) --force] [--allow-dirty] [--notify] [--timeout <N>m] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
 pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError> {
     validate_local_absolute_path(dir)?;
     validate_agent_name(&options.implementer)?;
 
-    if options.resume && options.skip_completed {
-        return Err(UiError::new(
-            ErrorCode::UnsafeArgument,
-            "--resume と --skip-completed は同時に指定できません",
-        ));
-    }
-
     if let Some(target) = &options.phase {
         validate_phase_name(&target.name)?;
-        if options.resume || options.skip_completed {
+        if options.resume {
             return Err(UiError::new(
                 ErrorCode::UnsafeArgument,
-                "フェーズの指定は --resume・--skip-completed と同時に使えません",
+                "フェーズの指定は --resume と同時に使えません",
             ));
         }
     }
@@ -382,7 +373,7 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
     let mut args = vec![
         "run".to_string(),
         dir.to_string(),
-        "--implementer".to_string(),
+        "--agent".to_string(),
         options.implementer.clone(),
     ];
 
@@ -397,12 +388,10 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
     if options.resume {
         args.push("--resume".to_string());
     }
-    if options.skip_completed {
-        args.push("--skip-completed".to_string());
-    }
     if let Some(target) = &options.phase {
         args.push(if target.only { "--phase" } else { "--from" }.to_string());
         args.push(target.name.clone());
+        args.push("--force".to_string());
     }
     if options.allow_dirty {
         args.push("--allow-dirty".to_string());
@@ -799,8 +788,8 @@ pub struct PhaseRunRecord {
     pub file: String,
     pub name: String,
     pub status: PhaseStatus,
-    #[serde(default)]
-    pub implement_agent: Option<String>,
+    #[serde(default, alias = "implement_agent")]
+    pub agent: Option<String>,
     #[serde(default)]
     pub base_commit: Option<String>,
     #[serde(default)]
@@ -851,7 +840,8 @@ pub struct RunState {
     pub run_id: String,
     pub started_at: String,
     pub updated_at: String,
-    pub implementer: String,
+    #[serde(alias = "implementer")]
+    pub agent: String,
     #[serde(default)]
     pub reviewer: String,
     #[serde(default)]
@@ -868,7 +858,8 @@ pub struct RunState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunPlan {
-    pub implementer: AgentCommand,
+    #[serde(alias = "implementer")]
+    pub agent: AgentCommand,
     #[serde(default)]
     pub reviewer: Option<AgentCommand>,
     pub state: RunState,
@@ -1047,7 +1038,7 @@ impl RunProgress {
                 .map(|p| (p.name.clone(), p.status))
                 .collect();
             self.phase_total = self.phases.len() as u32;
-            self.implementer.clone_from(&state.implementer);
+            self.implementer.clone_from(&state.agent);
             self.reviewer.clone_from(&state.reviewer);
             self.no_review = state.no_review;
             if matches!(event.event_type, RunStarted | RunPlan) {
@@ -1221,7 +1212,18 @@ pub fn parse_run_state(json: &str) -> Result<RunState, UiError> {
 pub fn network_prompt_needed(preset: Option<&str>, status: &StatusReport) -> bool {
     matches!(
         preset,
-        Some("go-cli" | "rust-cli" | "ts-web" | "ts-electron")
+        Some(
+            "go-cli"
+                | "go-library"
+                | "go-wails"
+                | "kotlin-android"
+                | "python-uv"
+                | "rust-cli"
+                | "rust-rune"
+                | "rust-tauri"
+                | "ts-web"
+                | "ts-electron"
+        )
     ) && status
         .sandbox
         .as_ref()

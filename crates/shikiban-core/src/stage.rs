@@ -98,11 +98,15 @@ pub fn determine_stage(input: &StageInput<'_>) -> Option<StageInfo> {
     let runner = &status.runner;
 
     // 4. blocked: runner.blocked = true、または latest_run.status が blocked / failed
+    //    ただし runner.phases が空でなく pending_phases が空配列かつ runner.blocked = false なら
+    //    完了の台帳を正とし、最新ランが失敗でも blocked にしない。
+    let all_phases_completed =
+        !runner.phases.is_empty() && matches!(runner.pending_phases.as_deref(), Some([]));
     let run_blocked_or_failed = runner
         .latest_run
         .as_ref()
         .is_some_and(|r| matches!(r.status, PhaseStatus::Blocked | PhaseStatus::Failed));
-    if runner.blocked || run_blocked_or_failed {
+    if runner.blocked || (!all_phases_completed && run_blocked_or_failed) {
         return Some(StageInfo {
             stage: Stage::Blocked,
             label: "停止".to_string(),
@@ -146,7 +150,7 @@ pub fn determine_stage(input: &StageInput<'_>) -> Option<StageInfo> {
     // 7 & 8. ready / done
     let new_phases = runner.pending_phases.as_deref().unwrap_or_default();
     let latest_done = runner.latest_run.as_ref().is_some_and(is_run_done);
-    if latest_done && new_phases.is_empty() {
+    if all_phases_completed || (latest_done && new_phases.is_empty()) {
         return Some(StageInfo {
             stage: Stage::Done,
             label: "完了".to_string(),

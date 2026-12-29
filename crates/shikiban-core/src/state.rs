@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, UiError};
 use crate::path_policy::{
-    normalize_path_key, path_display_name, validate_local_absolute_path, FsProbe,
+    normalize_path_key, project_display_name, validate_local_absolute_path, FsProbe,
 };
 
 pub const STATE_VERSION: u32 = 1;
@@ -37,7 +37,7 @@ pub struct RunDefaults {
     pub implementer: String,
     #[serde(default = "default_reviewer")]
     pub reviewer: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub no_review: bool,
     #[serde(default = "default_true")]
     pub notify: bool,
@@ -48,7 +48,7 @@ impl Default for RunDefaults {
         Self {
             implementer: default_implementer(),
             reviewer: default_reviewer(),
-            no_review: false,
+            no_review: true,
             notify: true,
         }
     }
@@ -249,7 +249,7 @@ pub fn build_project_list(
             ProjectListItem {
                 preset: None,
                 path: entry.path.clone(),
-                name: path_display_name(&entry.path),
+                name: project_display_name(&entry.path, probe),
                 registered: true,
                 missing,
                 last_opened_at: Some(entry.last_opened_at.clone()),
@@ -271,7 +271,7 @@ pub fn build_project_list(
             workspace_items.push(ProjectListItem {
                 preset: None,
                 path: path.clone(),
-                name: path_display_name(path),
+                name: project_display_name(path, probe),
                 registered: false,
                 missing: false,
                 last_opened_at: None,

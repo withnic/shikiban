@@ -350,3 +350,71 @@ fn completed_run_is_ready_only_when_known_pending_phases_exist() {
         }
     }
 }
+
+#[test]
+fn treats_empty_pending_phases_with_unblocked_runner_as_done_even_after_failed_run() {
+    for run_status in [PhaseStatus::Failed, PhaseStatus::Blocked] {
+        // 完了台帳が空（pending_phases: Some([])）かつ blocked: false かつ clean -> Done
+        let status = make_status(RunnerStatus {
+            git_repo: true,
+            blocked: false,
+            git_dirty: false,
+            phases: vec!["01_foundation".into()],
+            pending_phases: Some(vec![]),
+            latest_run: Some(make_run(run_status, 0, 1)),
+            ..Default::default()
+        });
+        assert_eq!(
+            determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: Some(&status),
+                is_running: false,
+            })
+            .unwrap()
+            .stage,
+            Stage::Done
+        );
+
+        // 未コミットの変更があれば Uncommitted
+        let mut dirty = status.clone();
+        dirty.runner.git_dirty = true;
+        assert_eq!(
+            determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: Some(&dirty),
+                is_running: false,
+            })
+            .unwrap()
+            .stage,
+            Stage::Uncommitted
+        );
+
+        // runner.blocked = true なら Blocked のまま
+        let mut blocked = status.clone();
+        blocked.runner.blocked = true;
+        assert_eq!(
+            determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: Some(&blocked),
+                is_running: false,
+            })
+            .unwrap()
+            .stage,
+            Stage::Blocked
+        );
+
+        // pending_phases がない（不明）なら従来どおり Blocked
+        let mut unknown_pending = status;
+        unknown_pending.runner.pending_phases = None;
+        assert_eq!(
+            determine_stage(&StageInput {
+                has_reifu_config: true,
+                status: Some(&unknown_pending),
+                is_running: false,
+            })
+            .unwrap()
+            .stage,
+            Stage::Blocked
+        );
+    }
+}

@@ -125,7 +125,7 @@ let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
 let latestListRequestId = 0;
 
-let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: false, notify: true };
+let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: true, notify: true };
 const runUpdates = new Map<string, RunUpdate>();
 const runningProjects = new Set<string>();
 const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");

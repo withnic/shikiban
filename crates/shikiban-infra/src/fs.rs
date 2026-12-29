@@ -158,7 +158,114 @@ pub fn list_dir(project: &str, dir: &str, hidden: &[String]) -> Result<DirListin
     })
 }
 
-/// `workspace_dirs` の直下（1 階層のみ）で `.reifu.jsonc` を持つフォルダーを列挙する。
+fn is_regular_non_link_file(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.is_file()
+}
+
+fn is_regular_non_link_dir(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.is_dir()
+}
+
+fn collect_bare_worktree(wt: &Path, root_bound: &str, found: &mut Vec<String>) {
+    if !is_regular_non_link_dir(wt) {
+        return;
+    }
+    if !is_regular_non_link_file(&wt.join(".git"))
+        || !is_regular_non_link_file(&wt.join(".reifu.jsonc"))
+    {
+        return;
+    }
+    let Ok(canon) = dunce::canonicalize(wt) else {
+        return;
+    };
+    let Some(canon_str) = canon.to_str() else {
+        return;
+    };
+    if validate_local_absolute_path(canon_str).is_ok() && is_within_root(root_bound, canon_str) {
+        found.push(canon_str.to_string());
+    }
+}
+
+/// bare 構成の `<hub>` から `<hub>/*` と `<hub>/worktrees/*` のワークツリーを列挙する。
+/// リンク・ジャンクションは辿らず、これより深くは探さない。
+fn discover_bare_worktrees(hub: &Path, root_bound: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(hub) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let name = entry.file_name();
+        if name.eq_ignore_ascii_case(".bare") || name.eq_ignore_ascii_case("worktrees") {
+            continue;
+        }
+        collect_bare_worktree(&child, root_bound, &mut found);
+    }
+    let worktrees_dir = hub.join("worktrees");
+    if is_regular_non_link_dir(&worktrees_dir) {
+        if let Ok(entries) = fs::read_dir(&worktrees_dir) {
+            for entry in entries.flatten() {
+                collect_bare_worktree(&entry.path(), root_bound, &mut found);
+            }
+        }
+    }
+    found
+}
+
+/// `<hub>` が bare 構成（`.reifu.jsonc` がなく `.bare` フォルダーを持つ）のとき、
+/// 登録すべき既定のワークツリー（`main` → `master` → 最初に見つかったもの）を返す。
+pub fn resolve_bare_hub_default_worktree(dir: &str) -> Option<String> {
+    if validate_local_absolute_path(dir).is_err() {
+        return None;
+    }
+    let hub = dunce::canonicalize(dir).ok()?;
+    let hub_str = hub.to_str()?;
+    if validate_local_absolute_path(hub_str).is_err() {
+        return None;
+    }
+    if is_regular_non_link_file(&hub.join(".reifu.jsonc"))
+        || !is_regular_non_link_dir(&hub.join(".bare"))
+    {
+        return None;
+    }
+    let mut worktrees = discover_bare_worktrees(&hub, hub_str);
+    if worktrees.is_empty() {
+        return None;
+    }
+    worktrees.sort_by_key(|p| p.to_lowercase());
+    let find_named = |target: &str| {
+        worktrees
+            .iter()
+            .find(|p| {
+                let path = Path::new(p);
+                path.parent() == Some(hub.as_path())
+                    && path
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(target))
+            })
+            .or_else(|| {
+                worktrees.iter().find(|p| {
+                    Path::new(p)
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(target))
+                })
+            })
+            .cloned()
+    };
+    find_named("main")
+        .or_else(|| find_named("master"))
+        .or_else(|| worktrees.into_iter().next())
+}
+
+/// `workspace_dirs` の直下（1 階層のみ）で `.reifu.jsonc` を持つフォルダーと、
+/// bare 構成の `<hub>`（直下に `.reifu.jsonc` がなく `.bare` フォルダーがある）配下の
+/// ワークツリー（`<hub>/*` と `<hub>/worktrees/*`）を列挙する。
 /// シンボリックリンク・ジャンクションは辿らない。
 pub fn discover_workspace_projects(workspace_dirs: &[String]) -> Vec<String> {
     let mut found = Vec::new();
@@ -180,32 +287,23 @@ pub fn discover_workspace_projects(workspace_dirs: &[String]) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let child = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&child) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_dir() {
+            if !is_regular_non_link_dir(&child) {
                 continue;
             }
-            let marker = child.join(".reifu.jsonc");
-            let Ok(marker_meta) = fs::symlink_metadata(&marker) else {
-                continue;
-            };
-            if marker_meta.file_type().is_symlink()
-                || is_reparse_point(&marker_meta)
-                || !marker_meta.is_file()
-            {
-                continue;
-            }
-            let Ok(canon) = dunce::canonicalize(&child) else {
-                continue;
-            };
-            let Some(canon_str) = canon.to_str() else {
-                continue;
-            };
-            if validate_local_absolute_path(canon_str).is_ok()
-                && is_within_root(ws_canon, canon_str)
-            {
-                found.push(canon_str.to_string());
+            if is_regular_non_link_file(&child.join(".reifu.jsonc")) {
+                let Ok(canon) = dunce::canonicalize(&child) else {
+                    continue;
+                };
+                let Some(canon_str) = canon.to_str() else {
+                    continue;
+                };
+                if validate_local_absolute_path(canon_str).is_ok()
+                    && is_within_root(ws_canon, canon_str)
+                {
+                    found.push(canon_str.to_string());
+                }
+            } else if is_regular_non_link_dir(&child.join(".bare")) {
+                found.extend(discover_bare_worktrees(&child, ws_canon));
             }
         }
     }

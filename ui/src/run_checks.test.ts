@@ -49,7 +49,7 @@ class Element extends EventTarget {
 
 const options = {
   implementer: "codex", reviewer: null, no_review: false,
-  resume: false, skip_completed: false, allow_dirty: false, notify: false,
+  resume: false, allow_dirty: false, notify: false,
 };
 const finding = {
   path: "docs/example.md", line: 12, commit: "b1108f0", rule: "email",
@@ -406,9 +406,14 @@ it("shows masked publication findings, an empty range summary, and reifu errors"
 });
 
 it("maps project presets and truncates unknown ones by character", () => {
-  expect(["minimal", "go-cli", "rust-cli", "ts-web", "ts-electron"].map(presetLabel)).toEqual([
-    "Minimal", "Go CLI", "Rust CLI", "TypeScript Web", "TypeScript Electron",
+  expect([
+    "minimal", "go-cli", "go-library", "go-wails", "kotlin-android",
+    "python-uv", "rust-cli", "rust-rune", "rust-tauri", "ts-web", "ts-electron",
+  ].map(presetLabel)).toEqual([
+    "Minimal", "Go CLI", "Go Library", "Go Wails", "Kotlin Android",
+    "Python uv", "Rust CLI", "Rust Rune", "Rust Tauri", "TypeScript Web", "TypeScript Electron",
   ]);
+  expect(presetLabel("my-custom-preset")).toBe("my-custom-preset");
   expect(presetLabel("😀".repeat(65))).toBe("😀".repeat(64));
   expect(presetLabel(undefined)).toBe("");
 });

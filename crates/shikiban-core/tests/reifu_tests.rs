@@ -81,7 +81,6 @@ fn builds_run_args_that_start_from_a_chosen_phase() {
         reviewer: None,
         no_review: false,
         resume: false,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -90,15 +89,15 @@ fn builds_run_args_that_start_from_a_chosen_phase() {
             only: false,
         }),
     };
-    let tail = |args: Vec<String>| args[4..6].to_vec();
+    let tail = |args: Vec<String>| args[4..7].to_vec();
     assert_eq!(
         tail(args_run(SAMPLE_DIR, &options).unwrap()),
-        ["--from", "03_timer"]
+        ["--from", "03_timer", "--force"]
     );
     options.phase.as_mut().unwrap().only = true;
     assert_eq!(
         tail(args_run(SAMPLE_DIR, &options).unwrap()),
-        ["--phase", "03_timer"]
+        ["--phase", "03_timer", "--force"]
     );
     // フェーズ名は引数になるので、先頭が - の名前や区切り文字は拒否する。
     for bad in ["", "-x", "--resume", "a b", "../x", "a;b"] {
@@ -110,14 +109,11 @@ fn builds_run_args_that_start_from_a_chosen_phase() {
         );
     }
     options.phase.as_mut().unwrap().name = "03_timer".into();
-    for (resume, skip) in [(true, false), (false, true)] {
-        options.resume = resume;
-        options.skip_completed = skip;
-        assert_eq!(
-            args_run(SAMPLE_DIR, &options).unwrap_err().code,
-            ErrorCode::UnsafeArgument
-        );
-    }
+    options.resume = true;
+    assert_eq!(
+        args_run(SAMPLE_DIR, &options).unwrap_err().code,
+        ErrorCode::UnsafeArgument
+    );
 }
 
 #[test]
@@ -127,23 +123,26 @@ fn builds_run_args_for_all_option_combinations() {
         reviewer: None,
         no_review: false,
         resume: false,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
         phase: None,
     };
+    let minimal_args = args_run(SAMPLE_DIR, &minimal).unwrap();
     assert_eq!(
-        args_run(SAMPLE_DIR, &minimal).unwrap(),
+        minimal_args,
         vec![
             "run",
             SAMPLE_DIR,
-            "--implementer",
+            "--agent",
             "codex",
             "--stream-json",
             "--cancel-on-stdin-eof"
         ]
     );
+    assert!(!minimal_args
+        .iter()
+        .any(|a| a == "--force" || a == "--skip-completed"));
 
     let same_reviewer = RunOptions {
         reviewer: Some(minimal.implementer.clone()),
@@ -154,7 +153,7 @@ fn builds_run_args_for_all_option_combinations() {
         [
             "run",
             SAMPLE_DIR,
-            "--implementer",
+            "--agent",
             "codex",
             "--reviewer",
             "codex",
@@ -168,18 +167,18 @@ fn builds_run_args_for_all_option_combinations() {
         reviewer: Some("codex_2-beta".to_string()),
         no_review: false,
         resume: true,
-        skip_completed: false,
         allow_dirty: true,
         notify: true,
         timeout_minutes: None,
         phase: None,
     };
+    let resume_args = args_run(SAMPLE_DIR, &with_reviewer_and_flags).unwrap();
     assert_eq!(
-        args_run(SAMPLE_DIR, &with_reviewer_and_flags).unwrap(),
+        resume_args,
         vec![
             "run",
             SAMPLE_DIR,
-            "--implementer",
+            "--agent",
             "claude",
             "--reviewer",
             "codex_2-beta",
@@ -190,24 +189,25 @@ fn builds_run_args_for_all_option_combinations() {
             "--cancel-on-stdin-eof"
         ]
     );
+    assert!(!resume_args.iter().any(|a| a == "--force"));
 
     let no_review = RunOptions {
         implementer: "agy".to_string(),
         reviewer: None,
         no_review: true,
         resume: true,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
         phase: None,
     };
+    let no_review_args = args_run(SAMPLE_DIR, &no_review).unwrap();
     assert_eq!(
-        args_run(SAMPLE_DIR, &no_review).unwrap(),
+        no_review_args,
         vec![
             "run",
             SAMPLE_DIR,
-            "--implementer",
+            "--agent",
             "agy",
             "--no-review",
             "--resume",
@@ -215,6 +215,7 @@ fn builds_run_args_for_all_option_combinations() {
             "--cancel-on-stdin-eof"
         ]
     );
+    assert!(!no_review_args.iter().any(|a| a == "--force"));
 }
 
 #[test]
@@ -244,7 +245,6 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: None,
         no_review: false,
         resume: false,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -260,7 +260,6 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: Some("".to_string()),
         no_review: false,
         resume: false,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -276,7 +275,6 @@ fn rejects_invalid_agent_names_and_conflicting_run_options() {
         reviewer: Some("codex".to_string()),
         no_review: true,
         resume: false,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -645,35 +643,180 @@ fn parses_pending_phases_with_legacy_status_compatibility() {
 }
 
 #[test]
-fn builds_skip_completed_run_args_and_rejects_resume_conflict() {
-    let mut options = RunOptions {
-        implementer: "codex".into(),
-        reviewer: None,
-        no_review: false,
-        resume: false,
-        skip_completed: true,
-        allow_dirty: false,
-        notify: false,
-        timeout_minutes: None,
-        phase: None,
-    };
+fn parses_020_and_legacy_agent_keys_for_run_started_run_plan_and_logs() {
+    use shikiban_core::reifu::{parse_run_event_line, parse_run_state, RunEventType};
+
+    // reifu 0.20 形式（agent キー）
+    let started_020 = r#"{
+        "schema_version": 1,
+        "type": "run_started",
+        "timestamp": "2026-12-29T10:00:00Z",
+        "run_id": "run-020",
+        "unknown_top_field": true,
+        "state": {
+            "version": 1,
+            "run_id": "run-020",
+            "started_at": "2026-12-29T10:00:00Z",
+            "updated_at": "2026-12-29T10:00:00Z",
+            "agent": "claude",
+            "reviewer": "codex",
+            "extra_state_field": 123,
+            "phases": [
+                { "file": "prompts/phases/01_init.md", "name": "01_init", "status": "completed", "agent": "claude" }
+            ]
+        }
+    }"#;
+    let ev = parse_run_event_line(started_020).unwrap();
+    assert_eq!(ev.event_type, RunEventType::RunStarted);
+    let st = ev.state.as_ref().unwrap();
+    assert_eq!(st.agent, "claude");
+    assert_eq!(st.phases[0].agent.as_deref(), Some("claude"));
+    let mut progress = RunProgress::default();
+    progress.apply(&ev);
+    let progress_json = serde_json::to_value(&progress).unwrap();
+    assert_eq!(progress_json["implementer"], "claude");
+
+    let plan_020 = r#"{
+        "schema_version": 1,
+        "type": "run_plan",
+        "timestamp": "2026-12-29T10:00:00Z",
+        "plan": {
+            "agent": { "name": "codex", "argv": ["codex"], "is_custom": false },
+            "state": {
+                "version": 1,
+                "run_id": "plan-020",
+                "started_at": "",
+                "updated_at": "",
+                "agent": "codex",
+                "phases": []
+            }
+        }
+    }"#;
+    let plan_ev = parse_run_event_line(plan_020).unwrap();
+    assert_eq!(plan_ev.plan.as_ref().unwrap().agent.name, "codex");
+    assert_eq!(plan_ev.plan.as_ref().unwrap().state.agent, "codex");
+
+    let logs_020 = r#"{
+        "version": 1,
+        "run_id": "logs-020",
+        "started_at": "",
+        "updated_at": "",
+        "agent": "agy",
+        "reviewer": "claude",
+        "phases": [
+            { "file": "prompts/phases/01.md", "name": "01", "status": "failed", "agent": "agy" }
+        ]
+    }"#;
+    let state_020 = parse_run_state(logs_020).unwrap();
+    assert_eq!(state_020.agent, "agy");
+    assert_eq!(state_020.phases[0].agent.as_deref(), Some("agy"));
+
+    // 旧形式（implementer / implement_agent キー）
+    let started_legacy = r#"{
+        "schema_version": 1,
+        "type": "run_started",
+        "timestamp": "2026-11-28T10:00:00Z",
+        "state": {
+            "version": 1,
+            "run_id": "run-old",
+            "started_at": "",
+            "updated_at": "",
+            "implementer": "codex",
+            "phases": [
+                { "file": "prompts/phases/01.md", "name": "01", "status": "completed", "implement_agent": "codex" }
+            ]
+        }
+    }"#;
+    let legacy_ev = parse_run_event_line(started_legacy).unwrap();
+    assert_eq!(legacy_ev.state.as_ref().unwrap().agent, "codex");
     assert_eq!(
-        args_run(SAMPLE_DIR, &options).unwrap(),
-        [
-            "run",
-            SAMPLE_DIR,
-            "--implementer",
-            "codex",
-            "--skip-completed",
-            "--stream-json",
-            "--cancel-on-stdin-eof"
-        ],
+        legacy_ev.state.as_ref().unwrap().phases[0].agent.as_deref(),
+        Some("codex")
     );
-    options.resume = true;
-    assert_eq!(
-        args_run(SAMPLE_DIR, &options).unwrap_err().code,
-        ErrorCode::UnsafeArgument
-    );
+
+    let plan_legacy = r#"{
+        "schema_version": 1,
+        "type": "run_plan",
+        "timestamp": "2026-11-28T10:00:00Z",
+        "plan": {
+            "implementer": { "name": "claude", "argv": ["claude"], "is_custom": false },
+            "state": {
+                "version": 1,
+                "run_id": "plan-old",
+                "started_at": "",
+                "updated_at": "",
+                "implementer": "claude",
+                "phases": []
+            }
+        }
+    }"#;
+    let legacy_plan_ev = parse_run_event_line(plan_legacy).unwrap();
+    assert_eq!(legacy_plan_ev.plan.as_ref().unwrap().agent.name, "claude");
+    assert_eq!(legacy_plan_ev.plan.as_ref().unwrap().state.agent, "claude");
+
+    let logs_legacy = r#"{
+        "version": 1,
+        "run_id": "logs-old",
+        "started_at": "",
+        "updated_at": "",
+        "implementer": "claude",
+        "phases": [
+            { "file": "prompts/phases/01.md", "name": "01", "status": "blocked", "implement_agent": "claude" }
+        ]
+    }"#;
+    let state_legacy = parse_run_state(logs_legacy).unwrap();
+    assert_eq!(state_legacy.agent, "claude");
+    assert_eq!(state_legacy.phases[0].agent.as_deref(), Some("claude"));
+}
+
+#[test]
+fn handles_run_failed_before_run_started_and_unknown_events() {
+    use serde_json::json;
+    use shikiban_core::reifu::RunResult;
+
+    let mut progress = RunProgress::default();
+    progress.apply(&progress_event(
+        "totally_new_event",
+        json!({"unknown": {"nested": 1}}),
+    ));
+    assert_eq!(progress.result, None);
+    progress.apply(&progress_event(
+        "run_failed",
+        json!({"error": "failed before start", "extra": true}),
+    ));
+    assert_eq!(progress.result, Some(RunResult::Failed));
+    assert_eq!(progress.error.as_deref(), Some("failed before start"));
+}
+
+#[test]
+fn checks_network_prompt_for_all_supported_presets() {
+    use shikiban_core::reifu::{network_prompt_needed, SandboxStatus};
+
+    let minimal = r#"{"root":"C:/p","env":"windows","state_missing":false,"has_issues":false,"links":[],"skills":[],"targets":{},"runner":{}}"#;
+    let mut status = parse_status_report(minimal).unwrap();
+    status.sandbox = Some(SandboxStatus {
+        network_access: false,
+    });
+    for preset in [
+        "go-cli",
+        "go-library",
+        "go-wails",
+        "kotlin-android",
+        "python-uv",
+        "rust-cli",
+        "rust-rune",
+        "rust-tauri",
+        "ts-web",
+        "ts-electron",
+    ] {
+        assert!(
+            network_prompt_needed(Some(preset), &status),
+            "expected network prompt for {preset}"
+        );
+    }
+    assert!(!network_prompt_needed(Some("minimal"), &status));
+    assert!(!network_prompt_needed(Some("custom-unknown"), &status));
+    assert!(!network_prompt_needed(None, &status));
 }
 
 #[test]
@@ -683,7 +826,6 @@ fn builds_timeout_run_args_and_rejects_other_minutes() {
         reviewer: None,
         no_review: false,
         resume: true,
-        skip_completed: false,
         allow_dirty: true,
         notify: false,
         timeout_minutes: Some(90),

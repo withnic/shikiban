@@ -75,10 +75,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             let updated = effective_scenario != "up_to_date";
-            let to = if updated { "0.10.1" } else { "0.10.0" };
+            let to = if updated { "0.20.1" } else { "0.20.0" };
             println!(
                 "{}",
-                json!({"from": "0.10.0", "to": to, "updated": updated, "path": "reifu.exe"})
+                json!({"from": "0.20.0", "to": to, "updated": updated, "path": "reifu.exe"})
             );
             ExitCode::SUCCESS
         }
@@ -104,8 +104,8 @@ fn main() -> ExitCode {
 
 fn handle_version(args: &[String], scenario: &str) -> ExitCode {
     let current = match scenario {
-        "old_version" | "old_update_supported" => "0.8.9",
-        _ => "0.10.0",
+        "old_version" | "old_update_supported" => "0.19.0",
+        _ => "0.20.0",
     };
     if has_flag(args, "--check") {
         if scenario == "check_error" || scenario == "old_version" {
@@ -113,11 +113,11 @@ fn handle_version(args: &[String], scenario: &str) -> ExitCode {
             return ExitCode::from(1);
         }
         let available = scenario != "up_to_date";
-        let latest = if available { "0.10.1" } else { current };
+        let latest = if available { "0.20.1" } else { current };
         println!(
             "{}",
             json!({"current": current, "latest": latest, "update_available": available,
-            "url": "https://github.com/withnic/reifu/releases/tag/v0.10.1", "comparable": true})
+            "url": "https://github.com/withnic/reifu/releases/tag/v0.20.1", "comparable": true})
         );
     } else {
         println!("{}", json!({"version": current}));
@@ -505,7 +505,7 @@ fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
             "{}",
             json!({
                 "version": 1, "run_id": "demo-run", "started_at": "", "updated_at": "",
-                "implementer": "codex", "reviewer": "claude",
+                "agent": "codex", "reviewer": "claude",
                 "phases": [
                     {"name": "01_foundation", "file": "prompts/phases/01_foundation.md", "status": "completed"},
                     if scenario == "timeout" {
@@ -620,7 +620,20 @@ fn emit_event(val: &Value) {
 }
 
 fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCode {
-    let implementer = find_flag_value(args, "--implementer").unwrap_or("codex");
+    if has_flag(args, "--skip-completed") {
+        eprintln!("flag provided but not defined: --skip-completed");
+        return ExitCode::from(1);
+    }
+    if has_flag(args, "--implementer") {
+        eprintln!("flag provided but not defined: --implementer");
+        return ExitCode::from(1);
+    }
+    if has_flag(args, "--resume") && has_flag(args, "--force") {
+        eprintln!("cannot combine --resume with --force");
+        return ExitCode::from(1);
+    }
+
+    let agent = find_flag_value(args, "--agent").unwrap_or("codex");
     let reviewer = find_flag_value(args, "--reviewer").unwrap_or("");
     let no_review = has_flag(args, "--no-review");
     let dry_run = has_flag(args, "--dry-run");
@@ -636,10 +649,8 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             return ExitCode::from(1);
         }
     }
-    if scenario == "run_skip_completed"
-        && (!has_flag(args, "--skip-completed") || has_flag(args, "--resume"))
-    {
-        eprintln!("expected --skip-completed without --resume");
+    if scenario == "run_new_phase" && has_flag(args, "--resume") {
+        eprintln!("expected run without --resume");
         return ExitCode::from(1);
     }
 
@@ -676,13 +687,13 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             "timestamp": "2026-11-28T09:00:00Z",
             "elapsed_ms": 0,
             "plan": {
-                "implementer": { "name": implementer, "argv": [implementer], "is_custom": false },
+                "agent": { "name": agent, "argv": [agent], "is_custom": false },
                 "state": {
                     "version": 1,
                     "run_id": "dry-run",
                     "started_at": "2026-11-28T09:00:00Z",
                     "updated_at": "2026-11-28T09:00:00Z",
-                    "implementer": implementer,
+                    "agent": agent,
                     "reviewer": reviewer,
                     "no_review": no_review,
                     "no_commit": false,
@@ -784,7 +795,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "phase_index": 1,
                 "phase_total": 1,
                 "step": "implement",
-                "agent": implementer,
+                "agent": agent,
                 "elapsed_ms": 0
             }));
             // Wait until stdin hits EOF
@@ -813,7 +824,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
             ExitCode::from(2)
         }
         _ => {
-            let (phase, phase_index, phase_total, log) = if scenario == "run_skip_completed" {
+            let (phase, phase_index, phase_total, log) = if scenario == "run_new_phase" {
                 ("03_new", 3, 3, "implementing phase 03")
             } else if scenario == "recovery" {
                 ("02_launch", 2, 2, "implementing phase 02")
@@ -845,7 +856,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "phase_index": phase_index,
                 "phase_total": phase_total,
                 "step": "implement",
-                "agent": implementer,
+                "agent": agent,
                 "elapsed_ms": 0
             }));
             emit_event(&json!({
@@ -856,7 +867,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "phase_index": phase_index,
                 "phase_total": phase_total,
                 "step": "implement",
-                "agent": implementer,
+                "agent": agent,
                 "text": log,
                 "elapsed_ms": 0
             }));
@@ -868,7 +879,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "phase_index": phase_index,
                 "phase_total": phase_total,
                 "step": "implement",
-                "agent": implementer,
+                "agent": agent,
                 "elapsed_ms": 2000
             }));
             emit_event(&json!({
@@ -890,7 +901,7 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
                 "phase_index": phase_index,
                 "phase_total": phase_total,
                 "step": "implement",
-                "agent": implementer,
+                "agent": agent,
                 "commit": "abc1234",
                 "elapsed_ms": 3000
             }));

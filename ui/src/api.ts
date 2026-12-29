@@ -491,7 +491,6 @@ export interface RunOptions {
   reviewer: string | null;
   no_review: boolean;
   resume: boolean;
-  skip_completed: boolean;
   allow_dirty: boolean;
   notify: boolean;
   /** 1 回の制限時間（分）。null は .reifu.jsonc の workflow.step_timeout。 */

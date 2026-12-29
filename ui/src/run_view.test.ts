@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunUpdate } from "./api";
-import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultChosenPhase, defaultRunPhaseMode, formatRunProgress, formatStep, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultChosenPhase, defaultRunPhaseMode, formatRunProgress, formatStep, initialReviewMode, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -136,44 +136,51 @@ describe("run phase selection", () => {
     completed: 4,
     total: 4,
   };
-  const pending = ["05_x_clipboard"];
 
   it("defaults to resume after an interrupted, failed or blocked run", () => {
     for (const status of ["implementing", "failed", "blocked"] as const) {
       expect(defaultRunPhaseMode({
         latest_run: { ...latest, status, completed: 3 },
-        pending_phases: pending,
       })).toBe("resume");
     }
     // completed でも完了数が総数に届かないランは、段階の表示（中断あり）と同じく再開を選ぶ。
     expect(defaultRunPhaseMode({
       latest_run: { ...latest, completed: 3 },
-      pending_phases: pending,
     })).toBe("resume");
   });
 
-  it("defaults to skipping completed phases when new phases exist", () => {
-    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: pending })).toBe("skip_completed");
-  });
-
-  it("defaults to neither option on a first run or when a completed run has no known pending phases", () => {
-    expect(defaultRunPhaseMode({ latest_run: null, pending_phases: pending })).toBeNull();
-    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: [] })).toBeNull();
+  it("defaults to neither option on a first run or when a completed run has no pending phases", () => {
+    expect(defaultRunPhaseMode({ latest_run: null })).toBeNull();
     expect(defaultRunPhaseMode({ latest_run: latest })).toBeNull();
-    expect(defaultRunPhaseMode({ latest_run: latest, pending_phases: null })).toBeNull();
   });
 
-  it("keeps choosing a phase exclusive with resume and skip-completed", () => {
+  it("always defaults the review mode to none regardless of previous or saved defaults", () => {
+    // 初回
+    expect(initialReviewMode()).toBe("none");
+    // 前回レビューあり
+    expect(initialReviewMode({ implementer: "claude", reviewer: "codex", no_review: false, notify: true })).toBe("none");
+    // 保存済みの no_review: false
+    expect(initialReviewMode({ no_review: false })).toBe("none");
+    expect(initialReviewMode({ no_review: true })).toBe("none");
+  });
+
+  it("keeps choosing a phase exclusive with resume and permits leaving both unchecked", () => {
     const box = () => Object.assign(new EventTarget(), { checked: false });
-    const [resume, skipCompleted, chosen] = [box(), box(), box()];
-    bindRunPhaseSelection(resume, skipCompleted, "resume", chosen);
-    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([true, false, false]);
+    const [resume, chosen] = [box(), box()];
+    bindRunPhaseSelection(resume, chosen, "resume");
+    expect([resume.checked, chosen.checked]).toEqual([true, false]);
+
     chosen.checked = true;
     chosen.dispatchEvent(new Event("change"));
-    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([false, false, true]);
-    skipCompleted.checked = true;
-    skipCompleted.dispatchEvent(new Event("change"));
-    expect([resume.checked, skipCompleted.checked, chosen.checked]).toEqual([false, true, false]);
+    expect([resume.checked, chosen.checked]).toEqual([false, true]);
+
+    resume.checked = true;
+    resume.dispatchEvent(new Event("change"));
+    expect([resume.checked, chosen.checked]).toEqual([true, false]);
+
+    resume.checked = false;
+    resume.dispatchEvent(new Event("change"));
+    expect([resume.checked, chosen.checked]).toEqual([false, false]);
   });
 
   it("defaults the chosen phase to the first pending one", () => {
@@ -181,25 +188,6 @@ describe("run phase selection", () => {
     expect(defaultChosenPhase({ phases: ["01", "02"], pending_phases: null })).toBe("01");
     expect(defaultChosenPhase({ phases: ["01"], pending_phases: ["gone"] })).toBe("01");
     expect(defaultChosenPhase({ phases: [], pending_phases: [] })).toBe("");
-  });
-
-  it("unchecks the other option on selection and permits leaving both unchecked", () => {
-    const resume = Object.assign(new EventTarget(), { checked: false });
-    const skipCompleted = Object.assign(new EventTarget(), { checked: false });
-    bindRunPhaseSelection(resume, skipCompleted, "skip_completed");
-    expect([resume.checked, skipCompleted.checked]).toEqual([false, true]);
-
-    resume.checked = true;
-    resume.dispatchEvent(new Event("change"));
-    expect([resume.checked, skipCompleted.checked]).toEqual([true, false]);
-
-    skipCompleted.checked = true;
-    skipCompleted.dispatchEvent(new Event("change"));
-    expect([resume.checked, skipCompleted.checked]).toEqual([false, true]);
-
-    skipCompleted.checked = false;
-    skipCompleted.dispatchEvent(new Event("change"));
-    expect([resume.checked, skipCompleted.checked]).toEqual([false, false]);
   });
 });
 

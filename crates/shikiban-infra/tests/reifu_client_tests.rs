@@ -370,7 +370,6 @@ fn run_options() -> shikiban_core::reifu::RunOptions {
         reviewer: Some("claude".into()),
         no_review: false,
         resume: true,
-        skip_completed: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -414,7 +413,7 @@ fn receives_ordered_run_events_and_drains_large_stderr() {
         [
             "run",
             project,
-            "--implementer",
+            "--agent",
             "codex",
             "--reviewer",
             "claude",
@@ -532,7 +531,8 @@ fn nonzero_run_exits_report_blocked_or_stderr() {
 }
 
 #[test]
-fn starts_only_the_new_phase_with_skip_completed() {
+fn starts_only_the_new_phase_without_skip_completed_and_passes_force_for_phase() {
+    use shikiban_core::reifu::PhaseTarget;
     use shikiban_core::reifu::RunEventType::{PhaseStarted, RunCompleted};
     use shikiban_core::stage::{determine_stage, Stage, StageInput};
 
@@ -553,10 +553,9 @@ fn starts_only_the_new_phase_with_skip_completed() {
     assert_eq!(stage.description, "新しいフェーズ: 03_new");
 
     let args_file = tmp.path().join("args.json");
-    let client = client_with_scenario("run_skip_completed", Some(&args_file));
+    let client = client_with_scenario("run_new_phase", Some(&args_file));
     let options = shikiban_core::reifu::RunOptions {
         resume: false,
-        skip_completed: true,
         ..run_options()
     };
     let run = client.start_run(bin, project, &options).unwrap();
@@ -575,13 +574,50 @@ fn starts_only_the_new_phase_with_skip_completed() {
         [
             "run",
             project,
-            "--implementer",
+            "--agent",
             "codex",
             "--reviewer",
             "claude",
-            "--skip-completed",
             "--stream-json",
             "--cancel-on-stdin-eof"
         ],
     );
+
+    let phase_opts = shikiban_core::reifu::RunOptions {
+        resume: false,
+        phase: Some(PhaseTarget {
+            name: "03_new".into(),
+            only: true,
+        }),
+        ..run_options()
+    };
+    let run = client.start_run(bin, project, &phase_opts).unwrap();
+    run.wait(Duration::from_secs(1), |_| {}).unwrap();
+    assert_eq!(
+        read_recorded_args(&args_file),
+        [
+            "run",
+            project,
+            "--agent",
+            "codex",
+            "--reviewer",
+            "claude",
+            "--phase",
+            "03_new",
+            "--force",
+            "--stream-json",
+            "--cancel-on-stdin-eof"
+        ],
+    );
+
+    // fake-reifu rejects deprecated 0.19 flags
+    for bad_flag in ["--skip-completed", "--implementer"] {
+        let output = std::process::Command::new(bin)
+            .args(["run", project, bad_flag, "codex"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "expected {bad_flag} to fail");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(bad_flag), "stderr={stderr}");
+    }
 }

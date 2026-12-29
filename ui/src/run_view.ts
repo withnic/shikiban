@@ -46,31 +46,33 @@ function agentSelect(agents: readonly AgentStatus[], preferred: string): HTMLSel
   return select;
 }
 
-type RunPhaseMode = "resume" | "skip_completed";
+type RunPhaseMode = "resume";
 
 export function defaultRunPhaseMode(
-  { latest_run: latest, pending_phases: pending }: Pick<RunnerStatus, "latest_run" | "pending_phases">,
+  { latest_run: latest }: Pick<RunnerStatus, "latest_run">,
 ): RunPhaseMode | null {
   if (!latest) return null;
   // 段階の resume_recommended（core の is_interrupted_run）と同じく、completed でも完了数が足りなければ再開を選ぶ。
   if (latest.status !== "completed" || latest.completed < latest.total) return "resume";
-  if (latest.total > 0 && pending?.length) return "skip_completed";
   return null;
+}
+
+/** 開始ダイアログのレビュー設定は、前回の選択や保存値にかかわらず常に「なし」（仕様 022 §3.1）。 */
+export function initialReviewMode(_defaults?: Partial<RunDefaults>): "none" {
+  return "none";
 }
 
 type Check = Pick<HTMLInputElement, "checked" | "addEventListener">;
 
-/** 再開・完了済みを飛ばす・フェーズを選ぶ（仕様 020）は、どれか 1 つだけを選べる（どれも選ばなくてもよい）。 */
+/** 再開・フェーズを選ぶ（仕様 020）は、どちらか 1 つだけを選べる（どちらも選ばなくてもよい）。 */
 export function bindRunPhaseSelection(
   resume: Check,
-  skipCompleted: Check,
+  chosenPhase: Check,
   mode: RunPhaseMode | null,
-  chosenPhase?: Check,
 ): void {
   resume.checked = mode === "resume";
-  skipCompleted.checked = mode === "skip_completed";
-  if (chosenPhase) chosenPhase.checked = false;
-  const all = [resume, skipCompleted, ...(chosenPhase ? [chosenPhase] : [])];
+  chosenPhase.checked = false;
+  const all = [resume, chosenPhase];
   for (const box of all) {
     box.addEventListener("change", () => {
       if (!box.checked) return;
@@ -143,13 +145,11 @@ export function showRunDialog(
   mode.add(new Option("なし", "none"));
   mode.add(new Option("実装担当と同じ", "same"));
   mode.add(new Option("別の担当", "other"));
-  mode.value = defaults.no_review ? "none"
-    : !defaults.reviewer || defaults.reviewer === defaults.implementer ? "same" : "other";
+  mode.value = initialReviewMode(defaults);
 
   const resume = checkbox(false);
-  const skipCompleted = checkbox(false);
   const choosePhase = checkbox(false);
-  bindRunPhaseSelection(resume, skipCompleted, defaultRunPhaseMode(runner), choosePhase);
+  bindRunPhaseSelection(resume, choosePhase, defaultRunPhaseMode(runner));
   const phaseSelect = document.createElement("select");
   for (const name of runner.phases) phaseSelect.add(new Option(name, name));
   phaseSelect.value = defaultChosenPhase(runner);
@@ -186,7 +186,6 @@ export function showRunDialog(
       reviewer: mode.value === "other" ? reviewer.value : null,
       no_review: mode.value === "none",
       resume: resume.checked,
-      skip_completed: skipCompleted.checked,
       allow_dirty: allowDirty.checked,
       notify: notify.checked,
       timeout_minutes: timeout.value === "" ? null : Number(timeout.value),
@@ -249,9 +248,6 @@ export function showRunDialog(
     dialogField("レビュー担当", mode),
     reviewerField,
     dialogField("前回の続きから再開（--resume）", resume),
-    ...(runner.pending_phases == null ? [] : [
-      dialogField("完了済みのフェーズを飛ばす（--skip-completed）", skipCompleted),
-    ]),
     ...(runner.phases.length === 0 ? [] : [
       dialogField("フェーズを選んで始める（完了済みでもやり直す）", choosePhase),
       phaseFields,

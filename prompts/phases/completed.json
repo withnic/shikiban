@@ -150,6 +150,12 @@
       "status": "completed",
       "at": "2026-12-01T12:00:00Z",
       "source": "manual"
+    },
+    "28_reifu_020_and_bare": {
+      "status": "completed",
+      "at": "2026-12-29T11:13:19Z",
+      "source": "run",
+      "run_id": "20261229T110647Z-8e8c4789bc65b4d4"
     }
   }
 }

@@ -50,8 +50,8 @@ it("shows the shikiban version in the sidebar and the window title", () => {
 });
 
 it.each([
-  ["current", setup({ reifu_version: "0.10.0" }), "reifu v0.10.0", false],
-  ["update required", setup({ reifu_version: "0.8.0", reifu_update_required: true }), "reifu v0.8.0（更新が必要）", true],
+  ["current", setup({ reifu_version: "0.20.0" }), "reifu v0.20.0", false],
+  ["update required", setup({ reifu_version: "0.19.0", reifu_update_required: true }), "reifu v0.19.0（更新が必要）", true],
   ["missing", setup({}, { status: "missing" }), "reifu 未導入", false],
   ["unreadable", setup({}, { status: "installed" }), "", false],
 ] as const)("labels reifu when %s", (_name, report, label, warning) => {
@@ -64,11 +64,11 @@ it.each([
 it("lists both versions and the reifu path in selectable settings text", () => {
   const section = renderVersionDetails({
     shikiban: "0.1.4",
-    setup: setup({ reifu_version: "0.10.0" }, { status: "installed", path: "C:\\Tools\\reifu.exe" }),
+    setup: setup({ reifu_version: "0.20.0" }, { status: "installed", path: "C:\\Tools\\reifu.exe" }),
   }) as unknown as Element;
   expect(section.className).toBe("version-details");
   expect(section.text).toContain("バージョン");
   expect(section.text).toContain("shikiban v0.1.4");
-  expect(section.text).toContain("reifu v0.10.0");
+  expect(section.text).toContain("reifu v0.20.0");
   expect(section.text).toContain("C:\\Tools\\reifu.exe");
 });

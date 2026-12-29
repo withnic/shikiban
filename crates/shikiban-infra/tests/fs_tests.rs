@@ -3,7 +3,8 @@ use std::fs;
 use shikiban_core::error::ErrorCode;
 use shikiban_core::path_policy::{resolve_project_dir, resolve_within_root, FsProbe};
 use shikiban_infra::fs::{
-    discover_workspace_projects, is_symlink_or_junction, list_dir, OsFsProbe, MAX_TREE_ENTRIES,
+    discover_workspace_projects, is_symlink_or_junction, list_dir,
+    resolve_bare_hub_default_worktree, OsFsProbe, MAX_TREE_ENTRIES,
 };
 use tempfile::tempdir;
 
@@ -230,4 +231,97 @@ fn list_dir_rejects_file_path_and_marks_broken_junction_outside_root() {
         .expect("broken_link entry present");
     assert!(broken_entry.is_link);
     assert!(broken_entry.outside_root);
+}
+
+#[test]
+fn discovers_bare_hub_worktrees_and_skips_invalid_or_junctioned_entries() {
+    let ws = tempdir().expect("workspace");
+    let outside = tempdir().expect("outside");
+
+    let hub = ws.path().join("myhub");
+    fs::create_dir_all(hub.join(".bare")).unwrap();
+
+    // 1. <hub>/main (.git file + .reifu.jsonc) -> included
+    let main_wt = hub.join("main");
+    fs::create_dir(&main_wt).unwrap();
+    fs::write(main_wt.join(".git"), "gitdir: ../.bare/worktrees/main\n").unwrap();
+    fs::write(main_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+
+    // 2. <hub>/worktrees/feat-x (.git file + .reifu.jsonc) -> included
+    let feat_wt = hub.join("worktrees").join("feat-x");
+    fs::create_dir_all(&feat_wt).unwrap();
+    fs::write(
+        feat_wt.join(".git"),
+        "gitdir: ../../.bare/worktrees/feat-x\n",
+    )
+    .unwrap();
+    fs::write(feat_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+
+    // 3. Deeper nesting <hub>/worktrees/a/b -> excluded
+    let deep_wt = hub.join("worktrees").join("a").join("b");
+    fs::create_dir_all(&deep_wt).unwrap();
+    fs::write(deep_wt.join(".git"), "gitdir: ...\n").unwrap();
+    fs::write(deep_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+
+    // 4. Missing .git -> excluded
+    let no_git = hub.join("no-git");
+    fs::create_dir(&no_git).unwrap();
+    fs::write(no_git.join(".reifu.jsonc"), "{}\n").unwrap();
+
+    // 5. .git is a directory instead of a file -> excluded
+    let git_dir_wt = hub.join("git-is-dir");
+    fs::create_dir_all(git_dir_wt.join(".git")).unwrap();
+    fs::write(git_dir_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+
+    // 6. Missing .reifu.jsonc -> excluded
+    let no_reifu = hub.join("no-reifu");
+    fs::create_dir(&no_reifu).unwrap();
+    fs::write(no_reifu.join(".git"), "gitdir: ...\n").unwrap();
+
+    // 7. NTFS junction inside <hub> and <hub>/worktrees pointing to an external valid worktree -> excluded
+    let ext_wt = outside.path().join("ext-wt");
+    fs::create_dir(&ext_wt).unwrap();
+    fs::write(ext_wt.join(".git"), "gitdir: ...\n").unwrap();
+    fs::write(ext_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+    junction::create(&ext_wt, hub.join("linked-wt")).expect("create hub junction");
+    junction::create(&ext_wt, hub.join("worktrees").join("linked-wt2"))
+        .expect("create worktrees junction");
+
+    let ws_canon = dunce::canonicalize(ws.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let main_canon = dunce::canonicalize(&main_wt)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let feat_canon = dunce::canonicalize(&feat_wt)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let mut found = discover_workspace_projects(&[ws_canon]);
+    found.sort();
+    let mut expected = vec![main_canon.clone(), feat_canon];
+    expected.sort();
+    assert_eq!(found, expected);
+
+    // resolve_bare_hub_default_worktree prefers main
+    let hub_canon = dunce::canonicalize(&hub)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        resolve_bare_hub_default_worktree(&hub_canon),
+        Some(main_canon)
+    );
+
+    // Bare hub without any valid worktrees returns None
+    let empty_hub = ws.path().join("emptyhub");
+    fs::create_dir_all(empty_hub.join(".bare")).unwrap();
+    let empty_hub_canon = dunce::canonicalize(&empty_hub)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(resolve_bare_hub_default_worktree(&empty_hub_canon), None);
 }

@@ -197,7 +197,6 @@ pub(crate) fn run_trust_check(
 #[tauri::command]
 pub async fn reifu_run_start(
     project: String,
-    // The IPC payload uses the core options, including skip_completed.
     options: Option<RunOptions>,
     network: Option<NetworkChoice>,
     recovery: Option<RunRecovery>,

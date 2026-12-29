@@ -100,12 +100,17 @@ pub fn list_projects(runtime: State<'_, ManagedRuntime>) -> CommandResult<Projec
     Ok(build_list_response(&guard))
 }
 
+fn resolve_project_to_add(path: &str) -> CommandResult<String> {
+    let canonical = resolve_project_dir(path, &OsFsProbe)?;
+    Ok(shikiban_infra::fs::resolve_bare_hub_default_worktree(&canonical).unwrap_or(canonical))
+}
+
 #[tauri::command]
 pub fn add_project(
     path: String,
     runtime: State<'_, ManagedRuntime>,
 ) -> CommandResult<ProjectListResponse> {
-    let canonical = resolve_project_dir(&path, &OsFsProbe)?;
+    let canonical = resolve_project_to_add(&path)?;
     let now = now_utc_rfc3339();
 
     let mut guard = runtime.0.lock().map_err(|_| lock_error())?;
@@ -2285,5 +2290,35 @@ pub(crate) mod tests {
 
         let unknown = preset_apply_on_disk(&ok, bin, root, "python-cli", &service).unwrap_err();
         assert_eq!(unknown.code, ErrorCode::NameInvalid);
+    }
+
+    #[test]
+    fn resolve_project_to_add_picks_default_worktree_for_bare_hub() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tmp.path().join("myhub");
+        let make_wt = |rel: &str| {
+            let p = hub.join(rel);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join(".git"), "gitdir: ../.bare/worktrees/x\n").unwrap();
+            std::fs::write(p.join(".reifu.jsonc"), "{}\n").unwrap();
+            OsFsProbe.canonicalize(p.to_str().unwrap()).unwrap()
+        };
+
+        std::fs::create_dir_all(hub.join(".bare")).unwrap();
+        let hub_canon = OsFsProbe.canonicalize(hub.to_str().unwrap()).unwrap();
+        // ワークツリーがなければ <hub> 自身を返す
+        assert_eq!(resolve_project_to_add(&hub_canon).unwrap(), hub_canon);
+
+        // feat のみ -> feat
+        let feat = make_wt("worktrees/feat-a");
+        assert_eq!(resolve_project_to_add(&hub_canon).unwrap(), feat);
+
+        // master を足すと master を優先
+        let master = make_wt("master");
+        assert_eq!(resolve_project_to_add(&hub_canon).unwrap(), master);
+
+        // main を足すと main を優先
+        let main = make_wt("main");
+        assert_eq!(resolve_project_to_add(&hub_canon).unwrap(), main);
     }
 }

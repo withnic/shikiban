@@ -145,7 +145,13 @@ export function presetLabel(preset: string | undefined): string {
   switch (preset) {
     case "minimal": return "Minimal";
     case "go-cli": return "Go CLI";
+    case "go-library": return "Go Library";
+    case "go-wails": return "Go Wails";
+    case "kotlin-android": return "Kotlin Android";
+    case "python-uv": return "Python uv";
     case "rust-cli": return "Rust CLI";
+    case "rust-rune": return "Rust Rune";
+    case "rust-tauri": return "Rust Tauri";
     case "ts-web": return "TypeScript Web";
     case "ts-electron": return "TypeScript Electron";
     default: return preset ? Array.from(preset).slice(0, 64).join("") : "";

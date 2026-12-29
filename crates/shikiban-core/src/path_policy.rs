@@ -219,6 +219,38 @@ pub fn path_display_name(path: &str) -> String {
         .to_string()
 }
 
+fn parent_dir(path: &str) -> Option<&str> {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    if trimmed.len() <= 2 {
+        return None;
+    }
+    let sep = trimmed.rfind(['\\', '/'])?;
+    Some(&trimmed[..if sep == 2 { 3 } else { sep }])
+}
+
+/// プロジェクトの表示名を返す。
+/// 親、または親が `worktrees` で祖父に `.bare` フォルダーがある場合は `<hub 名> / <フォルダー名>` とする。
+pub fn project_display_name(path: &str, probe: &dyn FsProbe) -> String {
+    let name = path_display_name(path);
+    if validate_local_absolute_path(path).is_err() {
+        return name;
+    }
+    let Some(parent) = parent_dir(path) else {
+        return name;
+    };
+    if probe.is_dir(&join_child_path(parent, ".bare")) {
+        return format!("{} / {name}", path_display_name(parent));
+    }
+    if path_display_name(parent).eq_ignore_ascii_case("worktrees") {
+        if let Some(grandparent) = parent_dir(parent) {
+            if probe.is_dir(&join_child_path(grandparent, ".bare")) {
+                return format!("{} / {name}", path_display_name(grandparent));
+            }
+        }
+    }
+    name
+}
+
 /// 正規化済みの親ディレクトリパスに子フォルダー名を結合する。
 pub fn join_child_path(parent: &str, name: &str) -> String {
     let normalized = parent.replace('/', r"\");
