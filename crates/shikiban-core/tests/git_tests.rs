@@ -1,7 +1,9 @@
 use shikiban_core::error::ErrorCode;
 use shikiban_core::git::{
-    args_add_all, args_commit, args_init, args_rev_parse_head, args_status_porcelain,
-    build_git_args, parse_porcelain_z, validate_commit_message, GitOp, MAX_COMMIT_MESSAGE_LEN,
+    args_add_all, args_commit, args_init, args_rev_list_left_right_count, args_rev_parse_head,
+    args_status_porcelain, build_git_args, parse_porcelain_z, parse_rev_list_left_right_count,
+    validate_branch_ref_name, validate_commit_message, GitOp, RevListCounts,
+    MAX_COMMIT_MESSAGE_LEN,
 };
 
 #[test]
@@ -12,6 +14,24 @@ fn builds_allowed_git_arguments() {
         vec!["status", "--porcelain=v1", "-z", "--untracked-files=all"]
     );
     assert_eq!(args_rev_parse_head(), vec!["rev-parse", "--verify", "HEAD"]);
+    assert_eq!(
+        args_rev_list_left_right_count("main").unwrap(),
+        vec![
+            "rev-list",
+            "--left-right",
+            "--count",
+            "refs/heads/main...HEAD"
+        ]
+    );
+    assert_eq!(
+        args_rev_list_left_right_count("release/v1.0").unwrap(),
+        vec![
+            "rev-list",
+            "--left-right",
+            "--count",
+            "refs/heads/release/v1.0...HEAD"
+        ]
+    );
     assert_eq!(args_add_all(), vec!["add", "-A"]);
     assert_eq!(
         args_commit("docs: add design and phases").unwrap(),
@@ -43,6 +63,61 @@ fn validates_commit_messages() {
         validate_commit_message("hello\0world").unwrap_err().code,
         ErrorCode::UnsafeArgument
     );
+}
+
+#[test]
+fn validates_branch_ref_names_and_parses_rev_list_counts() {
+    assert!(validate_branch_ref_name("main").is_ok());
+    assert!(validate_branch_ref_name("feature/my_branch-1.0").is_ok());
+
+    for bad in [
+        "",
+        "-main",
+        "--help",
+        "/main",
+        "main/",
+        "main.",
+        "main.lock",
+        "a..b",
+        "a b",
+        "a~1",
+        "a^2",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a\0b",
+        "a\nb",
+    ] {
+        assert_eq!(
+            args_rev_list_left_right_count(bad).unwrap_err().code,
+            ErrorCode::UnsafeArgument,
+            "must reject branch name: {bad:?}"
+        );
+    }
+
+    assert_eq!(
+        parse_rev_list_left_right_count("2\t5\n").unwrap(),
+        RevListCounts {
+            ahead: 5,
+            behind: 2
+        }
+    );
+    assert_eq!(
+        parse_rev_list_left_right_count("0 0").unwrap(),
+        RevListCounts {
+            ahead: 0,
+            behind: 0
+        }
+    );
+    for bad in ["", "1", "1 2 3", "a 2", "1 b", "-1 2"] {
+        assert_eq!(
+            parse_rev_list_left_right_count(bad).unwrap_err().code,
+            ErrorCode::GitFailed,
+            "must reject rev-list output: {bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -110,7 +185,7 @@ fn rejects_malformed_porcelain_z_records() {
     );
 }
 
-/// セキュリティテスト: `core::git` が `init` / `status` / `rev-parse` / `add` / `commit` 以外の
+/// セキュリティテスト: `core::git` が `init` / `status` / `rev-parse` / `rev-list` / `add` / `commit` 以外の
 /// 操作（`push` / `reset` / `checkout` / `clean` 等）を組み立てる手段を公開していないことを固定する。
 #[test]
 fn security_core_git_public_api_only_allows_safe_subcommands() {
@@ -119,17 +194,21 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         GitOp::Init,
         GitOp::StatusPorcelain,
         GitOp::RevParseHead,
+        GitOp::RevListLeftRightCount {
+            base_branch: "main".to_string(),
+        },
         GitOp::AddAll,
         GitOp::Commit {
             message: "test".to_string(),
         },
     ];
-    let allowed_subcmds = ["init", "status", "rev-parse", "add", "commit"];
+    let allowed_subcmds = ["init", "status", "rev-parse", "rev-list", "add", "commit"];
     for op in &all_ops {
         let subcmd = match op {
             GitOp::Init => "init",
             GitOp::StatusPorcelain => "status",
             GitOp::RevParseHead => "rev-parse",
+            GitOp::RevListLeftRightCount { .. } => "rev-list",
             GitOp::AddAll => "add",
             GitOp::Commit { .. } => "commit",
         };
@@ -153,6 +232,9 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         vec![
             "validate_commit_message",
             "build_git_args",
+            "validate_branch_ref_name",
+            "args_rev_list_left_right_count",
+            "parse_rev_list_left_right_count",
             "args_init",
             "args_status_porcelain",
             "args_rev_parse_head",

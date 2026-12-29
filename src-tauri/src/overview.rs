@@ -8,12 +8,22 @@ use shikiban_core::reifu::{
 };
 use shikiban_core::stage::{determine_stage, Stage, StageInput};
 use shikiban_infra::fs::OsFsProbe;
+use shikiban_infra::git_client::GitClient;
 use shikiban_infra::reifu_client::ReifuClient;
 use tauri::State;
 
 use crate::app::ManagedRuntime;
 use crate::commands::{has_reifu_config_file, known_project_paths, run_blocking};
 use crate::error::{lock_error, CommandResult};
+
+/// 基準でないワークツリーにおける基準ブランチとの差（仕様 023 §3.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorktreeDiff {
+    pub base_branch: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub dirty: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectOverview {
@@ -23,6 +33,7 @@ pub struct ProjectOverview {
     pub completed: u32,
     pub total: u32,
     pub phases: Vec<PhaseListEntry>,
+    pub worktree: Option<WorktreeDiff>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,14 +74,38 @@ pub(crate) fn resolve_listed_project(
     }
 }
 
+fn compute_worktree_diff(
+    canonical_project: &str,
+    git_path: &str,
+    git_client: &GitClient,
+) -> Option<WorktreeDiff> {
+    let base_branch =
+        shikiban_infra::worktree::resolve_non_base_worktree_base_branch(canonical_project)?;
+    let counts = git_client
+        .rev_list_counts(git_path, canonical_project, &base_branch)
+        .ok()?;
+    let status = git_client
+        .status_porcelain(git_path, canonical_project)
+        .ok()?;
+    Some(WorktreeDiff {
+        base_branch,
+        ahead: counts.ahead,
+        behind: counts.behind,
+        dirty: !status.is_empty(),
+    })
+}
+
 fn execute_get_project_overview(
     known_projects: &[String],
     project: &str,
     reifu_path: &str,
+    git_path: &str,
     probe: &dyn FsProbe,
     client: &ReifuClient,
+    git_client: &GitClient,
 ) -> CommandResult<ProjectOverview> {
     let (matched_path, canonical) = resolve_listed_project(known_projects, project, probe)?;
+    let worktree = compute_worktree_diff(&canonical, git_path, git_client);
     if !has_reifu_config_file(&canonical, probe) {
         let stage_info = determine_stage(&StageInput {
             has_reifu_config: false,
@@ -85,6 +120,7 @@ fn execute_get_project_overview(
             completed: 0,
             total: 0,
             phases: Vec::new(),
+            worktree,
         });
     }
 
@@ -111,6 +147,7 @@ fn execute_get_project_overview(
         completed,
         total,
         phases: phase_list.phases,
+        worktree,
     })
 }
 
@@ -175,12 +212,14 @@ pub async fn get_project_overview(
     project: String,
     runtime: State<'_, ManagedRuntime>,
 ) -> CommandResult<ProjectOverview> {
-    let (known_projects, reifu_path, reifu_client) = {
+    let (known_projects, reifu_path, git_path, reifu_client, git_client) = {
         let guard = runtime.0.lock().map_err(|_| lock_error())?;
         (
             known_project_paths(&guard),
             guard.config.general.reifu_path.clone(),
+            guard.config.general.git_path.clone(),
             guard.reifu_client.clone(),
+            guard.git_client.clone(),
         )
     };
     run_blocking(move || {
@@ -188,8 +227,10 @@ pub async fn get_project_overview(
             &known_projects,
             &project,
             &reifu_path,
+            &git_path,
             &OsFsProbe,
             &reifu_client,
+            &git_client,
         )
     })
     .await
@@ -239,12 +280,15 @@ mod tests {
 
         let known = vec![canon_str(&listed)];
         let client = ReifuClient::new();
+        let git_client = GitClient::new();
         let err = execute_get_project_overview(
             &known,
             &canon_str(&unlisted),
             fake_reifu_executable(),
+            "",
             &OsFsProbe,
             &client,
+            &git_client,
         )
         .expect_err("unlisted project must be rejected");
         assert_eq!(err.code, ErrorCode::PathInvalid);
@@ -266,13 +310,16 @@ mod tests {
             "FAKE_REIFU_SCENARIO".into(),
             "status_new_phases".into(),
         )]);
+        let git_client = GitClient::new();
 
         let overview = execute_get_project_overview(
             &known,
             &with_cfg_str,
             fake_reifu_executable(),
+            "",
             &OsFsProbe,
             &client,
+            &git_client,
         )
         .unwrap();
         assert_eq!(overview.project, with_cfg_str);
@@ -281,13 +328,16 @@ mod tests {
         assert_eq!(overview.completed, 2);
         assert_eq!(overview.total, 3);
         assert_eq!(overview.phases.len(), 3);
+        assert_eq!(overview.worktree, None);
 
         let no_reifu = execute_get_project_overview(
             &known,
             &without_cfg_str,
             fake_reifu_executable(),
+            "",
             &OsFsProbe,
             &client,
+            &git_client,
         )
         .unwrap();
         assert_eq!(no_reifu.stage, Stage::NotReifu);
@@ -295,6 +345,114 @@ mod tests {
         assert_eq!(no_reifu.completed, 0);
         assert_eq!(no_reifu.total, 0);
         assert!(no_reifu.phases.is_empty());
+        assert_eq!(no_reifu.worktree, None);
+    }
+
+    #[test]
+    fn overview_reports_worktree_diff_and_survives_git_failure() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let feat = tmp.path().join("repo-feat");
+        fs::create_dir(&repo).unwrap();
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "NUL")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        run_git(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join(".reifu.jsonc"), "{}\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-m", "initial"]);
+
+        run_git(
+            &repo,
+            &["worktree", "add", "-b", "feat", feat.to_str().unwrap()],
+        );
+        fs::write(feat.join(".reifu.jsonc"), "{}\n").unwrap();
+        fs::write(feat.join("feat1.txt"), "1\n").unwrap();
+        run_git(&feat, &["add", "-A"]);
+        run_git(&feat, &["commit", "-m", "feat 1"]);
+        fs::write(feat.join("feat2.txt"), "2\n").unwrap();
+        run_git(&feat, &["add", "-A"]);
+        run_git(&feat, &["commit", "-m", "feat 2"]);
+        fs::write(feat.join("dirty.txt"), "uncommitted\n").unwrap();
+
+        fs::write(repo.join("main1.txt"), "m1\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-m", "main 1"]);
+
+        let repo_str = canon_str(&repo);
+        let feat_str = canon_str(&feat);
+        let known = vec![repo_str.clone(), feat_str.clone()];
+        let reifu_client = ReifuClient::new().with_extra_env(vec![(
+            "FAKE_REIFU_SCENARIO".into(),
+            "status_new_phases".into(),
+        )]);
+        let git_client = crate::commands::tests::isolated_git();
+
+        // 基準ワークツリーでは worktree は None
+        let main_overview = execute_get_project_overview(
+            &known,
+            &repo_str,
+            fake_reifu_executable(),
+            "",
+            &OsFsProbe,
+            &reifu_client,
+            &git_client,
+        )
+        .unwrap();
+        assert_eq!(main_overview.worktree, None);
+
+        // 非基準ワークツリーでは ahead=2, behind=1, dirty=true
+        let feat_overview = execute_get_project_overview(
+            &known,
+            &feat_str,
+            fake_reifu_executable(),
+            "",
+            &OsFsProbe,
+            &reifu_client,
+            &git_client,
+        )
+        .unwrap();
+        assert_eq!(
+            feat_overview.worktree,
+            Some(WorktreeDiff {
+                base_branch: "main".to_string(),
+                ahead: 2,
+                behind: 1,
+                dirty: true,
+            })
+        );
+
+        // git が失敗しても概要自体は成功し、worktree だけが None になる
+        let failed_git_overview = execute_get_project_overview(
+            &known,
+            &feat_str,
+            fake_reifu_executable(),
+            r"C:\shikiban_missing_git_dir\git.exe",
+            &OsFsProbe,
+            &reifu_client,
+            &git_client,
+        )
+        .unwrap();
+        assert_eq!(failed_git_overview.worktree, None);
+        assert_eq!(failed_git_overview.stage, Stage::Ready);
+        assert_eq!(failed_git_overview.completed, 2);
+        assert_eq!(failed_git_overview.total, 3);
     }
 
     #[test]

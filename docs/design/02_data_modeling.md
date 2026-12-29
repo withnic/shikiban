@@ -150,8 +150,15 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 
 ### 2.4 Git の出力（読み取る型）
 
-* `git status --porcelain=v1 -z --untracked-files=all`: コミット対象の一覧（状態の 2 文字とパス）。設計のコミットの確認画面で使う。
+* `git status --porcelain=v1 -z --untracked-files=all`: コミット対象の一覧（状態の 2 文字とパス）。設計のコミットの確認画面と `get_project_overview` の `worktree.dirty` で使う。
 * `git rev-parse --verify HEAD`: コミットが 1 つでもあるか（段階の判定で使う）。
+* `git rev-list --left-right --count refs/heads/<base_branch>...HEAD`: 基準でないワークツリーにおける基準ブランチとの差（`behind` / `ahead`）。`get_project_overview` の `worktree` フィールドに載せる（仕様 023 §3.5）。失敗しても概要全体は失敗にせず `worktree` を `null` にする。
+
+### 2.5 ワークツリーグループ（仕様 023 §3.1〜§3.3）
+
+* `ProjectListItem` に `group_key`（正規化した共通ディレクトリー。非 git なら `null`）、`group_name`（bare 構成は `<hub 名>`、通常リポジトリは元のフォルダー名）、`branch`（切り離された HEAD 等は `null`）、`is_base`（`main` → `master` → 非 bare の元のフォルダー → パス順）を追加する。
+* 仲間ワークツリーは git を起動せず `<共通>/worktrees/*/gitdir` と各 `HEAD`（1 ファイル 64 KiB・1 グループ 100 件まで、リンク/ジャンクション不可・相互参照一致・`.reifu.jsonc` あり）から検出し、一覧と `known_project_paths` に含める。
+* グループの仲間が 1 つでも登録済みなら、別メンバーを選んでも `state.projects` を増やさず `selected` だけを変える。「一覧から外す」はグループ全体の登録を外す（ファイルは消さない）。登録済み・選択中のワークツリーが消えて `<hub>`（`.bare`）が残っている場合は、起動時と一覧取得時に既定ワークツリーへ付け替える。
 
 ## 3. バリデーション・セキュリティ制約
 

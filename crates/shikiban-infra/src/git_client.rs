@@ -3,7 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::git::{build_git_args, parse_porcelain_z, GitOp, GitStatusEntry};
+use shikiban_core::git::{
+    build_git_args, parse_porcelain_z, parse_rev_list_left_right_count, GitOp, GitStatusEntry,
+    RevListCounts,
+};
 use shikiban_core::path_policy::validate_local_absolute_path;
 
 use crate::exec::{
@@ -139,6 +142,21 @@ impl GitClient {
             }
             _ => Err(git_failed(&out)),
         }
+    }
+
+    /// `git rev-list --left-right --count refs/heads/<base_branch>...HEAD`（読み取り専用）
+    pub fn rev_list_counts(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        base_branch: &str,
+    ) -> Result<RevListCounts, UiError> {
+        let op = GitOp::RevListLeftRightCount {
+            base_branch: base_branch.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        ensure_git_ok(&out)?;
+        parse_rev_list_left_right_count(&out.stdout)
     }
 
     /// `git add -A`

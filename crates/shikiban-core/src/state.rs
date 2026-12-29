@@ -148,9 +148,11 @@ impl AppState {
     }
 
     /// 登録済みのパスを `resolve` の返すパスに付け替える（`None` はそのまま）。
-    /// 付け替え先がすでに登録済みなら 1 件にまとめる。変わったら `true`。
+    /// 付け替え先がすでに登録済みなら 1 件にまとめる。
+    /// `selected` が未登録の仲間ワークツリーのまま消えた場合も付け替える。変わったら `true`。
     pub fn relocate_projects(&mut self, resolve: impl Fn(&str) -> Option<String>) -> bool {
         let mut changed = false;
+        let mut selected_relocated = false;
         let mut kept: Vec<ProjectEntry> = Vec::with_capacity(self.projects.len());
         for mut entry in std::mem::take(&mut self.projects) {
             if let Some(next) = resolve(&entry.path) {
@@ -159,6 +161,7 @@ impl AppState {
                     == Some(normalize_path_key(&entry.path))
                 {
                     self.selected = Some(next.clone());
+                    selected_relocated = true;
                 }
                 entry.path = next;
             }
@@ -173,6 +176,16 @@ impl AppState {
             }
         }
         self.projects = kept;
+        if !selected_relocated {
+            if let Some(sel) = self.selected.as_deref() {
+                if let Some(next) = resolve(sel) {
+                    if normalize_path_key(&next) != normalize_path_key(sel) {
+                        self.selected = Some(next);
+                        changed = true;
+                    }
+                }
+            }
+        }
         changed
     }
 
@@ -226,6 +239,14 @@ pub struct ProjectListItem {
     pub registered: bool,
     pub missing: bool,
     pub last_opened_at: Option<String>,
+    #[serde(default)]
+    pub group_key: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub is_base: bool,
 }
 
 /// 読み込んだ `AppState` の整合性とセキュリティ制約（02 §2.2・§3）を検証する。
@@ -282,6 +303,10 @@ pub fn build_project_list(
                 registered: true,
                 missing,
                 last_opened_at: Some(entry.last_opened_at.clone()),
+                group_key: None,
+                group_name: None,
+                branch: None,
+                is_base: false,
             }
         })
         .collect();
@@ -304,6 +329,10 @@ pub fn build_project_list(
                 registered: false,
                 missing: false,
                 last_opened_at: None,
+                group_key: None,
+                group_name: None,
+                branch: None,
+                is_base: false,
             });
         }
     }
@@ -366,5 +395,21 @@ mod tests {
         assert!(state.relocate_projects(resolve));
         assert_eq!(state.projects.len(), 2);
         assert_eq!(state.projects[0].last_opened_at, "2026-01-03T00:00:00Z");
+    }
+
+    #[test]
+    fn relocate_projects_moves_unregistered_selected_worktree() {
+        let mut state = AppState::default();
+        state
+            .upsert_project(r"C:\p\hub\main", "2026-01-01T00:00:00Z")
+            .unwrap();
+        state.selected = Some(r"C:\p\hub\worktrees\feat".to_string());
+        let resolve =
+            |p: &str| (p == r"C:\p\hub\worktrees\feat").then(|| r"C:\p\hub\main".to_string());
+
+        assert!(state.relocate_projects(resolve));
+        assert_eq!(state.selected.as_deref(), Some(r"C:\p\hub\main"));
+        assert_eq!(state.projects.len(), 1);
+        assert_eq!(state.projects[0].path, r"C:\p\hub\main");
     }
 }

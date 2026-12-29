@@ -158,14 +158,14 @@ pub fn list_dir(project: &str, dir: &str, hidden: &[String]) -> Result<DirListin
     })
 }
 
-fn is_regular_non_link_file(path: &Path) -> bool {
+pub(crate) fn is_regular_non_link_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
     !meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.is_file()
 }
 
-fn is_regular_non_link_dir(path: &Path) -> bool {
+pub(crate) fn is_regular_non_link_dir(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -261,6 +261,36 @@ pub fn resolve_bare_hub_default_worktree(dir: &str) -> Option<String> {
     find_named("main")
         .or_else(|| find_named("master"))
         .or_else(|| worktrees.into_iter().next())
+}
+
+/// 登録済み（または選択中）のパスが bare 構成の `<hub>` 自身である場合、または
+/// `<hub>/*`・`<hub>/worktrees/*` のフォルダーが消えていて `<hub>` が残っている場合に、
+/// 付け替え先の既定ワークツリーを返す（仕様 023 §3.3）。
+pub fn relocate_bare_project_path(path: &str) -> Option<String> {
+    if let Some(default_wt) = resolve_bare_hub_default_worktree(path) {
+        return Some(default_wt);
+    }
+    if validate_local_absolute_path(path).is_err() || OsFsProbe.exists(path) {
+        return None;
+    }
+    let parent = Path::new(path).parent()?;
+    if let Some(parent_str) = parent.to_str() {
+        if let Some(default_wt) = resolve_bare_hub_default_worktree(parent_str) {
+            return Some(default_wt);
+        }
+    }
+    if parent
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("worktrees"))
+    {
+        let grandparent = parent.parent()?;
+        if let Some(grandparent_str) = grandparent.to_str() {
+            if let Some(default_wt) = resolve_bare_hub_default_worktree(grandparent_str) {
+                return Some(default_wt);
+            }
+        }
+    }
+    None
 }
 
 /// `workspace_dirs` の直下（1 階層のみ）で `.reifu.jsonc` を持つフォルダーと、

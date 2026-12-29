@@ -43,11 +43,12 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `launch` | エージェント・エディターの定義と作業ディレクトリ・最初の指示から `LaunchPlan`（program / args / cwd / 方式）を作る。`{prompt}` の置き換え、`.cmd` の包み方、`wt` の `;` エスケープ、危険文字の拒否 |
 |  | `chat` | AI チャット（仕様 022 §3.6）の AI 列挙・本文と会話 ID の検査・引数と標準入力の組み立て・1 行 1 JSON 出力の解析 |
 |  | `reifu` | reifu の引数の組み立てと、JSON / NDJSON の型と解析、終了コードの意味づけ、ランの表示状態のリデューサー |
-|  | `git` | Git の引数の組み立てと、`status --porcelain -z` の解析 |
+|  | `git` | Git の引数の組み立てと、`status --porcelain -z`・`rev-list --left-right --count` の解析 |
 |  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
 |  | `setup` | セットアップ項目の定数表、状態判定（`evaluate_setup`）、winget / npm / rustup / vswhere / `git config` の引数組み立て、Git 名前・メール検証、reifu リリース選択・URL/リダイレクト許可ホスト・チェックサム・zip パス検証、`PATH` 合成・追加 |
 | `shikiban-infra` | `store` | 設定・状態ファイルの読み書き（アトミックな置き換え）。保存先のディレクトリは引数で受ける |
-|  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトと bare 構成のワークツリー（`<hub>/*`・`<hub>/worktrees/*`）の列挙、`add_project` 時の `<hub>` 既定ワークツリー解決 |
+|  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトと bare 構成のワークツリー（`<hub>/*`・`<hub>/worktrees/*`）の列挙、`add_project` 時の `<hub>` 既定ワークツリー解決・消えたワークツリーの付け替え先解決 |
+|  | `worktree` | git を起動せずに `.git`・`gitdir`・`commondir`・`HEAD`（64 KiB 上限・1 グループ 100 件上限・リンク/ジャンクション不可・指し返し検証・`.reifu.jsonc` あり）を読み、グループ情報・基準ワークツリー・仲間ワークツリーを検出する（仕様 023 §3.1〜§3.2） |
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
 |  | `chat` | AI チャット子プロセスの実行（別スレッドで標準入力へ書いて閉じ、stdout / stderr を並行読み取り。Windows の Job Object によるプロセスツリーごとの停止と `.cmd` の包み方） |
@@ -237,3 +238,4 @@ shikiban/
 * `2026-12-29`（仕様 022 §3.2）: bare 構成のリポジトリは `<hub>` 直下に `.reifu.jsonc` がなく、`.bare` フォルダーを持つ。ワークスペース列挙では `<hub>/*` と `<hub>/worktrees/*` のうち、リンク・ジャンクションを経由せず通常の `.git` ファイルと `.reifu.jsonc` の両方を持つフォルダーだけをプロジェクトとして検出し、表示名は登録済みも含めて `<hub 名> / <フォルダー名>` とする。「フォルダーを追加」で `<hub>` を選んだ場合は `main` → `master` → 最初のワークツリーを登録する。
 * `2026-12-29`（仕様 022 §3.6）: AI チャットでは、コマンドインジェクションと `.cmd` の文字数・危険文字制限を避けるため、自由な本文は標準入力だけで渡し、書き込み後すぐ閉じる（大きな本文でのパイプ詰まりを防ぐため別スレッドで書く）。Codex のチャットは準備中のダミーとし、UI の無効化に加えて Rust 側でも `chat_unavailable` で断ってプロセスを起動しない。停止時に孫プロセスを残さないよう Windows の Job Object でプロセスツリーごと終了する（ランがない終了時にも動作中のチャットを一括停止する）。また `chat_reset` では会話 ID の削除と同時に世代番号を進め、停止直後に遅れて届いた前のターンの完了が消した会話 ID を書き戻さないようにする。
 * `2026-12-29`（仕様 022 §3.6・§3.7 の画面）: 右の列のチャット UI は `ui/src/chat.ts` にまとめ、会話状態を「正規化パス × AI」ごとにメモリ上で保持する。DOM の骨格を一度作ってパーツごとに更新し、入力中のフォーカスと IME 変換を切らさないようにした。また `chat_send` の Promise 解決前に届いたイベントを取りこぼさない `pendingStart` と、完了・リセット済みの古い `turn` を捨てる `minAcceptedTurn` を持たせる。ウィンドウ幅の初期値は 1440px（左 300px・中央残り・右 380px）、1200px 未満では既定で畳み、開くと中央の上にオーバーレイ表示する。
+* `2026-12-29`（仕様 023 §3.1〜§3.3・§3.5 IPC）: ワークツリーのグループ検出は git プロセスを起動せず `shikiban-infra::worktree` でメタファイルを読む（64 KiB 上限・1 グループ 100 件上限、Windows のリパースポイント検査を `canonicalize` の前に行い、`.git` と `<common>/worktrees/<id>/gitdir` の相互参照が一致するものだけ採用）。`AppState::relocate_projects` は未登録の仲間ワークツリーが `selected` に残って消えた場合も既定ワークツリーへ付け替える。`get_project_overview` の `worktree` は読み取り専用の `git rev-list --left-right --count` と `git status --porcelain` で算出し、失敗しても概要全体は失敗させない。

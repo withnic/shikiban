@@ -12,8 +12,16 @@ pub enum GitOp {
     Init,
     StatusPorcelain,
     RevParseHead,
+    RevListLeftRightCount { base_branch: String },
     AddAll,
     Commit { message: String },
+}
+
+/// `git rev-list --left-right --count refs/heads/<base>...HEAD` の解析結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevListCounts {
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 /// `git status --porcelain=v1 -z --untracked-files=all` の 1 エントリ。
@@ -56,9 +64,79 @@ pub fn build_git_args(op: &GitOp) -> Result<Vec<String>, UiError> {
         GitOp::Init => Ok(args_init()),
         GitOp::StatusPorcelain => Ok(args_status_porcelain()),
         GitOp::RevParseHead => Ok(args_rev_parse_head()),
+        GitOp::RevListLeftRightCount { base_branch } => args_rev_list_left_right_count(base_branch),
         GitOp::AddAll => Ok(args_add_all()),
         GitOp::Commit { message } => args_commit(message),
     }
+}
+
+/// ブランチ参照名として安全に `refs/heads/<branch>` へ渡せるか検証する。
+pub fn validate_branch_ref_name(branch: &str) -> Result<(), UiError> {
+    if branch.is_empty() {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            "ブランチ名が空です",
+        ));
+    }
+    if branch.starts_with('-')
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.ends_with('.')
+        || branch.ends_with(".lock")
+        || branch.contains("..")
+    {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            format!("不正なブランチ名です: {branch}"),
+        ));
+    }
+    if branch.chars().any(|c| {
+        c.is_control()
+            || c.is_ascii_whitespace()
+            || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    }) {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            format!("ブランチ名に使用できない文字が含まれています: {branch}"),
+        ));
+    }
+    Ok(())
+}
+
+/// `git rev-list --left-right --count refs/heads/<base_branch>...HEAD` の引数。
+pub fn args_rev_list_left_right_count(base_branch: &str) -> Result<Vec<String>, UiError> {
+    validate_branch_ref_name(base_branch)?;
+    Ok(vec![
+        "rev-list".to_string(),
+        "--left-right".to_string(),
+        "--count".to_string(),
+        format!("refs/heads/{base_branch}...HEAD"),
+    ])
+}
+
+/// `git rev-list --left-right --count refs/heads/<base>...HEAD` の出力を解析する。
+/// 左側が `behind`（基準だけにある数）、右側が `ahead`（基準にない数）。
+pub fn parse_rev_list_left_right_count(output: &str) -> Result<RevListCounts, UiError> {
+    let mut parts = output.split_whitespace();
+    let (Some(left), Some(right), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            format!("git rev-list の出力形式が不正です: {}", output.trim()),
+        ));
+    };
+    let behind = left.parse::<u32>().map_err(|_| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            format!("git rev-list の behind 値を解析できません: {left}"),
+        )
+    })?;
+    let ahead = right.parse::<u32>().map_err(|_| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            format!("git rev-list の ahead 値を解析できません: {right}"),
+        )
+    })?;
+    Ok(RevListCounts { ahead, behind })
 }
 
 /// `git init` の引数。

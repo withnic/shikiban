@@ -96,7 +96,8 @@ pub(crate) fn config_response(guard: &AppRuntime) -> ConfigResponse {
 
 #[tauri::command]
 pub fn list_projects(runtime: State<'_, ManagedRuntime>) -> CommandResult<ProjectListResponse> {
-    let guard = runtime.0.lock().map_err(|_| lock_error())?;
+    let mut guard = runtime.0.lock().map_err(|_| lock_error())?;
+    relocate_projects_in_runtime(&mut guard);
     Ok(build_list_response(&guard))
 }
 
@@ -1065,12 +1066,48 @@ fn add_project_in_runtime(
     Ok(build_list_response(runtime))
 }
 
+fn relocate_projects_in_runtime(runtime: &mut AppRuntime) {
+    let mut next_state = runtime.state.clone();
+    if next_state.relocate_projects(shikiban_infra::fs::relocate_bare_project_path) {
+        if runtime.state_warning.is_none() {
+            let _ = runtime.state_store.save(&next_state);
+        }
+        runtime.state = next_state;
+    }
+}
+
 fn remove_project_in_runtime(
     runtime: &mut AppRuntime,
     path: &str,
 ) -> CommandResult<ProjectListResponse> {
     let mut next_state = runtime.state.clone();
-    if next_state.remove_project(path) {
+    let changed = if let Some(target_info) = shikiban_infra::worktree::inspect_worktree(path) {
+        let target_key = normalize_path_key(path);
+        let group_key = target_info.group_key;
+        let before = next_state.projects.len();
+        next_state.projects.retain(|entry| {
+            let entry_key = normalize_path_key(&entry.path);
+            if entry_key == target_key {
+                return false;
+            }
+            !shikiban_infra::worktree::inspect_worktree(&entry.path)
+                .is_some_and(|info| info.group_key == group_key)
+        });
+        let mut selected_changed = false;
+        if let Some(sel) = next_state.selected.as_deref() {
+            let sel_in_group = normalize_path_key(sel) == target_key
+                || shikiban_infra::worktree::inspect_worktree(sel)
+                    .is_some_and(|info| info.group_key == group_key);
+            if sel_in_group {
+                next_state.selected = None;
+                selected_changed = true;
+            }
+        }
+        next_state.projects.len() != before || selected_changed
+    } else {
+        next_state.remove_project(path)
+    };
+    if changed {
         runtime.state_store.save(&next_state)?;
         runtime.state = next_state;
     }
@@ -1094,24 +1131,43 @@ fn select_project_in_runtime(
     };
 
     let mut next_state = runtime.state.clone();
-    next_state.select_project(&target_path, now)?;
+    let has_registered_peer = if next_state.find_project(&target_path).is_some() {
+        false
+    } else if let Some(target_info) = shikiban_infra::worktree::inspect_worktree(&target_path) {
+        next_state.projects.iter().any(|entry| {
+            shikiban_infra::worktree::inspect_worktree(&entry.path)
+                .is_some_and(|info| info.group_key == target_info.group_key)
+        })
+    } else {
+        false
+    };
+
+    if has_registered_peer {
+        next_state.selected = Some(target_path);
+    } else {
+        next_state.select_project(&target_path, now)?;
+    }
     runtime.state_store.save(&next_state)?;
     runtime.state = next_state;
 
     Ok(build_list_response(runtime))
 }
 
-pub(crate) fn known_project_paths(runtime: &AppRuntime) -> Vec<String> {
+fn build_project_list_with_groups(runtime: &AppRuntime) -> Vec<ProjectListItem> {
     let workspace_paths = discover_workspace_projects(&runtime.config.general.workspace_dirs);
-    build_project_list(&runtime.state, &workspace_paths, &OsFsProbe)
+    let base = build_project_list(&runtime.state, &workspace_paths, &OsFsProbe);
+    shikiban_infra::worktree::enrich_project_list(base, &OsFsProbe)
+}
+
+pub(crate) fn known_project_paths(runtime: &AppRuntime) -> Vec<String> {
+    build_project_list_with_groups(runtime)
         .into_iter()
         .map(|item| item.path)
         .collect()
 }
 
 fn build_list_response(runtime: &AppRuntime) -> ProjectListResponse {
-    let workspace_paths = discover_workspace_projects(&runtime.config.general.workspace_dirs);
-    let mut projects = build_project_list(&runtime.state, &workspace_paths, &OsFsProbe);
+    let mut projects = build_project_list_with_groups(runtime);
     for project in projects.iter_mut().filter(|project| !project.missing) {
         project.preset = crate::run_checks::project_preset(&project.path);
     }
@@ -1254,7 +1310,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn isolated_git() -> GitClient {
+    pub(crate) fn isolated_git() -> GitClient {
         GitClient::new().with_extra_env(
             [
                 ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -2328,5 +2384,100 @@ pub(crate) mod tests {
         // main を足すと main を優先
         let main = make_wt("main");
         assert_eq!(resolve_project_to_add(&hub_canon).unwrap(), main);
+    }
+
+    #[test]
+    fn worktree_group_select_remove_and_relocate_manage_registrations_per_group() {
+        let tmp = tempdir().unwrap();
+        let hub = tmp.path().join("group-hub");
+        let bare = hub.join(".bare");
+        fs::create_dir_all(&bare).unwrap();
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "NUL")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        run_git(&bare, &["init", "--bare", "-b", "main"]);
+        let main_wt = hub.join("main");
+        run_git(
+            &bare,
+            &["worktree", "add", "-b", "main", main_wt.to_str().unwrap()],
+        );
+        fs::write(main_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+        run_git(&main_wt, &["add", "-A"]);
+        run_git(&main_wt, &["commit", "-m", "init"]);
+
+        let feat_wt = hub.join("worktrees").join("feat-1");
+        fs::create_dir_all(hub.join("worktrees")).unwrap();
+        run_git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat-1",
+                feat_wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        fs::write(feat_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+
+        let main_canon = OsFsProbe.canonicalize(main_wt.to_str().unwrap()).unwrap();
+        let feat_canon = OsFsProbe.canonicalize(feat_wt.to_str().unwrap()).unwrap();
+
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        // main だけ登録 -> 一覧にも known_project_paths にも feat-1 が含まれる
+        let listed =
+            add_project_in_runtime(&mut runtime, &main_canon, "2026-12-29T00:00:00Z").unwrap();
+        assert_eq!(listed.projects.len(), 2);
+        let known = known_project_paths(&runtime);
+        assert!(known.contains(&main_canon));
+        assert!(known.contains(&feat_canon));
+
+        // 仲間（feat-1）を選んでも登録は増えず selected だけが変わる
+        let after_select = select_project_in_runtime(
+            &mut runtime,
+            &feat_canon,
+            Ok(feat_canon.clone()),
+            "2026-12-29T01:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(after_select.selected.as_deref(), Some(feat_canon.as_str()));
+        assert_eq!(runtime.state.projects.len(), 1);
+        assert_eq!(runtime.state.projects[0].path, main_canon);
+
+        // 消えたワークツリーが selected にあると既定ワークツリー（main）へ付け替わる
+        let gone_wt = hub.join("worktrees").join("gone");
+        runtime.state.selected = Some(gone_wt.to_str().unwrap().to_string());
+        relocate_projects_in_runtime(&mut runtime);
+        assert_eq!(runtime.state.selected.as_deref(), Some(main_canon.as_str()));
+
+        // 別ワークツリーも重複登録された状態で「一覧から外す」とグループ全体が解除される
+        runtime
+            .state
+            .upsert_project(&feat_canon, "2026-12-29T02:00:00Z")
+            .unwrap();
+        runtime.state.selected = Some(feat_canon.clone());
+        let after_remove = remove_project_in_runtime(&mut runtime, &main_canon).unwrap();
+        assert!(runtime.state.projects.is_empty());
+        assert_eq!(runtime.state.selected, None);
+        assert!(after_remove.projects.is_empty());
+        // ディスク上のファイルは消さない
+        assert!(main_wt.exists());
+        assert!(feat_wt.exists());
     }
 }

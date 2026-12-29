@@ -75,7 +75,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // 保存に失敗しても、次の起動でまた付け替えるので続ける。
             if state_load
                 .state
-                .relocate_projects(shikiban_infra::fs::resolve_bare_hub_default_worktree)
+                .relocate_projects(shikiban_infra::fs::relocate_bare_project_path)
                 && state_load.warning.is_none()
             {
                 let _ = state_store.save(&state_load.state);

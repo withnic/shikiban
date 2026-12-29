@@ -144,6 +144,10 @@ export interface ProjectListItem {
   registered: boolean;
   missing: boolean;
   last_opened_at: string | null;
+  group_key?: string | null;
+  group_name?: string | null;
+  branch?: string | null;
+  is_base?: boolean;
 }
 
 export interface ProjectListResponse {
@@ -479,6 +483,13 @@ export interface PhaseListEntry {
   status: PhaseLedgerStatus;
 }
 
+export interface WorktreeDiff {
+  base_branch: string;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+}
+
 export interface ProjectOverview {
   project: string;
   stage: Stage;
@@ -486,6 +497,7 @@ export interface ProjectOverview {
   completed: number;
   total: number;
   phases: PhaseListEntry[];
+  worktree?: WorktreeDiff | null;
 }
 
 export interface RunningProcessItem {

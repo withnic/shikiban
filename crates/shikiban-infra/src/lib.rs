@@ -10,3 +10,4 @@ pub mod references;
 pub mod reifu_client;
 pub mod setup;
 pub mod store;
+pub mod worktree;
