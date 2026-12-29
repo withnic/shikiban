@@ -11,11 +11,38 @@ pub const MAX_COMMIT_MESSAGE_LEN: usize = 2000;
 pub enum GitOp {
     Init,
     StatusPorcelain,
+    StatusPorcelainIgnored,
     RevParseHead,
-    RevListLeftRightCount { base_branch: String },
-    ShowRefBranch { branch: String },
+    RevListLeftRightCount {
+        base_branch: String,
+    },
+    ShowRefBranch {
+        branch: String,
+    },
+    LogSubjects {
+        base_branch: String,
+        head: String,
+        max_count: usize,
+    },
+    MergeTreeConflicts {
+        base_branch: String,
+        head: String,
+    },
+    MergeBaseIsAncestor {
+        head: String,
+    },
+    MergeFastForward {
+        head: String,
+    },
+    MergeNoFf {
+        branch: String,
+        head: String,
+    },
+    MergeAbort,
     AddAll,
-    Commit { message: String },
+    Commit {
+        message: String,
+    },
 }
 
 /// `git rev-list --left-right --count refs/heads/<base>...HEAD` の解析結果。
@@ -64,11 +91,37 @@ pub fn build_git_args(op: &GitOp) -> Result<Vec<String>, UiError> {
     match op {
         GitOp::Init => Ok(args_init()),
         GitOp::StatusPorcelain => Ok(args_status_porcelain()),
+        GitOp::StatusPorcelainIgnored => Ok(args_status_porcelain_ignored()),
         GitOp::RevParseHead => Ok(args_rev_parse_head()),
         GitOp::RevListLeftRightCount { base_branch } => args_rev_list_left_right_count(base_branch),
         GitOp::ShowRefBranch { branch } => args_show_ref_branch(branch),
+        GitOp::LogSubjects {
+            base_branch,
+            head,
+            max_count,
+        } => args_log_subjects(base_branch, head, *max_count),
+        GitOp::MergeTreeConflicts { base_branch, head } => {
+            args_merge_tree_conflicts(base_branch, head)
+        }
+        GitOp::MergeBaseIsAncestor { head } => args_merge_base_is_ancestor(head),
+        GitOp::MergeFastForward { head } => args_merge_ff_only(head),
+        GitOp::MergeNoFf { branch, head } => args_merge_no_ff(branch, head),
+        GitOp::MergeAbort => Ok(args_merge_abort()),
         GitOp::AddAll => Ok(args_add_all()),
         GitOp::Commit { message } => args_commit(message),
+    }
+}
+
+/// コミットハッシュ（SHA-1: 40 桁 または SHA-256: 64 桁の 16 進文字列）か検証する（仕様 023 §3.7）。
+pub fn validate_commit_hash(hash: &str) -> Result<(), UiError> {
+    let valid_len = hash.len() == 40 || hash.len() == 64;
+    if valid_len && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            "コミットハッシュの形式が不正です",
+        ))
     }
 }
 
@@ -165,6 +218,147 @@ pub fn args_status_porcelain() -> Vec<String> {
         "-z".to_string(),
         "--untracked-files=all".to_string(),
     ]
+}
+
+/// `git status --porcelain=v1 -z --ignored` の引数（仕様 023 §3.8）。
+pub fn args_status_porcelain_ignored() -> Vec<String> {
+    vec![
+        "status".to_string(),
+        "--porcelain=v1".to_string(),
+        "-z".to_string(),
+        "--ignored".to_string(),
+    ]
+}
+
+/// `git log -z --max-count=<n> --format=%s refs/heads/<base_branch>..<head>` の引数。
+pub fn args_log_subjects(
+    base_branch: &str,
+    head: &str,
+    max_count: usize,
+) -> Result<Vec<String>, UiError> {
+    validate_branch_ref_name(base_branch)?;
+    validate_commit_hash(head)?;
+    Ok(vec![
+        "log".to_string(),
+        "-z".to_string(),
+        format!("--max-count={max_count}"),
+        "--format=%s".to_string(),
+        format!("refs/heads/{base_branch}..{head}"),
+    ])
+}
+
+/// `git log -z --format=%s` の出力を解析する。
+pub fn parse_log_subjects_z(output: &str) -> Vec<String> {
+    if output.is_empty() {
+        return Vec::new();
+    }
+    output
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `git merge-tree --write-tree --name-only --no-messages -z refs/heads/<base_branch> <head>` の引数。
+pub fn args_merge_tree_conflicts(base_branch: &str, head: &str) -> Result<Vec<String>, UiError> {
+    validate_branch_ref_name(base_branch)?;
+    validate_commit_hash(head)?;
+    Ok(vec![
+        "merge-tree".to_string(),
+        "--write-tree".to_string(),
+        "--name-only".to_string(),
+        "--no-messages".to_string(),
+        "-z".to_string(),
+        format!("refs/heads/{base_branch}"),
+        head.to_string(),
+    ])
+}
+
+/// `git merge-tree --write-tree --name-only --no-messages -z` の出力から衝突ファイル一覧を取り出す。
+/// 先頭要素はツリー OID のため飛ばし、空要素の手前までを重複なしで返す。
+pub fn parse_merge_tree_conflicts_z(output: &str) -> Vec<String> {
+    let mut parts = output.split('\0');
+    // 先頭の tree OID を読み飛ばす。
+    let _tree_oid = parts.next();
+    let mut conflicts = Vec::new();
+    for part in parts {
+        if part.is_empty() {
+            break;
+        }
+        if !conflicts.iter().any(|existing: &String| existing == part) {
+            conflicts.push(part.to_string());
+        }
+    }
+    conflicts
+}
+
+/// `git merge-base --is-ancestor HEAD <head>` の引数。
+pub fn args_merge_base_is_ancestor(head: &str) -> Result<Vec<String>, UiError> {
+    validate_commit_hash(head)?;
+    Ok(vec![
+        "merge-base".to_string(),
+        "--is-ancestor".to_string(),
+        "HEAD".to_string(),
+        head.to_string(),
+    ])
+}
+
+/// `git merge --ff-only <head>` の引数。
+pub fn args_merge_ff_only(head: &str) -> Result<Vec<String>, UiError> {
+    validate_commit_hash(head)?;
+    Ok(vec![
+        "merge".to_string(),
+        "--ff-only".to_string(),
+        head.to_string(),
+    ])
+}
+
+/// `git merge --no-ff --no-edit -m "Merge branch '<branch>'" <head>` の引数。
+pub fn args_merge_no_ff(branch: &str, head: &str) -> Result<Vec<String>, UiError> {
+    validate_branch_ref_name(branch)?;
+    validate_commit_hash(head)?;
+    Ok(vec![
+        "merge".to_string(),
+        "--no-ff".to_string(),
+        "--no-edit".to_string(),
+        "-m".to_string(),
+        format!("Merge branch '{branch}'"),
+        head.to_string(),
+    ])
+}
+
+/// `git merge --abort` の引数。
+pub fn args_merge_abort() -> Vec<String> {
+    vec!["merge".to_string(), "--abort".to_string()]
+}
+
+/// パスの末尾要素（ファイル名）が `.env` で始まるか判定する（大文字小文字を区別しない）。
+pub fn is_env_file_path(path: &str) -> bool {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    name.to_ascii_lowercase().starts_with(".env")
+}
+
+/// `git status --porcelain=v1 -z --ignored` の結果から `!!` の項目を抽出する。
+/// `.env` で始まるものを先頭に寄せ（安定順）、`limit` 件までに切り詰める。
+/// 戻り値は `(表示用一覧, 総件数)`。
+pub fn collect_ignored_paths(entries: &[GitStatusEntry], limit: usize) -> (Vec<String>, usize) {
+    let mut env_items = Vec::new();
+    let mut other_items = Vec::new();
+    for entry in entries {
+        if entry.status != "!!" {
+            continue;
+        }
+        if is_env_file_path(&entry.path) {
+            env_items.push(entry.path.clone());
+        } else {
+            other_items.push(entry.path.clone());
+        }
+    }
+    let total = env_items.len() + other_items.len();
+    env_items.extend(other_items);
+    env_items.truncate(limit);
+    (env_items, total)
 }
 
 /// `git rev-parse --verify HEAD` の引数。

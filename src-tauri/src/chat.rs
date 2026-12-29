@@ -180,6 +180,39 @@ impl Chats {
         registry.abort(key);
     }
 
+    /// 指定したプロジェクトで実行中または起動準備中のチャットがあるか返す。
+    pub fn is_project_active(&self, canonical_root: &str) -> bool {
+        let target = normalize_path_key(canonical_root);
+        let (lock, _) = &*self.0;
+        let Ok(registry) = lock.lock() else {
+            return true;
+        };
+        registry.active.keys().any(|(proj, _)| proj == &target)
+            || registry.starting.iter().any(|(proj, _)| proj == &target)
+    }
+
+    /// 指定したプロジェクトの全チャット会話・セッションを消去し、実行中・準備中のものを止める。
+    pub fn clear_project(&self, canonical_root: &str) {
+        let target = normalize_path_key(canonical_root);
+        let (lock, _) = &*self.0;
+        let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
+        registry.sessions.retain(|(proj, _), _| proj != &target);
+        let mut keys_to_abort = Vec::new();
+        for key in registry
+            .active
+            .keys()
+            .chain(registry.starting.iter())
+            .filter(|(proj, _)| proj == &target)
+        {
+            keys_to_abort.push(key.clone());
+        }
+        for key in keys_to_abort {
+            let gen = registry.generations.entry(key.clone()).or_insert(0);
+            *gen = gen.saturating_add(1);
+            registry.abort(&key);
+        }
+    }
+
     #[cfg(test)]
     fn record_session_for_test(&self, key: ChatKey, id: &str) {
         let (lock, _) = &*self.0;
@@ -785,5 +818,38 @@ mod tests {
             .err()
             .expect("closing must reject new sends");
         assert_eq!(err.code, ErrorCode::Busy);
+    }
+
+    #[test]
+    fn clear_project_removes_sessions_and_is_project_active_detects_starting_or_active() {
+        let chats = Chats::default();
+        let target = r"C:\hub\feat-a";
+        let other = r"C:\hub\main";
+        let key_claude = (normalize_path_key(target), ChatAgent::Claude);
+        let key_other = (normalize_path_key(other), ChatAgent::Claude);
+
+        chats.record_session_for_test(key_claude.clone(), "sess-feat");
+        chats.record_session_for_test(key_other.clone(), "sess-main");
+        assert!(!chats.is_project_active(target));
+
+        let reserved = ChatStartReservation::acquire(&chats, key_claude.clone()).unwrap();
+        assert!(chats.is_project_active(target));
+        assert!(!chats.is_project_active(other));
+
+        chats.clear_project(target);
+        assert_eq!(chats.session_for_test(&key_claude), None);
+        assert_eq!(
+            chats.session_for_test(&key_other).as_deref(),
+            Some("sess-main")
+        );
+        {
+            let mut registry = chats.0 .0.lock().unwrap();
+            assert_eq!(
+                registry.check_can_spawn(&key_claude).unwrap_err().code,
+                ErrorCode::Cancelled
+            );
+            reserved.reservation.release(&mut registry, &chats);
+        }
+        assert!(!chats.is_project_active(target));
     }
 }

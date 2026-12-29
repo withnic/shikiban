@@ -643,6 +643,57 @@ impl ProjectBusyTracker {
         })
     }
 
+    /// 2 つのプロジェクトに対する排他ロックを正規化キー順でまとめて取得する（デッドロック回避）。
+    pub fn try_acquire_pair(
+        self: &Arc<Self>,
+        dir_a: &str,
+        dir_b: &str,
+        op: ActiveOp,
+    ) -> Result<(BusyLease, BusyLease), UiError> {
+        let key_a = normalize_path_key(dir_a);
+        let key_b = normalize_path_key(dir_b);
+        if key_a == key_b {
+            return Err(UiError::new(
+                ErrorCode::PathInvalid,
+                "対象と基準ワークツリーが同じです",
+            ));
+        }
+        let (first_key, second_key) = if key_a < key_b {
+            (key_a, key_b)
+        } else {
+            (key_b, key_a)
+        };
+        let mut map = self.active.lock().map_err(|_| {
+            UiError::new(
+                ErrorCode::StorageFailed,
+                "操作状態ロックの取得に失敗しました",
+            )
+        })?;
+        for k in [&first_key, &second_key] {
+            if let Some(existing) = map.get(k) {
+                return Err(UiError::new(
+                    ErrorCode::Busy,
+                    format!(
+                        "このプロジェクトまたは基準ワークツリーでは別の操作（{}）を実行中です",
+                        existing.label()
+                    ),
+                ));
+            }
+        }
+        map.insert(first_key.clone(), op);
+        map.insert(second_key.clone(), op);
+        Ok((
+            BusyLease {
+                tracker: Arc::clone(self),
+                key: first_key,
+            },
+            BusyLease {
+                tracker: Arc::clone(self),
+                key: second_key,
+            },
+        ))
+    }
+
     pub fn active_op(&self, project_dir: &str) -> Option<ActiveOp> {
         let key = normalize_path_key(project_dir);
         self.active

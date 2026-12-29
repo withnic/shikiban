@@ -5,8 +5,12 @@ use shikiban_core::config::{
     AgentDef, Config, EditorDef, LauncherKind, Prompts, MAX_WORKSPACE_DIRS,
 };
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::git::{validate_branch_ref_name, GitStatusEntry};
-use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, PromptKind};
+use shikiban_core::git::{
+    collect_ignored_paths, validate_branch_ref_name, validate_commit_hash, GitStatusEntry,
+};
+use shikiban_core::launch::{
+    plan_agent, plan_agent_with_merge_branch, plan_editor, LaunchMode, Launcher, PromptKind,
+};
 use shikiban_core::path_policy::{
     find_parent_repo, join_child_path, normalize_path_key, resolve_project_dir,
     resolve_within_root, validate_local_absolute_path, validate_worktree_name, FsProbe,
@@ -181,10 +185,21 @@ pub async fn launch_agent(
             append_references_hint(&mut snapshot.prompts, prompt, &root);
         }
 
-        let result = execute_agent_launch(
+        let resolve_merge_base_branch = if prompt == Some(PromptKind::ResolveMerge) {
+            resolve_project_dir(&snapshot.selected, &OsFsProbe)
+                .ok()
+                .and_then(|root| {
+                    shikiban_infra::worktree::resolve_non_base_worktree_base_branch(&root)
+                })
+        } else {
+            None
+        };
+
+        let result = execute_agent_launch_with_merge_branch(
             &snapshot,
             dir.as_deref(),
             prompt,
+            resolve_merge_base_branch.as_deref(),
             &OsFsProbe,
             &resolve_executable,
             &OsLauncher,
@@ -409,10 +424,23 @@ fn append_references_hint(prompts: &mut Prompts, prompt: Option<PromptKind>, roo
     }
 }
 
+#[allow(dead_code)]
 fn execute_agent_launch(
     snapshot: &AgentLaunchSnapshot,
     dir: Option<&str>,
     prompt: Option<PromptKind>,
+    probe: &dyn FsProbe,
+    resolver: &dyn Fn(&str) -> CommandResult<String>,
+    launcher: &dyn Launcher,
+) -> CommandResult<LaunchResult> {
+    execute_agent_launch_with_merge_branch(snapshot, dir, prompt, None, probe, resolver, launcher)
+}
+
+fn execute_agent_launch_with_merge_branch(
+    snapshot: &AgentLaunchSnapshot,
+    dir: Option<&str>,
+    prompt: Option<PromptKind>,
+    resolve_merge_base_branch: Option<&str>,
     probe: &dyn FsProbe,
     resolver: &dyn Fn(&str) -> CommandResult<String>,
     launcher: &dyn Launcher,
@@ -439,16 +467,30 @@ fn execute_agent_launch(
     let resolved_program = resolver(head)?;
     let wt_available = launcher.is_wt_available();
 
-    let plan = plan_agent(
-        &snapshot.agent,
-        prompt,
-        &snapshot.prompts,
-        &resolved_program,
-        &project_root,
-        &cwd,
-        snapshot.launcher_kind,
-        wt_available,
-    )?;
+    let plan = if prompt == Some(PromptKind::ResolveMerge) {
+        plan_agent_with_merge_branch(
+            &snapshot.agent,
+            prompt,
+            &snapshot.prompts,
+            resolve_merge_base_branch,
+            &resolved_program,
+            &project_root,
+            &cwd,
+            snapshot.launcher_kind,
+            wt_available,
+        )?
+    } else {
+        plan_agent(
+            &snapshot.agent,
+            prompt,
+            &snapshot.prompts,
+            &resolved_program,
+            &project_root,
+            &cwd,
+            snapshot.launcher_kind,
+            wt_available,
+        )?
+    };
 
     launcher.launch(&plan)?;
 
@@ -1406,6 +1448,552 @@ pub async fn create_feature_worktree(
             &git_client,
             &git_path,
         )
+    })
+    .await
+}
+
+const MAX_MERGE_COMMIT_SUBJECTS: usize = 50;
+const MAX_REMOVAL_IGNORED_ITEMS: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorktreeMergePreview {
+    pub head: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub base_path: String,
+    pub commits: Vec<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergeWorktreeResult {
+    pub fast_forward: bool,
+    pub branch: String,
+    pub base_branch: String,
+    pub base_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorktreeRemovalPreview {
+    pub path: String,
+    pub branch: Option<String>,
+    pub ignored: Vec<String>,
+    pub ignored_total: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoveWorktreeResult {
+    pub projects: ProjectListResponse,
+    pub removed_path: String,
+    pub base_path: String,
+}
+
+fn ensure_no_active_processes(
+    paths: &[&str],
+    runs: &crate::runs::Runs,
+    chats: &crate::chat::Chats,
+    reifu_client: &ReifuClient,
+    reifu_path: &str,
+    probe: &dyn FsProbe,
+) -> CommandResult<()> {
+    for path in paths {
+        if runs.is_project_active(path) {
+            return Err(UiError::new(
+                ErrorCode::Busy,
+                "ランが実行中のため操作できません",
+            ));
+        }
+        if chats.is_project_active(path) {
+            return Err(UiError::new(
+                ErrorCode::Busy,
+                "AI チャットが応答中のため操作できません",
+            ));
+        }
+    }
+    let keys: Vec<String> = paths.iter().map(|p| normalize_path_key(p)).collect();
+    match reifu_client.ps(reifu_path) {
+        Ok(report) => {
+            for proc in report.processes {
+                let proc_key = resolve_project_dir(&proc.dir, probe)
+                    .ok()
+                    .map(|p| normalize_path_key(&p))
+                    .unwrap_or_else(|| normalize_path_key(&proc.dir));
+                if keys.iter().any(|k| k == &proc_key) {
+                    return Err(UiError::new(
+                        ErrorCode::Busy,
+                        "reifu のプロセスが実行中のため操作できません",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Err(err) if err.code == ErrorCode::ReifuNotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn preview_worktree_merge_on_disk(
+    target_canonical: &str,
+    git_client: &GitClient,
+    git_path: &str,
+) -> CommandResult<WorktreeMergePreview> {
+    let ctx = shikiban_infra::worktree::resolve_non_base_worktree_context(target_canonical)
+        .ok_or_else(|| {
+            UiError::new(
+                ErrorCode::PathInvalid,
+                "基準でないワークツリーを指定してください",
+            )
+        })?;
+    let branch = ctx.target.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "対象ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    let base_branch = ctx.base.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "基準ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    validate_branch_ref_name(&branch)?;
+    validate_branch_ref_name(&base_branch)?;
+
+    let head = git_client.head_commit_hash(git_path, &ctx.target.path)?;
+    let counts = git_client.rev_list_counts(git_path, &ctx.target.path, &base_branch)?;
+    let commits = git_client.log_subjects(
+        git_path,
+        &ctx.target.path,
+        &base_branch,
+        &head,
+        MAX_MERGE_COMMIT_SUBJECTS,
+    )?;
+    let conflicts =
+        git_client.merge_tree_conflicts(git_path, &ctx.base.path, &base_branch, &head)?;
+
+    Ok(WorktreeMergePreview {
+        head,
+        branch,
+        base_branch,
+        base_path: ctx.base.path,
+        commits,
+        ahead: counts.ahead,
+        behind: counts.behind,
+        conflicts,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_worktree_on_disk(
+    target_canonical: &str,
+    expected_head: &str,
+    git_client: &GitClient,
+    git_path: &str,
+    reifu_client: &ReifuClient,
+    reifu_path: &str,
+    runs: &crate::runs::Runs,
+    chats: &crate::chat::Chats,
+) -> CommandResult<MergeWorktreeResult> {
+    validate_commit_hash(expected_head)?;
+
+    let ctx = shikiban_infra::worktree::resolve_non_base_worktree_context(target_canonical)
+        .ok_or_else(|| {
+            UiError::new(
+                ErrorCode::PathInvalid,
+                "基準でないワークツリーを指定してください",
+            )
+        })?;
+    let branch = ctx.target.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "対象ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    let base_branch = ctx.base.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "基準ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    validate_branch_ref_name(&branch)?;
+    validate_branch_ref_name(&base_branch)?;
+
+    let (_lease_a, _lease_b) = reifu_client.busy_tracker().try_acquire_pair(
+        &ctx.target.path,
+        &ctx.base.path,
+        ActiveOp::SingleOp("git merge"),
+    )?;
+
+    ensure_no_active_processes(
+        &[&ctx.target.path, &ctx.base.path],
+        runs,
+        chats,
+        reifu_client,
+        reifu_path,
+        &OsFsProbe,
+    )?;
+
+    // 基準ワークツリーが基準ブランチを開いているか直前に再確認する。
+    let latest_base =
+        shikiban_infra::worktree::inspect_worktree(&ctx.base.path).ok_or_else(|| {
+            UiError::new(
+                ErrorCode::GitFailed,
+                "基準ワークツリーの情報を読み取れませんでした",
+            )
+        })?;
+    if latest_base.branch.as_deref() != Some(base_branch.as_str()) {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            format!("基準ワークツリーがブランチ '{base_branch}' を開いていません"),
+        ));
+    }
+
+    if !git_client
+        .status_porcelain(git_path, &ctx.target.path)?
+        .is_empty()
+    {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "対象ワークツリーに未コミットの変更があります",
+        ));
+    }
+    if !git_client
+        .status_porcelain(git_path, &ctx.base.path)?
+        .is_empty()
+    {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "基準ワークツリーに未コミットの変更があります",
+        ));
+    }
+
+    let current_head = git_client.head_commit_hash(git_path, &ctx.target.path)?;
+    if !current_head.eq_ignore_ascii_case(expected_head) {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "ブランチの先頭がプレビュー時から変わっています。確認し直してください",
+        ));
+    }
+
+    let counts = git_client.rev_list_counts(git_path, &ctx.target.path, &base_branch)?;
+    if counts.ahead == 0 {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "基準ブランチに取り込むコミットがありません",
+        ));
+    }
+
+    let fast_forward = git_client.is_ancestor(git_path, &ctx.base.path, expected_head)?;
+    let merge_res = if fast_forward {
+        git_client.merge_ff_only_with_lease(git_path, &ctx.base.path, expected_head, &_lease_a)
+    } else {
+        git_client.merge_no_ff_with_lease(
+            git_path,
+            &ctx.base.path,
+            &branch,
+            expected_head,
+            &_lease_a,
+        )
+    };
+
+    if let Err(err) = merge_res {
+        let merge_head_path = latest_base.git_dir.join("MERGE_HEAD");
+        if std::fs::symlink_metadata(&merge_head_path).is_ok() {
+            if let Err(abort_err) =
+                git_client.merge_abort_with_lease(git_path, &ctx.base.path, &_lease_a)
+            {
+                return Err(UiError::new(
+                    ErrorCode::GitFailed,
+                    format!(
+                        "マージに失敗し、元に戻すこと（git merge --abort）にも失敗しました: {}\n戻し失敗の理由: {}",
+                        err.message, abort_err.message
+                    ),
+                ));
+            }
+        }
+        return Err(err);
+    }
+
+    Ok(MergeWorktreeResult {
+        fast_forward,
+        branch,
+        base_branch,
+        base_path: ctx.base.path,
+    })
+}
+
+fn preview_worktree_removal_on_disk(
+    target_canonical: &str,
+    git_client: &GitClient,
+    git_path: &str,
+) -> CommandResult<WorktreeRemovalPreview> {
+    let ctx = shikiban_infra::worktree::resolve_non_base_worktree_context(target_canonical)
+        .ok_or_else(|| UiError::new(ErrorCode::PathInvalid, "基準ワークツリーは削除できません"))?;
+    let entries = git_client.status_porcelain_ignored(git_path, &ctx.target.path)?;
+    let (ignored, ignored_total) = collect_ignored_paths(&entries, MAX_REMOVAL_IGNORED_ITEMS);
+    Ok(WorktreeRemovalPreview {
+        path: ctx.target.path,
+        branch: ctx.target.branch,
+        ignored,
+        ignored_total,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remove_worktree_on_disk(
+    target_canonical: &str,
+    git_client: &GitClient,
+    git_path: &str,
+    reifu_client: &ReifuClient,
+    reifu_path: &str,
+    runs: &crate::runs::Runs,
+    chats: &crate::chat::Chats,
+) -> CommandResult<shikiban_infra::worktree::NonBaseWorktreeContext> {
+    let ctx = shikiban_infra::worktree::resolve_non_base_worktree_context(target_canonical)
+        .ok_or_else(|| UiError::new(ErrorCode::PathInvalid, "基準ワークツリーは削除できません"))?;
+    let base_branch = ctx.base.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "基準ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    let folder_name = std::path::Path::new(&ctx.target.path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            UiError::new(
+                ErrorCode::PathInvalid,
+                "削除対象のフォルダー名を取得できませんでした",
+            )
+        })?;
+
+    let (_lease_a, _lease_b) = reifu_client.busy_tracker().try_acquire_pair(
+        &ctx.target.path,
+        &ctx.base.path,
+        ActiveOp::SingleOp("reifu worktree remove"),
+    )?;
+
+    ensure_no_active_processes(
+        &[&ctx.target.path, &ctx.base.path],
+        runs,
+        chats,
+        reifu_client,
+        reifu_path,
+        &OsFsProbe,
+    )?;
+
+    if !git_client
+        .status_porcelain(git_path, &ctx.target.path)?
+        .is_empty()
+    {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "未コミットの変更があるため、ワークツリーを削除できません",
+        ));
+    }
+    let counts = git_client.rev_list_counts(git_path, &ctx.target.path, &base_branch)?;
+    if counts.ahead > 0 {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "基準ブランチに取り込んでいないコミットがあるため、削除できません",
+        ));
+    }
+
+    let dry_run_report = reifu_client.worktree_remove_with_lease(
+        reifu_path,
+        &ctx.base.path,
+        &folder_name,
+        true,
+        &_lease_a,
+    )?;
+    let dry_path_canon = OsFsProbe
+        .canonicalize(&dry_run_report.path)
+        .unwrap_or_else(|_| dry_run_report.path.clone());
+    if normalize_path_key(&dry_path_canon) != normalize_path_key(&ctx.target.path) {
+        return Err(UiError::new(
+            ErrorCode::ReifuFailed,
+            format!(
+                "削除の確認結果（path）が対象と一致しないため中止しました: {}",
+                dry_run_report.path
+            ),
+        ));
+    }
+    if dry_run_report.branch.as_deref() != ctx.target.branch.as_deref() {
+        return Err(UiError::new(
+            ErrorCode::ReifuFailed,
+            "削除の確認結果（branch）が対象と一致しないため中止しました",
+        ));
+    }
+
+    if let Err(err) = reifu_client.worktree_remove_with_lease(
+        reifu_path,
+        &ctx.base.path,
+        &folder_name,
+        false,
+        &_lease_a,
+    ) {
+        return Err(UiError::new(
+            err.code,
+            format!(
+                "{}\nこのフォルダーを開いているターミナルやエディターがあると削除できません。",
+                err.message
+            ),
+        ));
+    }
+
+    Ok(ctx)
+}
+
+fn cleanup_state_after_worktree_removal(
+    runtime: &mut AppRuntime,
+    ctx: &shikiban_infra::worktree::NonBaseWorktreeContext,
+    now: &str,
+) -> CommandResult<ProjectListResponse> {
+    let mut next_state = runtime.state.clone();
+    let target_key = normalize_path_key(&ctx.target.path);
+    let group_key = &ctx.target.group_key;
+    let was_registered = next_state
+        .projects
+        .iter()
+        .any(|p| normalize_path_key(&p.path) == target_key);
+    next_state
+        .projects
+        .retain(|p| normalize_path_key(&p.path) != target_key);
+
+    let has_other_registered_in_group = next_state.projects.iter().any(|p| {
+        shikiban_infra::worktree::inspect_worktree(&p.path)
+            .is_some_and(|info| &info.group_key == group_key)
+    });
+    if was_registered && !has_other_registered_in_group {
+        next_state.select_project(&ctx.base.path, now)?;
+    } else {
+        next_state.selected = Some(ctx.base.path.clone());
+    }
+
+    runtime.state_store.save(&next_state)?;
+    runtime.state = next_state;
+    Ok(build_list_response(runtime))
+}
+
+#[tauri::command]
+pub async fn preview_worktree_merge(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<WorktreeMergePreview> {
+    let (canonical, git_client, git_path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let known = known_project_paths(&guard);
+        let (_, canonical) = crate::overview::resolve_listed_project(&known, &project, &OsFsProbe)?;
+        (
+            canonical,
+            guard.git_client.clone(),
+            guard.config.general.git_path.clone(),
+        )
+    };
+    run_blocking(move || preview_worktree_merge_on_disk(&canonical, &git_client, &git_path)).await
+}
+
+#[tauri::command]
+pub async fn merge_worktree(
+    project: String,
+    expected_head: String,
+    app: AppHandle,
+) -> CommandResult<MergeWorktreeResult> {
+    use tauri::Manager;
+    validate_commit_hash(&expected_head)?;
+    run_blocking(move || {
+        let managed = app.state::<ManagedRuntime>();
+        let (canonical, git_client, git_path, reifu_client, reifu_path) = {
+            let guard = managed.0.lock().map_err(|_| lock_error())?;
+            let known = known_project_paths(&guard);
+            let (_, canonical) =
+                crate::overview::resolve_listed_project(&known, &project, &OsFsProbe)?;
+            (
+                canonical,
+                guard.git_client.clone(),
+                guard.config.general.git_path.clone(),
+                guard.reifu_client.clone(),
+                guard.config.general.reifu_path.clone(),
+            )
+        };
+        let runs = app.state::<crate::runs::Runs>();
+        let chats = app.state::<crate::chat::Chats>();
+        merge_worktree_on_disk(
+            &canonical,
+            &expected_head,
+            &git_client,
+            &git_path,
+            &reifu_client,
+            &reifu_path,
+            &runs,
+            &chats,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_worktree_removal(
+    project: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<WorktreeRemovalPreview> {
+    let (canonical, git_client, git_path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let known = known_project_paths(&guard);
+        let (_, canonical) = crate::overview::resolve_listed_project(&known, &project, &OsFsProbe)?;
+        (
+            canonical,
+            guard.git_client.clone(),
+            guard.config.general.git_path.clone(),
+        )
+    };
+    run_blocking(move || preview_worktree_removal_on_disk(&canonical, &git_client, &git_path)).await
+}
+
+#[tauri::command]
+pub async fn remove_worktree(
+    project: String,
+    app: AppHandle,
+) -> CommandResult<RemoveWorktreeResult> {
+    use tauri::Manager;
+    run_blocking(move || {
+        let managed = app.state::<ManagedRuntime>();
+        let (canonical, git_client, git_path, reifu_client, reifu_path) = {
+            let guard = managed.0.lock().map_err(|_| lock_error())?;
+            let known = known_project_paths(&guard);
+            let (_, canonical) =
+                crate::overview::resolve_listed_project(&known, &project, &OsFsProbe)?;
+            (
+                canonical,
+                guard.git_client.clone(),
+                guard.config.general.git_path.clone(),
+                guard.reifu_client.clone(),
+                guard.config.general.reifu_path.clone(),
+            )
+        };
+        let runs = app.state::<crate::runs::Runs>();
+        let chats = app.state::<crate::chat::Chats>();
+        let ctx = remove_worktree_on_disk(
+            &canonical,
+            &git_client,
+            &git_path,
+            &reifu_client,
+            &reifu_path,
+            &runs,
+            &chats,
+        )?;
+        chats.clear_project(&ctx.target.path);
+        let now = now_utc_rfc3339();
+        let mut guard = managed.0.lock().map_err(|_| lock_error())?;
+        let projects = cleanup_state_after_worktree_removal(&mut guard, &ctx, &now)?;
+        Ok(RemoveWorktreeResult {
+            projects,
+            removed_path: ctx.target.path,
+            base_path: ctx.base.path,
+        })
     })
     .await
 }
@@ -3070,5 +3658,483 @@ pub(crate) mod tests {
                 .code,
             ErrorCode::PathInvalid
         );
+    }
+
+    fn setup_bare_merge_fixture() -> (tempfile::TempDir, String, String, String) {
+        let tmp = tempdir().unwrap();
+        let hub = tmp.path().join("myhub");
+        let bare = hub.join(".bare");
+        let main_wt = hub.join("main");
+        let feat_wt = hub.join("feat-a");
+        fs::create_dir_all(&bare).unwrap();
+
+        run_isolated_git(&bare, &["init", "--bare"]);
+        run_isolated_git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        run_isolated_git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                main_wt.to_str().unwrap(),
+                "--orphan",
+                "-b",
+                "main",
+            ],
+        );
+        fs::write(main_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+        fs::write(main_wt.join("shared.txt"), "base line\n").unwrap();
+        fs::write(main_wt.join(".gitignore"), ".env\n.env.local\nbuild/\n").unwrap();
+        run_isolated_git(&main_wt, &["add", "-A"]);
+        run_isolated_git(&main_wt, &["commit", "-m", "initial commit"]);
+
+        run_isolated_git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat-a",
+                feat_wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        fs::write(feat_wt.join("feat.txt"), "feature\n").unwrap();
+        run_isolated_git(&feat_wt, &["add", "-A"]);
+        run_isolated_git(&feat_wt, &["commit", "-m", "add feature"]);
+
+        let main_canon = OsFsProbe.canonicalize(main_wt.to_str().unwrap()).unwrap();
+        let feat_canon = OsFsProbe.canonicalize(feat_wt.to_str().unwrap()).unwrap();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        (tmp, main_canon, feat_canon, git_exe)
+    }
+
+    #[test]
+    fn merge_fast_forward_and_cleanup_remove_worktree_end_to_end() {
+        let (tmp, main_canon, feat_canon, git_exe) = setup_bare_merge_fixture();
+        let git = isolated_git();
+        let reifu_exe = fake_reifu_executable();
+        let args_log = tmp.path().join("reifu_remove_args.jsonl");
+        let reifu_client = ReifuClient::new().with_extra_env(vec![
+            ("FAKE_REIFU_GIT_PATH".into(), git_exe.clone()),
+            (
+                "FAKE_REIFU_ARGS_LOG_FILE".into(),
+                args_log.to_str().unwrap().into(),
+            ),
+        ]);
+        let runs = crate::runs::Runs::default();
+        let chats = crate::chat::Chats::default();
+
+        // Ignored files preview puts .env* first and never reads contents.
+        let secret_marker = "TOP_SECRET_VALUE_SHOULD_NOT_BE_READ";
+        fs::write(std::path::Path::new(&feat_canon).join("build-tmp"), "x").unwrap();
+        fs::create_dir_all(std::path::Path::new(&feat_canon).join("build")).unwrap();
+        fs::write(
+            std::path::Path::new(&feat_canon)
+                .join("build")
+                .join("out.bin"),
+            "x",
+        )
+        .unwrap();
+        fs::write(
+            std::path::Path::new(&feat_canon).join(".env"),
+            secret_marker,
+        )
+        .unwrap();
+        fs::write(
+            std::path::Path::new(&feat_canon).join(".env.local"),
+            secret_marker,
+        )
+        .unwrap();
+        fs::remove_file(std::path::Path::new(&feat_canon).join("build-tmp")).unwrap();
+
+        let rm_preview = preview_worktree_removal_on_disk(&feat_canon, &git, &git_exe).unwrap();
+        assert_eq!(rm_preview.ignored_total, 3);
+        assert_eq!(rm_preview.ignored[0], ".env");
+        assert_eq!(rm_preview.ignored[1], ".env.local");
+        assert_eq!(rm_preview.ignored[2], "build/");
+        let serialized_preview = serde_json::to_string(&rm_preview).unwrap();
+        assert!(!serialized_preview.contains(secret_marker));
+
+        // Base worktree cannot be previewed or removed.
+        assert_eq!(
+            preview_worktree_removal_on_disk(&main_canon, &git, &git_exe)
+                .unwrap_err()
+                .code,
+            ErrorCode::PathInvalid
+        );
+        assert_eq!(
+            remove_worktree_on_disk(
+                &main_canon,
+                &git,
+                &git_exe,
+                &reifu_client,
+                reifu_exe,
+                &runs,
+                &chats
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::PathInvalid
+        );
+
+        // Unmerged worktree cannot be removed.
+        assert_eq!(
+            remove_worktree_on_disk(
+                &feat_canon,
+                &git,
+                &git_exe,
+                &reifu_client,
+                reifu_exe,
+                &runs,
+                &chats
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::GitFailed
+        );
+
+        // Preview merge -> fast-forward merge.
+        let preview = preview_worktree_merge_on_disk(&feat_canon, &git, &git_exe).unwrap();
+        assert_eq!(preview.branch, "feat-a");
+        assert_eq!(preview.base_branch, "main");
+        assert_eq!(preview.ahead, 1);
+        assert_eq!(preview.behind, 0);
+        assert_eq!(preview.commits, vec!["add feature"]);
+        assert!(preview.conflicts.is_empty());
+
+        let merged = merge_worktree_on_disk(
+            &feat_canon,
+            &preview.head,
+            &git,
+            &git_exe,
+            &reifu_client,
+            reifu_exe,
+            &runs,
+            &chats,
+        )
+        .unwrap();
+        assert!(merged.fast_forward);
+        assert_eq!(
+            git.head_commit_hash(&git_exe, &main_canon).unwrap(),
+            preview.head
+        );
+
+        // Register only feat-a, then remove it -> base gets registered & selected, chat cleared.
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        add_project_in_runtime(&mut runtime, &feat_canon, "2026-12-29T00:00:00Z").unwrap();
+        let ctx = remove_worktree_on_disk(
+            &feat_canon,
+            &git,
+            &git_exe,
+            &reifu_client,
+            reifu_exe,
+            &runs,
+            &chats,
+        )
+        .unwrap();
+        assert!(!std::path::Path::new(&feat_canon).exists());
+        let logged: Vec<Vec<String>> = fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let remove_calls: Vec<&Vec<String>> = logged
+            .iter()
+            .filter(|args| args.first().map(String::as_str) == Some("worktree"))
+            .collect();
+        assert_eq!(remove_calls.len(), 2);
+        assert!(remove_calls[0].contains(&"--dry-run".to_string()));
+        assert!(!remove_calls[1].contains(&"--dry-run".to_string()));
+        for call in remove_calls {
+            assert!(!call.iter().any(|a| a == "--force" || a == "-force"));
+        }
+
+        let updated =
+            cleanup_state_after_worktree_removal(&mut runtime, &ctx, "2026-12-29T01:00:00Z")
+                .unwrap();
+        assert_eq!(
+            updated.selected.as_deref().map(normalize_path_key),
+            Some(normalize_path_key(&main_canon))
+        );
+        assert!(runtime
+            .state
+            .projects
+            .iter()
+            .any(|p| normalize_path_key(&p.path) == normalize_path_key(&main_canon)));
+        assert!(!runtime
+            .state
+            .projects
+            .iter()
+            .any(|p| normalize_path_key(&p.path) == normalize_path_key(&feat_canon)));
+    }
+
+    #[test]
+    fn merge_no_ff_conflict_stale_head_dirty_and_hook_abort() {
+        let (_tmp, main_canon, feat_canon, git_exe) = setup_bare_merge_fixture();
+        let git = isolated_git();
+        let reifu_exe = fake_reifu_executable();
+        let reifu_client = ReifuClient::new()
+            .with_extra_env(vec![("FAKE_REIFU_GIT_PATH".into(), git_exe.clone())]);
+        let runs = crate::runs::Runs::default();
+        let chats = crate::chat::Chats::default();
+
+        // Advance main non-conflictingly -> no-ff merge commit.
+        fs::write(std::path::Path::new(&main_canon).join("main.txt"), "main\n").unwrap();
+        run_isolated_git(std::path::Path::new(&main_canon), &["add", "-A"]);
+        run_isolated_git(
+            std::path::Path::new(&main_canon),
+            &["commit", "-m", "main change"],
+        );
+
+        let preview = preview_worktree_merge_on_disk(&feat_canon, &git, &git_exe).unwrap();
+        assert_eq!(preview.behind, 1);
+        assert!(preview.conflicts.is_empty());
+
+        // Stale expected_head rejected.
+        let fake_head = "0".repeat(40);
+        assert_eq!(
+            merge_worktree_on_disk(
+                &feat_canon,
+                &fake_head,
+                &git,
+                &git_exe,
+                &reifu_client,
+                reifu_exe,
+                &runs,
+                &chats,
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::GitFailed
+        );
+
+        // Dirty base rejected.
+        let dirty_file = std::path::Path::new(&main_canon).join("dirty.txt");
+        fs::write(&dirty_file, "dirty").unwrap();
+        assert_eq!(
+            merge_worktree_on_disk(
+                &feat_canon,
+                &preview.head,
+                &git,
+                &git_exe,
+                &reifu_client,
+                reifu_exe,
+                &runs,
+                &chats,
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::GitFailed
+        );
+        fs::remove_file(&dirty_file).unwrap();
+
+        // Running reifu ps rejected.
+        let busy_ps = serde_json::json!({
+            "processes": [{
+                "id": "1",
+                "pid": 100,
+                "command": "run",
+                "dir": feat_canon,
+                "options": [],
+                "progress": "1/1 01_a (implement)",
+                "started_at": "2026-12-29T00:00:00Z",
+                "elapsed_ms": 100,
+                "canceling": false
+            }]
+        })
+        .to_string();
+        let busy_client = ReifuClient::new().with_extra_env(vec![
+            ("FAKE_REIFU_PS_JSON".into(), busy_ps),
+            ("FAKE_REIFU_GIT_PATH".into(), git_exe.clone()),
+        ]);
+        assert_eq!(
+            merge_worktree_on_disk(
+                &feat_canon,
+                &preview.head,
+                &git,
+                &git_exe,
+                &busy_client,
+                reifu_exe,
+                &runs,
+                &chats,
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Busy
+        );
+
+        // Failing pre-merge-commit hook triggers merge --abort and leaves HEAD/worktree clean.
+        let base_info = shikiban_infra::worktree::inspect_worktree(&main_canon).unwrap();
+        let hooks_dir = base_info.common_dir.join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let hook_path = hooks_dir.join("pre-merge-commit");
+        fs::write(&hook_path, "#!/bin/sh\necho hook blocked >&2\nexit 1\n").unwrap();
+        let head_before_hook = git.head_commit_hash(&git_exe, &main_canon).unwrap();
+        let hook_err = merge_worktree_on_disk(
+            &feat_canon,
+            &preview.head,
+            &git,
+            &git_exe,
+            &reifu_client,
+            reifu_exe,
+            &runs,
+            &chats,
+        )
+        .unwrap_err();
+        assert_eq!(hook_err.code, ErrorCode::GitFailed);
+        assert!(!base_info.git_dir.join("MERGE_HEAD").exists());
+        assert_eq!(
+            git.head_commit_hash(&git_exe, &main_canon).unwrap(),
+            head_before_hook
+        );
+        assert!(git
+            .status_porcelain(&git_exe, &main_canon)
+            .unwrap()
+            .is_empty());
+        fs::remove_file(&hook_path).unwrap();
+
+        // Remove hook -> no-ff merge succeeds with expected commit message.
+        let merged = merge_worktree_on_disk(
+            &feat_canon,
+            &preview.head,
+            &git,
+            &git_exe,
+            &reifu_client,
+            reifu_exe,
+            &runs,
+            &chats,
+        )
+        .unwrap();
+        assert!(!merged.fast_forward);
+        let msg_out = std::process::Command::new(&git_exe)
+            .current_dir(&main_canon)
+            .args(["log", "-1", "--format=%s"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&msg_out.stdout).trim(),
+            "Merge branch 'feat-a'"
+        );
+    }
+
+    #[test]
+    fn merge_conflict_preview_does_not_modify_base_worktree() {
+        let (_tmp, main_canon, feat_canon, git_exe) = setup_bare_merge_fixture();
+        let git = isolated_git();
+        fs::write(
+            std::path::Path::new(&main_canon).join("shared.txt"),
+            "main edit\n",
+        )
+        .unwrap();
+        run_isolated_git(std::path::Path::new(&main_canon), &["add", "-A"]);
+        run_isolated_git(
+            std::path::Path::new(&main_canon),
+            &["commit", "-m", "main conflict"],
+        );
+        fs::write(
+            std::path::Path::new(&feat_canon).join("shared.txt"),
+            "feat edit\n",
+        )
+        .unwrap();
+        run_isolated_git(std::path::Path::new(&feat_canon), &["add", "-A"]);
+        run_isolated_git(
+            std::path::Path::new(&feat_canon),
+            &["commit", "-m", "feat conflict"],
+        );
+
+        let main_head_before = git.head_commit_hash(&git_exe, &main_canon).unwrap();
+        let preview = preview_worktree_merge_on_disk(&feat_canon, &git, &git_exe).unwrap();
+        assert_eq!(preview.conflicts, vec!["shared.txt"]);
+        assert_eq!(
+            git.head_commit_hash(&git_exe, &main_canon).unwrap(),
+            main_head_before
+        );
+        assert!(git
+            .status_porcelain(&git_exe, &main_canon)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fs::read_to_string(std::path::Path::new(&main_canon).join("shared.txt")).unwrap(),
+            "main edit\n"
+        );
+    }
+
+    #[test]
+    fn remove_worktree_aborts_when_dry_run_path_or_branch_mismatches() {
+        let (tmp, main_canon, feat_canon, git_exe) = setup_bare_merge_fixture();
+        let git = isolated_git();
+        let reifu_exe = fake_reifu_executable();
+        let runs = crate::runs::Runs::default();
+        let chats = crate::chat::Chats::default();
+
+        // Fast-forward merge so ahead == 0
+        let preview = preview_worktree_merge_on_disk(&feat_canon, &git, &git_exe).unwrap();
+        let ok_client = ReifuClient::new()
+            .with_extra_env(vec![("FAKE_REIFU_GIT_PATH".into(), git_exe.clone())]);
+        merge_worktree_on_disk(
+            &feat_canon,
+            &preview.head,
+            &git,
+            &git_exe,
+            &ok_client,
+            reifu_exe,
+            &runs,
+            &chats,
+        )
+        .unwrap();
+
+        for (mode, log_name) in [
+            ("wrong_path", "wrong_path.jsonl"),
+            ("wrong_branch", "wrong_branch.jsonl"),
+        ] {
+            let args_log = tmp.path().join(log_name);
+            let bad_client = ReifuClient::new().with_extra_env(vec![
+                ("FAKE_REIFU_GIT_PATH".into(), git_exe.clone()),
+                ("FAKE_REIFU_WORKTREE_REMOVE".into(), mode.into()),
+                (
+                    "FAKE_REIFU_ARGS_LOG_FILE".into(),
+                    args_log.to_str().unwrap().into(),
+                ),
+            ]);
+            let err = remove_worktree_on_disk(
+                &feat_canon,
+                &git,
+                &git_exe,
+                &bad_client,
+                reifu_exe,
+                &runs,
+                &chats,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ReifuFailed);
+            assert!(std::path::Path::new(&feat_canon).exists());
+            let calls: Vec<Vec<String>> = fs::read_to_string(&args_log)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .filter(|args: &Vec<String>| args.first().map(String::as_str) == Some("worktree"))
+                .collect();
+            assert_eq!(calls.len(), 1, "must stop after dry-run on {mode}");
+            assert!(calls[0].contains(&"--dry-run".to_string()));
+        }
+
+        // Dirty worktree rejected
+        fs::write(std::path::Path::new(&feat_canon).join("dirty.txt"), "x").unwrap();
+        assert_eq!(
+            remove_worktree_on_disk(
+                &feat_canon,
+                &git,
+                &git_exe,
+                &ok_client,
+                reifu_exe,
+                &runs,
+                &chats
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::GitFailed
+        );
+        // Base worktree still exists untouched
+        assert!(std::path::Path::new(&main_canon).exists());
     }
 }

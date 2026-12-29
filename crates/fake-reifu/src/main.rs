@@ -742,7 +742,193 @@ fn strip_verbatim_prefix(path: &std::path::Path) -> String {
 }
 
 fn handle_worktree(args: &[String], scenario: &str) -> ExitCode {
-    if args.get(1).map(String::as_str) != Some("add") || !has_flag(args, "--json") {
+    match args.get(1).map(String::as_str) {
+        Some("add") => handle_worktree_add(args, scenario),
+        Some("remove") => handle_worktree_remove(args, scenario),
+        _ => {
+            eprintln!("expected worktree <add|remove> --json ...");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn handle_worktree_remove(args: &[String], scenario: &str) -> ExitCode {
+    if !has_flag(args, "--json") {
+        eprintln!("expected worktree remove --json [--delete-branch] [--dry-run] <name>");
+        return ExitCode::from(1);
+    }
+    if has_flag(args, "--force") || has_flag(args, "-force") {
+        eprintln!("error: --force is not allowed");
+        return ExitCode::from(1);
+    }
+    let dry_run = has_flag(args, "--dry-run") || has_flag(args, "-dry-run");
+    let delete_branch = has_flag(args, "--delete-branch") || has_flag(args, "-delete-branch");
+    let name = args[2..]
+        .iter()
+        .rfind(|arg| !arg.starts_with('-'))
+        .map(String::as_str);
+    let Some(name) = name else {
+        eprintln!("missing worktree <name>");
+        return ExitCode::from(1);
+    };
+
+    let mode = env::var("FAKE_REIFU_WORKTREE_REMOVE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| scenario.to_string());
+
+    if mode == "fail" {
+        eprintln!("error: failed to remove worktree");
+        eprintln!("detail: folder is locked or busy");
+        return ExitCode::from(1);
+    }
+    if mode == "wrong_path" {
+        let wrong_path = env::var("FAKE_REIFU_WORKTREE_WRONG_PATH")
+            .unwrap_or_else(|_| r"C:\unrelated\folder".to_string());
+        println!(
+            "{}",
+            json!({
+                "path": wrong_path,
+                "branch": name,
+                "dry_run": dry_run,
+                "branch_deleted": false
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    if mode == "wrong_branch" {
+        let wrong_branch = env::var("FAKE_REIFU_WORKTREE_WRONG_BRANCH")
+            .unwrap_or_else(|_| "wrong-branch".to_string());
+        let Ok(cwd) = env::current_dir() else {
+            eprintln!("cannot determine current directory");
+            return ExitCode::from(1);
+        };
+        let target = cwd
+            .parent()
+            .map(|p| {
+                let direct = p.join(name);
+                if direct.exists() {
+                    direct
+                } else {
+                    p.join("worktrees").join(name)
+                }
+            })
+            .unwrap_or_else(|| cwd.join(name));
+        let canon = fs::canonicalize(&target)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| target.to_string_lossy().into_owned());
+        println!(
+            "{}",
+            json!({
+                "path": canon,
+                "branch": wrong_branch,
+                "dry_run": dry_run,
+                "branch_deleted": false
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let Ok(cwd) = env::current_dir() else {
+        eprintln!("cannot determine current directory");
+        return ExitCode::from(1);
+    };
+    let Some(parent) = cwd.parent() else {
+        eprintln!("cannot determine parent directory");
+        return ExitCode::from(1);
+    };
+    let direct = parent.join(name);
+    let nested = parent.join("worktrees").join(name);
+    let dest = if direct.exists() {
+        direct
+    } else if nested.exists() {
+        nested
+    } else {
+        eprintln!("worktree not found: {name}");
+        return ExitCode::from(1);
+    };
+    let canon_dest = fs::canonicalize(&dest)
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or_else(|_| dest.to_string_lossy().into_owned());
+    let git_exe = env::var("FAKE_REIFU_GIT_PATH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "git".to_string());
+
+    let branch = std::process::Command::new(&git_exe)
+        .args(["-C", &canon_dest, "symbolic-ref", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if dry_run {
+        println!(
+            "{}",
+            json!({
+                "path": canon_dest,
+                "branch": branch,
+                "dry_run": true,
+                "branch_deleted": false
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let rm_out = std::process::Command::new(&git_exe)
+        .current_dir(&cwd)
+        .args(["worktree", "remove", &canon_dest])
+        .output();
+    match rm_out {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            eprintln!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            return ExitCode::from(1);
+        }
+        Err(err) => {
+            eprintln!("failed to run git worktree remove: {err}");
+            return ExitCode::from(1);
+        }
+    }
+
+    let mut branch_deleted = false;
+    if delete_branch {
+        if let Some(ref b) = branch {
+            let br_out = std::process::Command::new(&git_exe)
+                .current_dir(&cwd)
+                .args(["branch", "-d", b])
+                .output();
+            match br_out {
+                Ok(out) if out.status.success() => {
+                    branch_deleted = true;
+                }
+                Ok(out) => {
+                    eprintln!("{}", String::from_utf8_lossy(&out.stderr).trim());
+                    return ExitCode::from(1);
+                }
+                Err(err) => {
+                    eprintln!("failed to run git branch -d: {err}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    }
+
+    println!(
+        "{}",
+        json!({
+            "path": canon_dest,
+            "branch": branch,
+            "dry_run": false,
+            "branch_deleted": branch_deleted
+        })
+    );
+    ExitCode::SUCCESS
+}
+
+fn handle_worktree_add(args: &[String], scenario: &str) -> ExitCode {
+    if !has_flag(args, "--json") {
         eprintln!("expected worktree add --json --from <ref> <name>");
         return ExitCode::from(1);
     }

@@ -430,9 +430,15 @@ pub fn enrich_project_list(
     items
 }
 
-/// 対象ワークツリーが「基準でないワークツリー」であり、基準ブランチ名を読める場合にそのブランチ名を返す。
-/// 基準ワークツリー自身・非 git・基準が切り離された HEAD の場合は `None`。
-pub fn resolve_non_base_worktree_base_branch(project_path: &str) -> Option<String> {
+/// 基準でないワークツリーと、同じグループの基準ワークツリーの組。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonBaseWorktreeContext {
+    pub target: WorktreeInfo,
+    pub base: WorktreeInfo,
+}
+
+/// 対象ワークツリーが「基準でないワークツリー」のときに、自身と基準ワークツリーの情報を返す。
+pub fn resolve_non_base_worktree_context(project_path: &str) -> Option<NonBaseWorktreeContext> {
     let self_info = inspect_worktree(project_path)?;
     let self_key = normalize_path_key(&self_info.path);
     let mut members = discover_group_worktrees(&self_info.common_dir);
@@ -440,15 +446,24 @@ pub fn resolve_non_base_worktree_base_branch(project_path: &str) -> Option<Strin
         .iter()
         .any(|m| normalize_path_key(&m.path) == self_key)
     {
-        members.push(self_info);
+        members.push(self_info.clone());
     }
     let refs: Vec<&WorktreeInfo> = members.iter().collect();
     let base_key = select_base_worktree_key(&refs)?;
     if base_key == self_key {
         return None;
     }
-    members
+    let base = members
         .into_iter()
-        .find(|m| normalize_path_key(&m.path) == base_key)
-        .and_then(|m| m.branch)
+        .find(|m| normalize_path_key(&m.path) == base_key)?;
+    Some(NonBaseWorktreeContext {
+        target: self_info,
+        base,
+    })
+}
+
+/// 対象ワークツリーが「基準でないワークツリー」であり、基準ブランチ名を読める場合にそのブランチ名を返す。
+/// 基準ワークツリー自身・非 git・基準が切り離された HEAD の場合は `None`。
+pub fn resolve_non_base_worktree_base_branch(project_path: &str) -> Option<String> {
+    resolve_non_base_worktree_context(project_path).and_then(|ctx| ctx.base.branch)
 }

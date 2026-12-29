@@ -2214,3 +2214,78 @@ body {
     box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
   }
 }
+
+.worktree-actions-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.worktree-action-item {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.worktree-action-reason {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.worktree-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+.worktree-dialog-body h3 {
+  margin: 6px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.worktree-dialog-intro {
+  margin: 0;
+  font-weight: 600;
+}
+
+.worktree-dialog-meta,
+.worktree-dialog-note {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.worktree-warning {
+  margin: 4px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--warn-border);
+  background-color: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+.worktree-dialog-list {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 200px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.worktree-conflict-list li {
+  color: var(--danger-text);
+}
+
+.worktree-env-item {
+  color: var(--warn-text);
+  font-weight: 700;
+}

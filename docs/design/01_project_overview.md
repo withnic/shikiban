@@ -20,7 +20,7 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
 3. **Phase 0**: エージェント（Claude / Codex / Antigravity / Gemini。Gemini は API キー利用者向けで、設定で有効にした場合に選択可能）を選んで「Phase 0 開始」を押す。Windows Terminal の新しいタブで、プロジェクトを作業ディレクトリとしてエージェントが対話モードで起動する。起動時には「`prompts/phase0.md` を読んで従う」という最初の指示を渡すので、コピペはいらない。ユーザーはそのターミナルで設計の対話をする。
 4. **設計のコミット**: 対話が終わったらアプリに戻る。`prompts/phases/` にフェーズができていれば「設計をコミット」が有効になり、コミットされるファイルの一覧を確認してから `git add -A` と `git commit` を実行する。
 5. **run**: 実装担当・レビュー担当・オプションを選んで「run 開始」を押す。`reifu run --stream-json` の進み具合（フェーズ i / N・ステップ・経過時間・ログの末尾）がアプリに表示され、中止もできる。別のプロジェクトを選んでも続き、アプリの終了時は中止の確認が出る。
-6. **その後**: 「機能追加を始める」で `prompts/add_feature.md` の対話を同じように始め、そのあと 4・5 を繰り返す。`status` / `sync` / `link` は reifu パネルからいつでも実行できる。「エディターで開く」で Zed / VS Code / GoLand を開ける。設定の「詳細を表示する」をオンにすると出るファイルツリーで、フォルダーを右クリックすると、そのフォルダーでエージェントを起動できる。
+6. **その後**: 「機能追加を始める」で `prompts/add_feature.md` の対話を同じように始め（基準ワークツリーや単一グループでは新しいワークツリーを作ってから始めることもできる）、そのあと 4・5 を繰り返す。基準でないワークツリーは中央の列から基準ブランチへのマージ（衝突時は AI に解消を頼む対話の起動）と、取り込み済みのワークツリーの片付けを行える。`status` / `sync` / `link` は reifu パネルからいつでも実行できる。「エディターで開く」で Zed / VS Code / GoLand を開ける。設定の「詳細を表示する」をオンにすると出るファイルツリーで、フォルダーを右クリックすると、そのフォルダーでエージェントを起動できる。
 
 ## 3. スコープ定義
 
@@ -59,7 +59,7 @@ shikiban（式盤）は、兄弟プロジェクト [reifu](https://github.com/wi
   * 最初の指示（プロンプト）は設定にある固定の文字列だけを渡し、画面で入力された自由な文字列はコマンドラインに入れない。AI チャットの本文は標準入力だけで渡す（仕様 022）。
   * エージェントの作業ディレクトリとツリーは、実在するローカルディレクトリの絶対パスで、プロジェクトの内側であることを正規化したうえで確かめる（シンボリックリンク・ジャンクションでの脱出を拒否）。例外はセットアップ画面の「ターミナルで起動」ボタンだけで、作業ディレクトリを `%USERPROFILE%` に固定し、最初の指示を渡さない（UI からパスを受け取らない）。
   * `reifu new` / `init` / `sync` と設計のコミットは、変更の内容（dry-run・コミット対象の一覧・reifu の警告）を表示してユーザーが確認したあとにだけ実行する。
-  * Git の操作は `init` / `status` / `add` / `commit` と、セットアップ時の `config --global --get` / `config --global`（`user.name`・`user.email` のみ）に限る。`push` / `reset` などは実行しない。
+  * Git の操作は `init` / `status`（`--ignored` を含む） / `rev-parse` / `rev-list` / `show-ref` / `log` / `merge-tree` / `merge-base` / `merge`（`--ff-only` / `--no-ff` / `--abort`） / `add` / `commit` と、セットアップ時の `config --global --get` / `config --global`（`user.name`・`user.email` のみ）に限る。`push` / `reset` / `clean` / `branch -D` などは実行しない。
   * テレメトリなし。shikiban の外部通信は GitHub Releases からの reifu 導入・旧版更新と shikiban の更新確認・取得に限る。reifu の取得は許可ホスト限定・SHA-256 照合付き、shikiban は同梱の公開鍵でインストーラーを検証する（エージェントや reifu・winget・npm 自体の通信は除く）。
 * **配布・実行形態**: Tauri 2 のビルドで作る `shikiban.exe` と NSIS インストーラー。設定は `%APPDATA%\shikiban\config.toml`、状態は `%APPDATA%\shikiban\state.json`。
 * **完了条件（受け入れ基準）**: 詳細なチェックリストは `docs/specs/001_initial_mvp.md` を正本とする。

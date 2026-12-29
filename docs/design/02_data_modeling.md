@@ -10,7 +10,7 @@
 | 登録済みプロジェクト | `state.json` の `projects` にあるもの。「New」「reifu を導入」「フォルダーを追加」で登録され、「一覧から外す」で登録だけ消える |
 | ワークスペースフォルダー | 設定の `workspace_dirs`。直下（1 階層だけ）で `.reifu.jsonc` を持つフォルダーと、bare 構成の `<hub>`（直下に `.reifu.jsonc` がなく `.bare` フォルダーを持つ）の `<hub>/*`・`<hub>/worktrees/*` のうち `.git` ファイルと `.reifu.jsonc` の両方を持つフォルダーを一覧に自動で出す（リンク・ジャンクションは辿らない）。表示名は bare 配下なら `<hub 名> / <フォルダー名>`。「フォルダーを追加」で `<hub>` を選ぶと `main` → `master` → 最初に見つかったワークツリーを登録する（仕様 022）。New の作る場所の候補にもなる |
 | エージェント定義（`AgentDef`） | 対話を始められる AI エージェント 1 種類。`id`・表示名・コマンド配列・最初の指示の渡し方（`prompt_args`）。内蔵は `claude` / `codex` / `antigravity` / `gemini`。Gemini の既定は無効 |
-| 最初の指示（`prompt`） | 対話の開始時にエージェントへ渡す固定の文字列。設定の `[prompts]` にある `phase0` / `add_feature` / `investigate` のいずれか。プロンプトファイルの中身ではなく「このファイルを読んで従って」という短い指示 |
+| 最初の指示（`prompt`） | 対話の開始時にエージェントへ渡す固定の文字列。設定の `[prompts]` にある `phase0` / `add_feature` / `investigate`、または衝突解消用の固定指示 `resolve_merge` のいずれか。プロンプトファイルの中身ではなく「このファイルを読んで従って」などの短い指示 |
 | エディター定義（`EditorDef`） | 「エディターで開く」の対象 1 種類。`id`・表示名・コマンド配列（最後にプロジェクトのパスを足して起動）。内蔵は `zed` / `vscode` / `goland` |
 | 起動先（`Launcher`） | エージェントを動かす場所。`windows_terminal`（新規タブ）と、その代わりの `console`（新しいコンソールウィンドウ） |
 | 段階（`Stage`） | プロジェクトの進み具合。§4.2 の規則で `status` と Git の状態から決める |
@@ -147,6 +147,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `sync <dir> [--dry-run] --json`: `SyncReport`（`dry_run`, `changed_paths[]`, `warnings[]`, `targets{}`）
 * `link <dir> [--check | --force] --json`: `LinkCommandReport`（`has_issues`, `links[]`）。`--check` の Exit 3 は「問題あり」として正常に読む
 * `worktree add --json --from <ref> <name>`: `WorktreeAddReport`（`path`, `branch?`, `linked`, `synced`）。リンク段階で終了コード 1 を返すことがあるため、作成結果の `path` が同じグループの仲間と確認できた場合は作成を成功扱いし、`linked: false` かつ新しいワークツリーがクリーンなときに限り `link --force` と `sync` をやり直す（仕様 023 §3.6）
+* `worktree remove --json --delete-branch [--dry-run] <name>`: `WorktreeRemoveReport`（`path`, `branch?`, `dry_run`, `branch_deleted`）。先に `--dry-run` で `path` と `branch` が対象と一致することを確かめてから本実行する。`--force` は付けない（仕様 023 §3.8）
 * `run <dir> ... --stream-json`: `schema_version: 1` の `RunEvent`。`schema_version` が 1 以外なら読むのをやめ、ランを「非対応の形式」として中止する
 
 ### 2.4 Git の出力（読み取る型）
@@ -155,6 +156,10 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `git rev-parse --verify HEAD`: コミットが 1 つでもあるか（段階の判定で使う）。
 * `git rev-list --left-right --count refs/heads/<base_branch>...HEAD`: 基準でないワークツリーにおける基準ブランチとの差（`behind` / `ahead`）。`get_project_overview` の `worktree` フィールドに載せる（仕様 023 §3.5）。失敗しても概要全体は失敗にせず `worktree` を `null` にする。
 * `git show-ref --verify --quiet refs/heads/<branch>`: 機能追加ワークツリー作成時のローカルブランチ重複チェック（`GitOp::ShowRefBranch`、仕様 023 §3.6）。
+* `git log -z --max-count=50 --format=%s refs/heads/<base_branch>..<head>`: マージ確認ダイアログで表示するコミット件名一覧（最大 50 件、仕様 023 §3.7）。
+* `git merge-tree --write-tree --name-only --no-messages -z refs/heads/<base_branch> <head>`: 作業ツリーを変えない衝突ファイル検出（仕様 023 §3.7）。
+* `git merge-base --is-ancestor HEAD <head>` / `git merge --ff-only <head>` / `git merge --no-ff --no-edit -m "Merge branch '<branch>'" <head>` / `git merge --abort`: 検査済みコミットハッシュ（40 または 64 桁の 16 進）を使ったマージと失敗時（`MERGE_HEAD` あり）の復帰（仕様 023 §3.7）。
+* `git status --porcelain=v1 -z --ignored`: ワークツリー削除確認で表示する無視ファイル・フォルダー一覧（`!!`、最大 50 件、`.env` で始まるものを先頭に寄せ中身は読まない、仕様 023 §3.8）。
 
 ### 2.5 ワークツリーグループ（仕様 023 §3.1〜§3.3）
 
@@ -163,6 +168,9 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * グループの仲間が 1 つでも登録済みなら、別メンバーを選んでも `state.projects` を増やさず `selected` だけを変える。「一覧から外す」はグループ全体の登録を外す（ファイルは消さない）。登録がなくワークスペースだけから見つかったグループには出さない。登録済み・選択中のワークツリーが消えて `<hub>`（`.bare`）が残っている場合は、起動時と一覧取得時に既定ワークツリーへ付け替える。
 * 左の列は、仲間が 2 つ以上のグループを親（`group_name`・プリセット・`実行中 n` / `停止 n` / `作業中のブランチ n` のまとめ）と子（ブランチ名、なければフォルダー名。基準を先頭にし `基準` バッジ、続けて実行中 → 停止 → その他 → 名前順）のツリーで出し、1 つだけまたは非 git の項目は単一行で出す。見出しは `実行中 n / プロジェクト m`（`m` はグループと単一行の数）。開閉状態はアプリを閉じるまでメモリにだけ保持し、畳んだグループに選択中の子がある場合は親を選択中の見た目にする。
 * 概要（`get_project_overview`）の `worktree` があるとき、段階が `done`・`dirty` でない・`ahead > 0` なら `マージ待ち`、`done` で `ahead = 0` なら `基準と差なし` とし、`behind > 0` なら進みの行に `基準より n 件遅れ` を足す。
+* `preview_worktree_merge(project)` は `{head, branch, base_branch, base_path, commits, ahead, behind, conflicts}` を返す。`merge_worktree(project, expected_head)` は対象・基準の両方を `ProjectBusyTracker::try_acquire_pair` で押さえて条件を再検査し、早送り可能なら `--ff-only`、そうでなければ `--no-ff` で取り込み、失敗時に `MERGE_HEAD` があれば `--abort` する。
+* `resolve_merge` は `PromptKind::ResolveMerge` で固定指示を渡し、ブランチ名は検査（英数字と `._/-` のみ、先頭は英数字、200 文字まで）を通ったものだけを含める。
+* `preview_worktree_removal(project)` は `{path, branch, ignored, ignored_total}` を返す。`remove_worktree(project)` は基準でない・`ahead == 0`・`dirty` でない・実行中ラン/チャットがないことを確認し、`reifu worktree remove --json --delete-branch --dry-run` の `path` / `branch` 一致確認後に削除を実行する。成功後は登録の付け替え・基準ワークツリー選択・画面とバックエンドのチャット会話消去を行う。
 
 ## 3. バリデーション・セキュリティ制約
 

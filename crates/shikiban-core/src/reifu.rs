@@ -132,6 +132,7 @@ pub enum ReifuCommandKind {
     PhaseList,
     Run,
     WorktreeAdd,
+    WorktreeRemove,
 }
 
 /// reifu の終了コードの正常系の分類（エラー以外の結果）。
@@ -353,6 +354,35 @@ pub fn args_worktree_add(from_branch: &str, name: &str) -> Result<Vec<String>, U
         from_branch.to_string(),
         name.to_string(),
     ])
+}
+
+/// `reifu worktree remove --json --delete-branch [--dry-run] <folder_name>` の引数を組み立てる（仕様 023 §3.8）。
+/// `--force` は絶対に付けない。
+pub fn args_worktree_remove(folder_name: &str, dry_run: bool) -> Result<Vec<String>, UiError> {
+    if folder_name.is_empty()
+        || folder_name.len() > 200
+        || folder_name.starts_with('-')
+        || folder_name == "."
+        || folder_name == ".."
+        || has_control_chars(folder_name)
+        || folder_name.contains(['/', '\\'])
+    {
+        return Err(UiError::new(
+            ErrorCode::UnsafeArgument,
+            format!("削除対象のフォルダー名 '{folder_name}' が不正です"),
+        ));
+    }
+    let mut args = vec![
+        "worktree".to_string(),
+        "remove".to_string(),
+        "--json".to_string(),
+        "--delete-branch".to_string(),
+    ];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    args.push(folder_name.to_string());
+    Ok(args)
 }
 
 /// `reifu sync <dir> [--dry-run] --json` の引数を組み立てる。
@@ -782,6 +812,18 @@ pub struct WorktreeAddReport {
     pub synced: bool,
 }
 
+/// `reifu worktree remove --json` のレスポンス（仕様 023 §3.8）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeRemoveReport {
+    pub path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub branch_deleted: bool,
+}
+
 /// `reifu link <dir> [--check | --force] --json` のレスポンス。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCommandReport {
@@ -985,6 +1027,10 @@ pub fn parse_link_report(json: &str) -> Result<LinkCommandReport, UiError> {
 
 pub fn parse_worktree_add_report(json: &str) -> Result<WorktreeAddReport, UiError> {
     serde_json::from_str(json).map_err(|err| bad_output("worktree add", err))
+}
+
+pub fn parse_worktree_remove_report(json: &str) -> Result<WorktreeRemoveReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("worktree remove", err))
 }
 
 /// `reifu run --stream-json` の 1 行を解析し、`schema_version == 1` を検証する。

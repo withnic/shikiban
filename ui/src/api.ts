@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type LauncherKind = "windows_terminal" | "console";
-export type PromptKind = "phase0" | "add_feature" | "investigate";
+export type PromptKind = "phase0" | "add_feature" | "investigate" | "resolve_merge";
 export type LaunchMode = "windows_terminal" | "console" | "detached_gui";
 
 export interface GeneralConfig {
@@ -458,6 +458,56 @@ export async function createFeatureWorktree(
   name: string,
 ): Promise<CreateFeatureWorktreeResult> {
   return invoke<CreateFeatureWorktreeResult>("create_feature_worktree", { project, name });
+}
+
+export interface WorktreeMergePreview {
+  head: string;
+  branch: string;
+  base_branch: string;
+  base_path: string;
+  commits: string[];
+  ahead: number;
+  behind: number;
+  conflicts: string[];
+}
+
+export interface MergeWorktreeResult {
+  fast_forward: boolean;
+  branch: string;
+  base_branch: string;
+  base_path: string;
+}
+
+export interface WorktreeRemovalPreview {
+  path: string;
+  branch: string | null;
+  ignored: string[];
+  ignored_total: number;
+}
+
+export interface RemoveWorktreeResult {
+  projects: ProjectListResponse;
+  removed_path: string;
+  base_path: string;
+}
+
+export async function previewWorktreeMerge(project: string): Promise<WorktreeMergePreview> {
+  return invoke<WorktreeMergePreview>("preview_worktree_merge", { project });
+}
+
+export async function mergeWorktree(
+  project: string,
+  expectedHead: string,
+): Promise<MergeWorktreeResult> {
+  return invoke<MergeWorktreeResult>("merge_worktree", { project, expectedHead });
+}
+
+export async function previewWorktreeRemoval(project: string): Promise<WorktreeRemovalPreview> {
+  return invoke<WorktreeRemovalPreview>("preview_worktree_removal", { project });
+}
+
+export async function removeWorktree(project: string): Promise<RemoveWorktreeResult> {
+  return invoke<RemoveWorktreeResult>("remove_worktree", { project });
 }
 
 export async function launchAgent(

@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::git::{
-    build_git_args, parse_porcelain_z, parse_rev_list_left_right_count, GitOp, GitStatusEntry,
-    RevListCounts,
+    build_git_args, parse_log_subjects_z, parse_merge_tree_conflicts_z, parse_porcelain_z,
+    parse_rev_list_left_right_count, validate_commit_hash, GitOp, GitStatusEntry, RevListCounts,
 };
 use shikiban_core::path_policy::validate_local_absolute_path;
 
 use crate::exec::{
-    resolve_required_exe, run_command, stderr_tail, ActiveOp, ExecOutput, ExecRequest,
+    resolve_required_exe, run_command, stderr_tail, ActiveOp, BusyLease, ExecOutput, ExecRequest,
     ProjectBusyTracker, ResolvedExecutable, STDERR_TAIL_LINES,
 };
 
@@ -157,6 +157,136 @@ impl GitClient {
         let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
         ensure_git_ok(&out)?;
         parse_rev_list_left_right_count(&out.stdout)
+    }
+
+    /// `git status --porcelain=v1 -z --ignored`（読み取り専用）
+    pub fn status_porcelain_ignored(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+    ) -> Result<Vec<GitStatusEntry>, UiError> {
+        let out = self.run_git(
+            configured_path,
+            repo_dir,
+            &GitOp::StatusPorcelainIgnored,
+            None,
+            &[],
+        )?;
+        ensure_git_ok(&out)?;
+        parse_porcelain_z(&out.stdout)
+    }
+
+    /// `git rev-parse --verify HEAD` のハッシュ文字列を検証して返す（読み取り専用）。
+    pub fn head_commit_hash(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+    ) -> Result<String, UiError> {
+        let out = self.run_git(configured_path, repo_dir, &GitOp::RevParseHead, None, &[])?;
+        ensure_git_ok(&out)?;
+        let hash = out.stdout.trim();
+        validate_commit_hash(hash)?;
+        Ok(hash.to_string())
+    }
+
+    /// `git log -z --max-count=<max_count> --format=%s refs/heads/<base_branch>..<head>`（読み取り専用）。
+    pub fn log_subjects(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        base_branch: &str,
+        head: &str,
+        max_count: usize,
+    ) -> Result<Vec<String>, UiError> {
+        let op = GitOp::LogSubjects {
+            base_branch: base_branch.to_string(),
+            head: head.to_string(),
+            max_count,
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        ensure_git_ok(&out)?;
+        Ok(parse_log_subjects_z(&out.stdout))
+    }
+
+    /// `git merge-tree --write-tree --name-only --no-messages -z refs/heads/<base_branch> <head>`（作業ツリーを変えない）。
+    pub fn merge_tree_conflicts(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        base_branch: &str,
+        head: &str,
+    ) -> Result<Vec<String>, UiError> {
+        let op = GitOp::MergeTreeConflicts {
+            base_branch: base_branch.to_string(),
+            head: head.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        match out.exit_code {
+            Some(0) => Ok(Vec::new()),
+            Some(1) => Ok(parse_merge_tree_conflicts_z(&out.stdout)),
+            _ => Err(git_failed(&out)),
+        }
+    }
+
+    /// `git merge-base --is-ancestor HEAD <head>`（読み取り専用）。
+    pub fn is_ancestor(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        head: &str,
+    ) -> Result<bool, UiError> {
+        let op = GitOp::MergeBaseIsAncestor {
+            head: head.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        match out.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(git_failed(&out)),
+        }
+    }
+
+    /// `BusyLease` 保持下で `git merge --ff-only <head>` を実行する。
+    pub fn merge_ff_only_with_lease(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        head: &str,
+        _lease: &BusyLease,
+    ) -> Result<(), UiError> {
+        let op = GitOp::MergeFastForward {
+            head: head.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        ensure_git_ok(&out)
+    }
+
+    /// `BusyLease` 保持下で `git merge --no-ff --no-edit -m "Merge branch '<branch>'" <head>` を実行する。
+    pub fn merge_no_ff_with_lease(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        branch: &str,
+        head: &str,
+        _lease: &BusyLease,
+    ) -> Result<(), UiError> {
+        let op = GitOp::MergeNoFf {
+            branch: branch.to_string(),
+            head: head.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        ensure_git_ok(&out)
+    }
+
+    /// `BusyLease` 保持下で `git merge --abort` を実行する。
+    pub fn merge_abort_with_lease(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        _lease: &BusyLease,
+    ) -> Result<(), UiError> {
+        let out = self.run_git(configured_path, repo_dir, &GitOp::MergeAbort, None, &[])?;
+        ensure_git_ok(&out)
     }
 
     /// `git show-ref --verify --quiet refs/heads/<branch>`（読み取り専用）

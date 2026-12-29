@@ -523,6 +523,16 @@ export class ChatController {
     }
   }
 
+  isProjectSending(project: string): boolean {
+    const prefix = `${normalizePathKey(project)}\0`;
+    for (const [key, conv] of this.conversations.entries()) {
+      if (key.startsWith(prefix) && conv.sending) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private notify(): void {
     this.api.onChange?.();
   }

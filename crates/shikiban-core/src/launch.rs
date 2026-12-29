@@ -12,6 +12,33 @@ pub enum PromptKind {
     Phase0,
     AddFeature,
     Investigate,
+    ResolveMerge,
+}
+
+const RESOLVE_MERGE_FALLBACK_PROMPT: &str = "Merge the base branch into this branch, resolve all merge conflicts while preserving the intent of both sides, run the tests until they pass, and commit the merge. Do not run git push or git reset --hard, and do not modify the base worktree.";
+
+/// `resolve_merge` の指示に含めてよいブランチ名か検査する（仕様 023 §3.7）。
+/// 英数字と `._/-` のみ、先頭は英数字、200 文字まで。
+pub fn validate_prompt_branch_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !name.is_empty()
+        && name.len() <= 200
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+/// マージ衝突解消（`resolve_merge`）用の固定指示を組み立てる（仕様 023 §3.7）。
+/// `.cmd` / `.bat` 経由でも安全な ASCII 文字だけを使う。
+pub fn build_resolve_merge_prompt(base_branch: Option<&str>) -> String {
+    if let Some(branch) = base_branch.filter(|b| validate_prompt_branch_name(b)) {
+        format!(
+            "Merge branch {branch} into this branch, resolve all merge conflicts while preserving the intent of both sides, run the tests until they pass, and commit the merge. Do not run git push or git reset --hard, and do not modify the base worktree."
+        )
+    } else {
+        RESOLVE_MERGE_FALLBACK_PROMPT.to_string()
+    }
 }
 
 impl PromptKind {
@@ -21,6 +48,7 @@ impl PromptKind {
             Self::Phase0 => &prompts.phase0,
             Self::AddFeature => &prompts.add_feature,
             Self::Investigate => &prompts.investigate,
+            Self::ResolveMerge => RESOLVE_MERGE_FALLBACK_PROMPT,
         }
     }
 }
@@ -111,6 +139,32 @@ pub fn plan_agent(
     launcher: LauncherKind,
     wt_available: bool,
 ) -> Result<LaunchPlan, LaunchError> {
+    plan_agent_with_merge_branch(
+        agent,
+        prompt,
+        prompts,
+        None,
+        resolved_program,
+        project_root,
+        cwd,
+        launcher,
+        wt_available,
+    )
+}
+
+/// `PromptKind::ResolveMerge` で検査済みの基準ブランチ名を埋め込む起動計画を組み立てる。
+#[allow(clippy::too_many_arguments)]
+pub fn plan_agent_with_merge_branch(
+    agent: &AgentDef,
+    prompt: Option<PromptKind>,
+    prompts: &Prompts,
+    resolve_merge_base_branch: Option<&str>,
+    resolved_program: &str,
+    project_root: &str,
+    cwd: &str,
+    launcher: LauncherKind,
+    wt_available: bool,
+) -> Result<LaunchPlan, LaunchError> {
     if agent.command.is_empty() {
         return Err(LaunchError::InvalidCommand(
             "エージェントの command が空です".to_string(),
@@ -128,7 +182,13 @@ pub fn plan_agent(
         if agent.prompt_args.is_empty() {
             return Err(LaunchError::PromptUnsupported);
         }
-        let prompt_text = kind.resolve(prompts);
+        let owned_prompt;
+        let prompt_text = if kind == PromptKind::ResolveMerge {
+            owned_prompt = build_resolve_merge_prompt(resolve_merge_base_branch);
+            owned_prompt.as_str()
+        } else {
+            kind.resolve(prompts)
+        };
         for arg in &agent.prompt_args {
             raw_args.push(arg.replace("{prompt}", prompt_text));
         }

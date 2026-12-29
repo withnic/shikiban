@@ -193,14 +193,107 @@ fn rejects_malformed_porcelain_z_records() {
     );
 }
 
-/// セキュリティテスト: `core::git` が `init` / `status` / `rev-parse` / `rev-list` / `add` / `commit` 以外の
-/// 操作（`push` / `reset` / `checkout` / `clean` 等）を組み立てる手段を公開していないことを固定する。
+#[test]
+fn validates_commit_hash_and_merge_args_and_parsers() {
+    let sha1 = "0123456789abcdef0123456789abcdef01234567";
+    let sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    assert!(shikiban_core::git::validate_commit_hash(sha1).is_ok());
+    assert!(shikiban_core::git::validate_commit_hash(sha256).is_ok());
+    for bad in [
+        "",
+        "main",
+        "-flag",
+        "012345",
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    ] {
+        assert_eq!(
+            shikiban_core::git::validate_commit_hash(bad)
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsafeArgument
+        );
+    }
+
+    assert_eq!(
+        shikiban_core::git::args_log_subjects("main", sha1, 50).unwrap(),
+        vec![
+            "log",
+            "-z",
+            "--max-count=50",
+            "--format=%s",
+            &format!("refs/heads/main..{sha1}")
+        ]
+    );
+    assert_eq!(
+        shikiban_core::git::parse_log_subjects_z("feat: second\0feat: first\0"),
+        vec!["feat: second", "feat: first"]
+    );
+    assert_eq!(
+        shikiban_core::git::args_merge_tree_conflicts("main", sha1).unwrap(),
+        vec![
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            "refs/heads/main",
+            sha1
+        ]
+    );
+    assert_eq!(
+        shikiban_core::git::parse_merge_tree_conflicts_z(
+            "abc123\0src/a.rs\0src/b.rs\0src/a.rs\0\0info\0"
+        ),
+        vec!["src/a.rs", "src/b.rs"]
+    );
+    assert_eq!(
+        shikiban_core::git::args_merge_ff_only(sha1).unwrap(),
+        vec!["merge", "--ff-only", sha1]
+    );
+    assert_eq!(
+        shikiban_core::git::args_merge_no_ff("feat-1", sha1).unwrap(),
+        vec![
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "-m",
+            "Merge branch 'feat-1'",
+            sha1
+        ]
+    );
+    assert_eq!(
+        shikiban_core::git::args_merge_abort(),
+        vec!["merge", "--abort"]
+    );
+    assert_eq!(
+        shikiban_core::git::args_status_porcelain_ignored(),
+        vec!["status", "--porcelain=v1", "-z", "--ignored"]
+    );
+}
+
+#[test]
+fn collect_ignored_paths_prioritizes_env_files_and_caps_limit() {
+    let entries =
+        parse_porcelain_z("!! target/\0!! dist/\0!! .env\0!! sub/.env.local\0 M tracked.rs\0")
+            .unwrap();
+    let (items, total) = shikiban_core::git::collect_ignored_paths(&entries, 3);
+    assert_eq!(total, 4);
+    assert_eq!(items, vec![".env", "sub/.env.local", "target/"]);
+    assert!(shikiban_core::git::is_env_file_path(".ENV"));
+    assert!(shikiban_core::git::is_env_file_path(r"a\b\.env.production"));
+    assert!(!shikiban_core::git::is_env_file_path("environment.ts"));
+}
+
+/// セキュリティテスト: `core::git` が許可された操作以外の
+/// 破壊的操作（`push` / `reset` / `checkout` / `clean` / `branch -D` 等）を組み立てる手段を公開していないことを固定する。
 #[test]
 fn security_core_git_public_api_only_allows_safe_subcommands() {
+    let sha1 = "0123456789abcdef0123456789abcdef01234567";
     // 1. GitOp の全バリアントを網羅マッチで固定する（新しいバリアントが追加されたらコンパイルエラー）
     let all_ops = [
         GitOp::Init,
         GitOp::StatusPorcelain,
+        GitOp::StatusPorcelainIgnored,
         GitOp::RevParseHead,
         GitOp::RevListLeftRightCount {
             base_branch: "main".to_string(),
@@ -208,6 +301,26 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         GitOp::ShowRefBranch {
             branch: "feat-1".to_string(),
         },
+        GitOp::LogSubjects {
+            base_branch: "main".to_string(),
+            head: sha1.to_string(),
+            max_count: 50,
+        },
+        GitOp::MergeTreeConflicts {
+            base_branch: "main".to_string(),
+            head: sha1.to_string(),
+        },
+        GitOp::MergeBaseIsAncestor {
+            head: sha1.to_string(),
+        },
+        GitOp::MergeFastForward {
+            head: sha1.to_string(),
+        },
+        GitOp::MergeNoFf {
+            branch: "feat-1".to_string(),
+            head: sha1.to_string(),
+        },
+        GitOp::MergeAbort,
         GitOp::AddAll,
         GitOp::Commit {
             message: "test".to_string(),
@@ -219,16 +332,24 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         "rev-parse",
         "rev-list",
         "show-ref",
+        "log",
+        "merge-tree",
+        "merge-base",
+        "merge",
         "add",
         "commit",
     ];
     for op in &all_ops {
         let subcmd = match op {
             GitOp::Init => "init",
-            GitOp::StatusPorcelain => "status",
+            GitOp::StatusPorcelain | GitOp::StatusPorcelainIgnored => "status",
             GitOp::RevParseHead => "rev-parse",
             GitOp::RevListLeftRightCount { .. } => "rev-list",
             GitOp::ShowRefBranch { .. } => "show-ref",
+            GitOp::LogSubjects { .. } => "log",
+            GitOp::MergeTreeConflicts { .. } => "merge-tree",
+            GitOp::MergeBaseIsAncestor { .. } => "merge-base",
+            GitOp::MergeFastForward { .. } | GitOp::MergeNoFf { .. } | GitOp::MergeAbort => "merge",
             GitOp::AddAll => "add",
             GitOp::Commit { .. } => "commit",
         };
@@ -252,12 +373,24 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         vec![
             "validate_commit_message",
             "build_git_args",
+            "validate_commit_hash",
             "validate_branch_ref_name",
             "args_rev_list_left_right_count",
             "parse_rev_list_left_right_count",
             "args_show_ref_branch",
             "args_init",
             "args_status_porcelain",
+            "args_status_porcelain_ignored",
+            "args_log_subjects",
+            "parse_log_subjects_z",
+            "args_merge_tree_conflicts",
+            "parse_merge_tree_conflicts_z",
+            "args_merge_base_is_ancestor",
+            "args_merge_ff_only",
+            "args_merge_no_ff",
+            "args_merge_abort",
+            "is_env_file_path",
+            "collect_ignored_paths",
             "args_rev_parse_head",
             "args_add_all",
             "args_commit",

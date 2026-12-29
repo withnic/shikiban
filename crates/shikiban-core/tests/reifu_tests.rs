@@ -1,10 +1,11 @@
 use shikiban_core::error::ErrorCode;
 use shikiban_core::reifu::{
     args_init, args_link, args_new, args_preset_list, args_run, args_status, args_sync,
-    args_worktree_add, classify_exit_code, parse_link_report, parse_presets, parse_run_event_line,
-    parse_setup_report, parse_status_report, parse_sync_report, parse_worktree_add_report,
-    validate_agent_name, LinkAction, PhaseStatus, ReifuCommandKind, ReifuExitOutcome, RunEvent,
-    RunEventType, RunOptions, RunProgress, RunResult, RUN_EVENT_SCHEMA_VERSION,
+    args_worktree_add, args_worktree_remove, classify_exit_code, parse_link_report, parse_presets,
+    parse_run_event_line, parse_setup_report, parse_status_report, parse_sync_report,
+    parse_worktree_add_report, parse_worktree_remove_report, validate_agent_name, LinkAction,
+    PhaseStatus, ReifuCommandKind, ReifuExitOutcome, RunEvent, RunEventType, RunOptions,
+    RunProgress, RunResult, RUN_EVENT_SCHEMA_VERSION,
 };
 
 const SAMPLE_DIR: &str = r"C:\Users\me\projects\sample";
@@ -1326,4 +1327,45 @@ fn builds_and_parses_worktree_add_args_and_report() {
         parse_worktree_add_report("{not json").unwrap_err().code,
         ErrorCode::ReifuBadOutput
     );
+}
+
+#[test]
+fn builds_and_parses_worktree_remove_args_without_force() {
+    let dry = args_worktree_remove("feat-1", true).unwrap();
+    assert_eq!(
+        dry,
+        vec![
+            "worktree",
+            "remove",
+            "--json",
+            "--delete-branch",
+            "--dry-run",
+            "feat-1"
+        ]
+    );
+    assert!(!dry.iter().any(|a| a == "--force" || a == "-force"));
+
+    let real = args_worktree_remove("feat-1", false).unwrap();
+    assert_eq!(
+        real,
+        vec!["worktree", "remove", "--json", "--delete-branch", "feat-1"]
+    );
+    assert!(!real.iter().any(|a| a == "--force" || a == "-force"));
+
+    for bad in ["", "-feat", "--force", "..", ".", "a/b", r"a\b", "a\nb"] {
+        assert_eq!(
+            args_worktree_remove(bad, true).unwrap_err().code,
+            ErrorCode::UnsafeArgument,
+            "bad={bad:?}"
+        );
+    }
+
+    let report = parse_worktree_remove_report(
+        r#"{"path":"C:\\hub\\feat-1","branch":"feat-1","dry_run":true,"branch_deleted":false}"#,
+    )
+    .unwrap();
+    assert_eq!(report.path, r"C:\hub\feat-1");
+    assert_eq!(report.branch.as_deref(), Some("feat-1"));
+    assert!(report.dry_run);
+    assert!(!report.branch_deleted);
 }

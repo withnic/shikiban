@@ -625,3 +625,43 @@ fn plan_project_command_rejects_cmd_unsafe_values_and_bad_paths() {
         .expect_err("relative root");
     assert!(matches!(err, LaunchError::PathOutsideRoot(_)));
 }
+
+#[test]
+fn resolve_merge_prompt_validates_branch_and_is_cmd_safe() {
+    use shikiban_core::launch::{
+        build_resolve_merge_prompt, contains_cmd_unsafe_chars, plan_agent_with_merge_branch,
+        validate_prompt_branch_name,
+    };
+
+    assert!(validate_prompt_branch_name("main"));
+    assert!(validate_prompt_branch_name("release/v1.0_rc-1"));
+    assert!(!validate_prompt_branch_name(""));
+    assert!(!validate_prompt_branch_name("-bad"));
+    assert!(!validate_prompt_branch_name("main&calc"));
+    assert!(!validate_prompt_branch_name("main;echo"));
+    assert!(!validate_prompt_branch_name(&"a".repeat(201)));
+
+    let with_valid = build_resolve_merge_prompt(Some("main"));
+    assert!(with_valid.contains("Merge branch main into this branch"));
+    assert!(!contains_cmd_unsafe_chars(&with_valid));
+
+    let with_invalid = build_resolve_merge_prompt(Some("main&calc"));
+    assert!(!with_invalid.contains("main&calc"));
+    assert!(with_invalid.contains("Merge the base branch into this branch"));
+    assert!(!contains_cmd_unsafe_chars(&with_invalid));
+
+    let plan = plan_agent_with_merge_branch(
+        &gemini_agent(),
+        Some(PromptKind::ResolveMerge),
+        &Prompts::default(),
+        Some("main"),
+        r"C:\npm\gemini.cmd",
+        r"C:\hub\feat",
+        r"C:\hub\feat",
+        LauncherKind::Console,
+        false,
+    )
+    .expect("resolve_merge via .cmd should succeed");
+    assert_eq!(plan.cwd, r"C:\hub\feat");
+    assert!(plan.args.iter().any(|a| a.contains("Merge branch main")));
+}

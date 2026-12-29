@@ -6,10 +6,11 @@ use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::path_policy::validate_local_absolute_path;
 use shikiban_core::reifu::{
     args_init, args_link, args_new, args_phase_list, args_preset_list, args_ps, args_status,
-    args_sync, args_worktree_add, classify_exit_code, parse_link_report, parse_phase_list,
-    parse_presets, parse_ps_report, parse_setup_report, parse_status_report, parse_sync_report,
-    LinkAction, LinkCommandReport, PhaseListReport, Preset, PsReport, ReifuCommandKind,
-    ReifuExitOutcome, SetupReport, StatusReport, SyncReport,
+    args_sync, args_worktree_add, args_worktree_remove, classify_exit_code, parse_link_report,
+    parse_phase_list, parse_presets, parse_ps_report, parse_setup_report, parse_status_report,
+    parse_sync_report, parse_worktree_remove_report, LinkAction, LinkCommandReport,
+    PhaseListReport, Preset, PsReport, ReifuCommandKind, ReifuExitOutcome, SetupReport,
+    StatusReport, SyncReport, WorktreeRemoveReport,
 };
 
 use crate::exec::{
@@ -348,6 +349,37 @@ impl ReifuClient {
             timeout: self.timeouts.setup,
         };
         run_command(&req).map_err(UiError::from)
+    }
+
+    /// すでに `base_dir` の `BusyLease` を保持した状態で `reifu worktree remove --json --delete-branch [--dry-run] <folder_name>` を実行する。
+    /// `--force` は渡さない。
+    pub fn worktree_remove_with_lease(
+        &self,
+        configured_path: &str,
+        base_dir: &str,
+        folder_name: &str,
+        dry_run: bool,
+        _lease: &BusyLease,
+    ) -> Result<WorktreeRemoveReport, UiError> {
+        validate_local_absolute_path(base_dir)?;
+        let args = args_worktree_remove(folder_name, dry_run)?;
+        let program = resolve_reifu(configured_path)?;
+        let req = ExecRequest {
+            program,
+            args,
+            cwd: Some(base_dir.to_string()),
+            env: self.extra_env.clone(),
+            timeout: self.timeouts.standard,
+        };
+        let out = run_command(&req).map_err(UiError::from)?;
+        let err_tail = stderr_tail(&out.stderr, STDERR_TAIL_LINES);
+        let tail = if !err_tail.trim().is_empty() {
+            err_tail
+        } else {
+            stderr_tail(&out.stdout, STDERR_TAIL_LINES)
+        };
+        classify_exit_code(ReifuCommandKind::WorktreeRemove, out.exit_code, &tail)?;
+        parse_worktree_remove_report(&out.stdout)
     }
 
     pub fn trust_codex(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {

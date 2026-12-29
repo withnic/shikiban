@@ -73,6 +73,12 @@ import {
   setDefaultAgent,
   setupGetStatus,
 } from "./api";
+import {
+  buildWorktreeActionsModel,
+  renderWorktreeActions,
+  showMergeWorktreeDialog,
+  showRemoveWorktreeDialog,
+} from "./worktree_actions";
 import { shouldOpenAddFeatureDialog, showAddFeatureDialog } from "./add_feature_dialog";
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
@@ -175,6 +181,7 @@ const dashboardPoller = new DashboardPoller({
   onChange: () => {
     renderProjectRows();
     rerenderProgressOnly();
+    rerenderWorktreeActionsOnly();
     rerenderRunOnly();
     rerenderChat();
   },
@@ -191,6 +198,7 @@ const chatController = new ChatController({
   },
   onChange: () => {
     rerenderChat();
+    rerenderWorktreeActionsOnly();
   },
 });
 
@@ -558,6 +566,87 @@ function getOrCreateProjectSpecsState(projectPath: string): ProjectSpecsState {
   return created;
 }
 
+function rerenderWorktreeActionsOnly(): void {
+  const project = getSelectedProject();
+  const slot = document.getElementById("project-worktree-actions-slot");
+  if (slot === null) return;
+  if (project === null || project.missing) {
+    slot.replaceChildren();
+    slot.hidden = true;
+    return;
+  }
+  const key = normalizePathKey(project.path);
+  const overview = dashboardPoller.getOverviews().get(key)?.overview ?? null;
+  const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+  const stage = reifuState.statusRes?.stage?.stage ?? overview?.stage ?? null;
+  const isRunning = runningProjects.has(key) || dashboardPoller.getRunning().has(key);
+  const isChatting = chatController.isProjectSending(project.path);
+  const model = buildWorktreeActionsModel({
+    project,
+    overview,
+    stage,
+    isRunning,
+    isChatting,
+  });
+  renderWorktreeActions(slot, model, {
+    onMerge: () => {
+      const agent = getEffectiveSelectedAgent();
+      showMergeWorktreeDialog({
+        project,
+        selectedAgent: agent,
+        onResolveMerge: async () => {
+          if (agent === null) return;
+          const res = await launchAgent(agent.id, undefined, "resolve_merge");
+          showToast(toastContainer, `${res.name} で衝突の解消を開始しました`, "info");
+        },
+        onMerged: (result) => {
+          const kindLabel = result.fast_forward ? "早送り" : "マージコミット";
+          showToast(
+            toastContainer,
+            `${result.branch} を ${result.base_branch} にマージしました（${kindLabel}）`,
+            "info",
+          );
+          void refreshProjectListIfChanged();
+          dashboardPoller.refreshProject(project.path);
+          dashboardPoller.refreshProject(result.base_path);
+          void refreshProjectStatus(project.path, true, true);
+          showRemoveWorktreeDialog({
+            project,
+            intro: "マージが完了しました。ワークツリーを片付けますか？",
+            onRemoved: (rmResult) => {
+              finishWorktreeRemoval(rmResult);
+            },
+          });
+        },
+      });
+    },
+    onRemove: () => {
+      showRemoveWorktreeDialog({
+        project,
+        onRemoved: (rmResult) => {
+          finishWorktreeRemoval(rmResult);
+        },
+      });
+    },
+  });
+}
+
+function finishWorktreeRemoval(result: {
+  projects: ProjectListResponse;
+  removed_path: string;
+  base_path: string;
+}): void {
+  const removedKey = normalizePathKey(result.removed_path);
+  treeStore.delete(removedKey);
+  reifuStore.delete(removedKey);
+  specsStore.delete(removedKey);
+  chatController.removeProject(result.removed_path);
+  latestListRequestId++;
+  applyProjectList(result.projects);
+  dashboardPoller.refreshProject(result.base_path);
+  showToast(toastContainer, "ワークツリーを片付けました", "info");
+}
+
 function rerenderProgressOnly(): void {
   const project = getSelectedProject();
   if (project === null || project.missing) {
@@ -771,6 +860,7 @@ function renderDetail(project: ProjectListItem | null): void {
 
   if (project !== null && !project.missing && treeState !== null) {
     rerenderStageSlotOnly();
+    rerenderWorktreeActionsOnly();
     rerenderProgressOnly();
     rerenderReifuPanelOnly();
     rerenderRunOnly();
@@ -843,6 +933,7 @@ async function refreshProjectStatus(
       reifuState.loadingStatus = false;
       if (isCurrentProject(projectPath)) {
         rerenderStageSlotOnly();
+        rerenderWorktreeActionsOnly();
         rerenderProgressOnly();
         rerenderReifuPanelOnly();
       }
@@ -1442,6 +1533,7 @@ function handleRunUpdate(update: RunUpdate): void {
     }
   }
   if (isCurrentProject(update.project)) {
+    rerenderWorktreeActionsOnly();
     rerenderProgressOnly();
     rerenderRunOnly();
     rerenderChat();

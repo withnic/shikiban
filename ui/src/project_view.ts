@@ -156,6 +156,12 @@ export function renderProjectView(
   stageSlot.id = "project-stage-slot";
   stageSlot.className = "project-stage-slot";
 
+  // 仕様 023 §3.7・§3.8 のマージ / 片付けボタン差し込み口
+  const worktreeActionsSlot = document.createElement("div");
+  worktreeActionsSlot.id = "project-worktree-actions-slot";
+  worktreeActionsSlot.className = "worktree-actions-slot";
+  worktreeActionsSlot.hidden = true;
+
   // エージェント起動・エディターで開くツールバー
   if (config !== null) {
     const toolbar = document.createElement("section");
@@ -278,6 +284,7 @@ export function renderProjectView(
     container.appendChild(toolbar);
   }
   container.appendChild(stageSlot);
+  container.appendChild(worktreeActionsSlot);
 
   const activeTab: ProjectDetailTab = props.activeTab ?? "progress";
   const tabBar = document.createElement("div");
