@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use shikiban_core::error::ErrorCode;
 use shikiban_core::path_policy::{
     find_parent_repo, is_local_absolute_path, is_unc_path, is_within_root, resolve_project_dir,
-    resolve_within_root, validate_local_absolute_path, validate_project_name, FsProbe,
+    resolve_within_root, validate_local_absolute_path, validate_project_name,
+    validate_worktree_name, FsProbe, MAX_WORKTREE_NAME_LEN,
 };
 use shikiban_core::reifu::{
     args_for_setup, validate_setup_request, validate_setup_target, Preset, SetupKind, SetupRequest,
@@ -372,4 +373,51 @@ fn setup_detects_parent_of_junction_destination() {
         find_parent_repo(&setup.target_dir, &probe).as_deref(),
         Some(r"D:\repo")
     );
+}
+
+#[test]
+fn validates_worktree_names_with_boundaries_and_reserved_names() {
+    for valid in [
+        "a",
+        "0",
+        "feat-1",
+        "feat_2",
+        "main-2",
+        "console",
+        "com10",
+        &"a".repeat(MAX_WORKTREE_NAME_LEN),
+    ] {
+        assert!(
+            validate_worktree_name(valid).is_ok(),
+            "expected valid worktree name: {valid}"
+        );
+    }
+
+    for invalid in [
+        "",
+        &"a".repeat(MAX_WORKTREE_NAME_LEN + 1),
+        "Feature",
+        "A",
+        "-feat",
+        "_feat",
+        "feat.1",
+        "feat/1",
+        "feat 1",
+        "機能",
+        "main",
+        "master",
+        "worktrees",
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com1",
+        "com9",
+        "lpt1",
+        "lpt9",
+    ] {
+        let err = validate_worktree_name(invalid)
+            .expect_err(&format!("expected invalid worktree name: {invalid}"));
+        assert_eq!(err.code, ErrorCode::NameInvalid);
+    }
 }

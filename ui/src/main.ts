@@ -73,6 +73,7 @@ import {
   setDefaultAgent,
   setupGetStatus,
 } from "./api";
+import { shouldOpenAddFeatureDialog, showAddFeatureDialog } from "./add_feature_dialog";
 import { showCommitDialog } from "./commit_dialog";
 import { showSetupDialog } from "./new_project";
 import { showPhase0Dialog } from "./phase0_dialog";
@@ -320,6 +321,10 @@ function rerenderStageSlotOnly(): void {
       if (agent === null) return;
       if (promptKind === "phase0") {
         showPhase0Dialog(project.path, () => handleLaunchAgent(agent.id, undefined, "phase0"));
+        return;
+      }
+      if (promptKind === "add_feature") {
+        startAddFeatureFlow(project, agent);
         return;
       }
       void handleLaunchAgent(agent.id, undefined, promptKind);
@@ -730,8 +735,13 @@ function renderDetail(project: ProjectListItem | null): void {
       },
       onAddFeature: () => {
         const agent = getEffectiveSelectedAgent();
-        if (agent !== null && agent.prompt_args.length > 0) {
-          void handleLaunchAgent(agent.id, undefined, "add_feature");
+        if (agent !== null && agent.prompt_args.length > 0 && project !== null) {
+          const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+          if (reifuState.statusRes?.stage?.stage === "done") {
+            startAddFeatureFlow(project, agent);
+          } else {
+            void handleLaunchAgent(agent.id, undefined, "add_feature");
+          }
         }
       },
       onLaunchAgent: (agentId, dir) => {
@@ -1173,6 +1183,33 @@ function handleFolderContextMenu(dirPath: string, clientX: number, clientY: numb
   const items = buildFolderContextMenuItems(currentConfig.agents, dirPath);
   contextMenu.open(clientX, clientY, items, (item) => {
     void handleLaunchAgent(item.agentId, item.targetDir);
+  });
+}
+
+function startAddFeatureFlow(project: ProjectListItem, agent: AgentDef): void {
+  if (!shouldOpenAddFeatureDialog(project, currentProjects)) {
+    void handleLaunchAgent(agent.id, undefined, "add_feature");
+    return;
+  }
+  showAddFeatureDialog({
+    project,
+    onStartInCurrent: () => handleLaunchAgent(agent.id, undefined, "add_feature"),
+    onWorktreeCreated: async (result) => {
+      if (result.warning) {
+        showToast(toastContainer, result.warning, "warning");
+      }
+      try {
+        const reqId = ++latestListRequestId;
+        const updated = await selectProject(result.path);
+        if (reqId === latestListRequestId) {
+          applyProjectList(updated);
+        }
+      } catch (err) {
+        showToast(toastContainer, formatError(err).text, "error");
+        return;
+      }
+      await handleLaunchAgent(agent.id, undefined, "add_feature");
+    },
   });
 }
 

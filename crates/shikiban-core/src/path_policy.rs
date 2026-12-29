@@ -12,6 +12,11 @@ pub trait FsProbe {
     fn is_dir(&self, path: &str) -> bool;
 }
 
+/// 機能追加ワークツリー名の最大長（仕様 023 §3.6）。
+pub const MAX_WORKTREE_NAME_LEN: usize = 50;
+
+const RESERVED_WORKTREE_NAMES: &[&str] = &["main", "master", "worktrees"];
+
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -200,6 +205,47 @@ pub fn validate_project_name(name: &str) -> Result<(), UiError> {
         return Err(UiError::new(
             ErrorCode::NameInvalid,
             format!("Windows の予約名（{name}）はプロジェクト名に使用できません"),
+        ));
+    }
+    Ok(())
+}
+
+/// 機能追加ワークツリー名（フォルダー名とブランチ名）を仕様 023 §3.6 の規則で検証する。
+/// 規則: `^[a-z0-9][a-z0-9_-]{0,49}$`、Windows の予約名、`main` / `master` / `worktrees` を拒否。
+pub fn validate_worktree_name(name: &str) -> Result<(), UiError> {
+    if name.is_empty() || name.len() > MAX_WORKTREE_NAME_LEN {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("名前は 1〜{MAX_WORKTREE_NAME_LEN} 文字で指定してください"),
+        ));
+    }
+    let bytes = name.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            "名前の先頭は英小文字または数字にしてください",
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            "名前に使用できる文字は英小文字・数字と _ - のみです",
+        ));
+    }
+    if RESERVED_WORKTREE_NAMES.contains(&name) {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("'{name}' は予約されているため使用できません"),
+        ));
+    }
+    let upper = name.to_ascii_uppercase();
+    if RESERVED_WINDOWS_NAMES.contains(&upper.as_str()) {
+        return Err(UiError::new(
+            ErrorCode::NameInvalid,
+            format!("Windows の予約名（{name}）は使用できません"),
         ));
     }
     Ok(())

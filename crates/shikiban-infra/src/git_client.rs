@@ -159,6 +159,24 @@ impl GitClient {
         parse_rev_list_left_right_count(&out.stdout)
     }
 
+    /// `git show-ref --verify --quiet refs/heads/<branch>`（読み取り専用）
+    pub fn branch_exists(
+        &self,
+        configured_path: &str,
+        repo_dir: &str,
+        branch: &str,
+    ) -> Result<bool, UiError> {
+        let op = GitOp::ShowRefBranch {
+            branch: branch.to_string(),
+        };
+        let out = self.run_git(configured_path, repo_dir, &op, None, &[])?;
+        match out.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(git_failed(&out)),
+        }
+    }
+
     /// `git add -A`
     pub fn add_all(&self, configured_path: &str, repo_dir: &str) -> Result<(), UiError> {
         let out = self.run_git(

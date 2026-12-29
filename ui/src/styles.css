@@ -1117,12 +1117,23 @@ body {
   font: inherit;
 }
 
-.workflow-dialog label:not([hidden]):has(input[type="checkbox"]) {
+.workflow-dialog label:not([hidden]):has(input[type="checkbox"]),
+.workflow-dialog label:not([hidden]):has(input[type="radio"]) {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-direction: row-reverse;
   justify-content: start;
+}
+
+.workflow-dialog .field-error {
+  color: var(--danger-text);
+  margin: 4px 0 0;
+  font-size: 0.9em;
+}
+
+.workflow-dialog .field-error:empty {
+  display: none;
 }
 
 .workflow-dialog fieldset {

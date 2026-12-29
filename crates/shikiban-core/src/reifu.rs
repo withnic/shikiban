@@ -131,6 +131,7 @@ pub enum ReifuCommandKind {
     Ps,
     PhaseList,
     Run,
+    WorktreeAdd,
 }
 
 /// reifu の終了コードの正常系の分類（エラー以外の結果）。
@@ -337,6 +338,20 @@ pub fn args_phase_list(dir: &str) -> Result<Vec<String>, UiError> {
         "list".to_string(),
         dir.to_string(),
         "--json".to_string(),
+    ])
+}
+
+/// `reifu worktree add --json --from <from_branch> <name>` の引数を組み立てる（仕様 023 §3.6）。
+pub fn args_worktree_add(from_branch: &str, name: &str) -> Result<Vec<String>, UiError> {
+    crate::git::validate_branch_ref_name(from_branch)?;
+    crate::path_policy::validate_worktree_name(name)?;
+    Ok(vec![
+        "worktree".to_string(),
+        "add".to_string(),
+        "--json".to_string(),
+        "--from".to_string(),
+        from_branch.to_string(),
+        name.to_string(),
     ])
 }
 
@@ -755,6 +770,18 @@ pub struct SyncReport {
     pub skills: Vec<LinkReport>,
 }
 
+/// `reifu worktree add --json` のレスポンス（仕様 023 §3.6）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeAddReport {
+    pub path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub linked: bool,
+    #[serde(default)]
+    pub synced: bool,
+}
+
 /// `reifu link <dir> [--check | --force] --json` のレスポンス。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCommandReport {
@@ -954,6 +981,10 @@ pub fn parse_sync_report(json: &str) -> Result<SyncReport, UiError> {
 
 pub fn parse_link_report(json: &str) -> Result<LinkCommandReport, UiError> {
     serde_json::from_str(json).map_err(|err| bad_output("link", err))
+}
+
+pub fn parse_worktree_add_report(json: &str) -> Result<WorktreeAddReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("worktree add", err))
 }
 
 /// `reifu run --stream-json` の 1 行を解析し、`schema_version == 1` を検証する。

@@ -192,6 +192,12 @@
       "at": "2026-12-29T14:21:19Z",
       "source": "run",
       "run_id": "20261229T140842Z-432f4a1be76eb557"
+    },
+    "35_feature_worktree": {
+      "status": "completed",
+      "at": "2026-12-29T14:27:26Z",
+      "source": "run",
+      "run_id": "20261229T140842Z-432f4a1be76eb557"
     }
   }
 }

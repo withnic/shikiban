@@ -1,10 +1,10 @@
 use shikiban_core::error::ErrorCode;
 use shikiban_core::reifu::{
     args_init, args_link, args_new, args_preset_list, args_run, args_status, args_sync,
-    classify_exit_code, parse_link_report, parse_presets, parse_run_event_line, parse_setup_report,
-    parse_status_report, parse_sync_report, validate_agent_name, LinkAction, PhaseStatus,
-    ReifuCommandKind, ReifuExitOutcome, RunEvent, RunEventType, RunOptions, RunProgress, RunResult,
-    RUN_EVENT_SCHEMA_VERSION,
+    args_worktree_add, classify_exit_code, parse_link_report, parse_presets, parse_run_event_line,
+    parse_setup_report, parse_status_report, parse_sync_report, parse_worktree_add_report,
+    validate_agent_name, LinkAction, PhaseStatus, ReifuCommandKind, ReifuExitOutcome, RunEvent,
+    RunEventType, RunOptions, RunProgress, RunResult, RUN_EVENT_SCHEMA_VERSION,
 };
 
 const SAMPLE_DIR: &str = r"C:\Users\me\projects\sample";
@@ -1284,4 +1284,46 @@ fn resolves_ps_agent_for_run_gate_logs_missing_and_non_run_commands() {
             None
         );
     }
+}
+
+#[test]
+fn builds_and_parses_worktree_add_args_and_report() {
+    assert_eq!(
+        args_worktree_add("main", "feat-1").unwrap(),
+        vec!["worktree", "add", "--json", "--from", "main", "feat-1"]
+    );
+    assert_eq!(
+        args_worktree_add("-bad", "feat-1").unwrap_err().code,
+        ErrorCode::UnsafeArgument
+    );
+    assert_eq!(
+        args_worktree_add("main", "main").unwrap_err().code,
+        ErrorCode::NameInvalid
+    );
+    assert_eq!(
+        args_worktree_add("main", "-feat").unwrap_err().code,
+        ErrorCode::NameInvalid
+    );
+
+    let ok = parse_worktree_add_report(
+        r#"{"path":"C:\\hub\\feat-1","branch":"feat-1","linked":true,"synced":true}"#,
+    )
+    .unwrap();
+    assert_eq!(ok.path, r"C:\hub\feat-1");
+    assert_eq!(ok.branch.as_deref(), Some("feat-1"));
+    assert!(ok.linked);
+    assert!(ok.synced);
+
+    let unlinked =
+        parse_worktree_add_report(r#"{"path":"C:\\hub\\feat-2","linked":false,"synced":false}"#)
+            .unwrap();
+    assert_eq!(unlinked.path, r"C:\hub\feat-2");
+    assert_eq!(unlinked.branch, None);
+    assert!(!unlinked.linked);
+    assert!(!unlinked.synced);
+
+    assert_eq!(
+        parse_worktree_add_report("{not json").unwrap_err().code,
+        ErrorCode::ReifuBadOutput
+    );
 }

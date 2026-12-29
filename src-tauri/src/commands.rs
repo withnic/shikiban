@@ -5,20 +5,21 @@ use shikiban_core::config::{
     AgentDef, Config, EditorDef, LauncherKind, Prompts, MAX_WORKSPACE_DIRS,
 };
 use shikiban_core::error::{ErrorCode, UiError};
-use shikiban_core::git::GitStatusEntry;
+use shikiban_core::git::{validate_branch_ref_name, GitStatusEntry};
 use shikiban_core::launch::{plan_agent, plan_editor, LaunchMode, Launcher, PromptKind};
 use shikiban_core::path_policy::{
     find_parent_repo, join_child_path, normalize_path_key, resolve_project_dir,
-    resolve_within_root, validate_local_absolute_path, FsProbe,
+    resolve_within_root, validate_local_absolute_path, validate_worktree_name, FsProbe,
 };
 use shikiban_core::reifu::{
-    validate_preset_in_list, validate_setup_target, LinkAction, LinkCommandReport, Preset,
-    SetupKind, SetupReport, SetupRequest, StatusReport, SyncReport, ValidatedSetup,
+    parse_worktree_add_report, validate_preset_in_list, validate_setup_target, LinkAction,
+    LinkCommandReport, Preset, SetupKind, SetupReport, SetupRequest, StatusReport, SyncReport,
+    ValidatedSetup,
 };
 use shikiban_core::setup::MissingPresetTool;
 use shikiban_core::stage::{determine_stage, StageInfo, StageInput};
 use shikiban_core::state::{build_project_list, NewDefaults, ProjectListItem};
-use shikiban_infra::exec::resolve_executable;
+use shikiban_infra::exec::{resolve_executable, stderr_tail, ActiveOp, STDERR_TAIL_LINES};
 use shikiban_infra::fs::{
     discover_workspace_projects, list_dir as infra_list_dir, DirListing, OsFsProbe,
 };
@@ -1151,6 +1152,262 @@ fn select_project_in_runtime(
     runtime.state = next_state;
 
     Ok(build_list_response(runtime))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CreateFeatureWorktreeResult {
+    pub path: String,
+    pub branch: Option<String>,
+    pub warning: Option<String>,
+}
+
+fn require_listed_base_worktree(
+    runtime: &AppRuntime,
+    canonical_project: &str,
+) -> CommandResult<String> {
+    let key = normalize_path_key(canonical_project);
+    let listed = build_project_list_with_groups(runtime);
+    let Some(item) = listed
+        .iter()
+        .find(|item| normalize_path_key(&item.path) == key)
+    else {
+        return Err(UiError::new(
+            ErrorCode::PathOutsideRoot,
+            "一覧にあるプロジェクトを指定してください",
+        ));
+    };
+    if item.group_key.is_none() || !item.is_base {
+        return Err(UiError::new(
+            ErrorCode::PathInvalid,
+            "機能追加のワークツリーは基準ワークツリーから作成してください",
+        ));
+    }
+    Ok(item.path.clone())
+}
+
+fn worktree_output_tail(out: &shikiban_infra::exec::ExecOutput) -> String {
+    let err = stderr_tail(&out.stderr, STDERR_TAIL_LINES);
+    if !err.trim().is_empty() {
+        return err;
+    }
+    stderr_tail(&out.stdout, STDERR_TAIL_LINES)
+}
+
+fn has_duplicate_worktree_folder(
+    base_info: &shikiban_infra::worktree::WorktreeInfo,
+    name: &str,
+) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(parent) = std::path::Path::new(&base_info.path).parent() {
+        candidates.push(parent.join(name));
+    }
+    if !base_info.is_main_worktree {
+        if let Some(hub_dir) = base_info.common_dir.parent() {
+            candidates.push(hub_dir.join(name));
+            candidates.push(hub_dir.join("worktrees").join(name));
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|p| p.to_str().map(str::to_owned))
+        .any(|p| OsFsProbe.exists(&p))
+}
+
+fn create_feature_worktree_on_disk(
+    base_root: &str,
+    name: &str,
+    reifu_client: &ReifuClient,
+    reifu_path: &str,
+    git_client: &GitClient,
+    git_path: &str,
+) -> CommandResult<CreateFeatureWorktreeResult> {
+    validate_worktree_name(name)?;
+
+    let base_info = shikiban_infra::worktree::inspect_worktree(base_root).ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "Git ワークツリーの情報を読み取れませんでした",
+        )
+    })?;
+    let base_branch = base_info.branch.clone().ok_or_else(|| {
+        UiError::new(
+            ErrorCode::GitFailed,
+            "基準ワークツリーの HEAD がブランチを指していません（切り離された HEAD）",
+        )
+    })?;
+    validate_branch_ref_name(&base_branch)?;
+
+    let base_lease = reifu_client
+        .busy_tracker()
+        .try_acquire(&base_info.path, ActiveOp::SingleOp("reifu worktree add"))?;
+
+    if !git_client
+        .status_porcelain(git_path, &base_info.path)?
+        .is_empty()
+    {
+        return Err(UiError::new(
+            ErrorCode::GitFailed,
+            "未コミットの変更があるため、ワークツリーを作成できません",
+        ));
+    }
+    if git_client.branch_exists(git_path, &base_info.path, name)? {
+        return Err(UiError::new(
+            ErrorCode::ProjectExists,
+            format!("同じ名前のローカルブランチ '{name}' がすでに存在します"),
+        ));
+    }
+    if has_duplicate_worktree_folder(&base_info, name) {
+        return Err(UiError::new(
+            ErrorCode::ProjectExists,
+            format!("同じ名前のフォルダー '{name}' がすでに存在します"),
+        ));
+    }
+
+    let out = reifu_client.worktree_add_with_lease(
+        reifu_path,
+        &base_info.path,
+        &base_branch,
+        name,
+        &base_lease,
+    )?;
+
+    let fail_with_tail = |prefix: &str| {
+        let tail = worktree_output_tail(&out);
+        let msg = if tail.trim().is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}\n{tail}")
+        };
+        UiError::new(ErrorCode::ReifuFailed, msg)
+    };
+
+    if !matches!(out.exit_code, Some(0 | 1)) {
+        return Err(fail_with_tail(&format!(
+            "ワークツリーの作成に失敗しました（終了コード {}）",
+            out.exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "不明".to_string())
+        )));
+    }
+
+    let report = parse_worktree_add_report(&out.stdout)
+        .map_err(|_| fail_with_tail("ワークツリーの作成結果を読み取れませんでした"))?;
+
+    validate_local_absolute_path(&report.path)
+        .map_err(|_| fail_with_tail("作成されたワークツリーのパスが不正です"))?;
+    let canon_new = OsFsProbe
+        .canonicalize(&report.path)
+        .map_err(|_| fail_with_tail("作成されたワークツリーが見つかりません"))?;
+    validate_local_absolute_path(&canon_new)
+        .map_err(|_| fail_with_tail("作成されたワークツリーのパスが不正です"))?;
+
+    let new_key = normalize_path_key(&canon_new);
+    if new_key == normalize_path_key(&base_info.path) {
+        return Err(fail_with_tail(
+            "作成されたワークツリーが基準ワークツリーと同じです",
+        ));
+    }
+
+    let verified_member = shikiban_infra::worktree::discover_group_worktrees(&base_info.common_dir)
+        .into_iter()
+        .find(|m| normalize_path_key(&m.path) == new_key);
+    let Some(member) = verified_member else {
+        return Err(fail_with_tail(
+            "作成されたフォルダーが同じグループのワークツリーとして確認できませんでした",
+        ));
+    };
+
+    let mut warning = None;
+    if !report.linked {
+        let new_lease = reifu_client
+            .busy_tracker()
+            .try_acquire(&member.path, ActiveOp::SingleOp("reifu worktree add"))?;
+        match git_client.status_porcelain(git_path, &member.path) {
+            Ok(entries) if entries.is_empty() => {
+                if let Err(err) = reifu_client.link_with_lease(
+                    reifu_path,
+                    &member.path,
+                    LinkAction::Force,
+                    &new_lease,
+                ) {
+                    warning = Some(format!("リンクのやり直しに失敗しました: {}", err.message));
+                } else if let Err(err) =
+                    reifu_client.sync_with_lease(reifu_path, &member.path, false, &new_lease)
+                {
+                    warning = Some(format!("同期のやり直しに失敗しました: {}", err.message));
+                } else {
+                    match git_client.status_porcelain(git_path, &member.path) {
+                        Ok(after) if after.is_empty() => {}
+                        Ok(_) => {
+                            warning = Some(
+                                "リンクと同期のやり直し後、新しいワークツリーに未コミットの差分があります"
+                                    .to_string(),
+                            );
+                        }
+                        Err(err) => {
+                            warning = Some(format!(
+                                "リンクと同期のやり直し後の状態確認に失敗しました: {}",
+                                err.message
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(_) => {
+                warning = Some(
+                    "新しいワークツリーに未コミットの差分があったため、リンクと同期のやり直しを飛ばしました"
+                        .to_string(),
+                );
+            }
+            Err(err) => {
+                warning = Some(format!(
+                    "新しいワークツリーの状態確認に失敗したため、リンクと同期のやり直しを飛ばしました: {}",
+                    err.message
+                ));
+            }
+        }
+    }
+
+    Ok(CreateFeatureWorktreeResult {
+        path: member.path,
+        branch: report
+            .branch
+            .or(member.branch)
+            .or_else(|| Some(name.to_string())),
+        warning,
+    })
+}
+
+#[tauri::command]
+pub async fn create_feature_worktree(
+    project: String,
+    name: String,
+    runtime: State<'_, ManagedRuntime>,
+) -> CommandResult<CreateFeatureWorktreeResult> {
+    validate_worktree_name(&name)?;
+    let canonical = resolve_project_dir(&project, &OsFsProbe)?;
+    let (base_root, reifu_client, reifu_path, git_client, git_path) = {
+        let guard = runtime.0.lock().map_err(|_| lock_error())?;
+        let base_root = require_listed_base_worktree(&guard, &canonical)?;
+        (
+            base_root,
+            guard.reifu_client.clone(),
+            guard.config.general.reifu_path.clone(),
+            guard.git_client.clone(),
+            guard.config.general.git_path.clone(),
+        )
+    };
+    run_blocking(move || {
+        create_feature_worktree_on_disk(
+            &base_root,
+            &name,
+            &reifu_client,
+            &reifu_path,
+            &git_client,
+            &git_path,
+        )
+    })
+    .await
 }
 
 fn build_project_list_with_groups(runtime: &AppRuntime) -> Vec<ProjectListItem> {
@@ -2479,5 +2736,339 @@ pub(crate) mod tests {
         // ディスク上のファイルは消さない
         assert!(main_wt.exists());
         assert!(feat_wt.exists());
+    }
+
+    fn setup_bare_hub_for_create(
+        root: &std::path::Path,
+        run_git: &dyn Fn(&std::path::Path, &[&str]),
+    ) -> (std::path::PathBuf, String) {
+        let hub = root.join("hub");
+        let bare = hub.join(".bare");
+        fs::create_dir_all(&bare).unwrap();
+        run_git(&bare, &["init", "--bare", "-b", "main"]);
+        let main_wt = hub.join("main");
+        run_git(
+            &bare,
+            &["worktree", "add", "-b", "main", main_wt.to_str().unwrap()],
+        );
+        fs::write(main_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+        run_git(&main_wt, &["add", "-A"]);
+        run_git(&main_wt, &["commit", "-m", "init"]);
+        let main_canon = OsFsProbe.canonicalize(main_wt.to_str().unwrap()).unwrap();
+        (hub, main_canon)
+    }
+
+    fn run_isolated_git(cwd: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn fake_worktree_reifu_client(git_exe: &str, extra: &[(&str, &str)]) -> ReifuClient {
+        let mut envs: Vec<(String, String)> = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "NUL"),
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+            ("FAKE_REIFU_GIT_PATH", git_exe),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        for (k, v) in extra {
+            envs.push(((*k).to_string(), (*v).to_string()));
+        }
+        ReifuClient::new().with_extra_env(envs)
+    }
+
+    #[test]
+    fn create_feature_worktree_succeeds_on_exit_0_and_retries_link_sync_on_exit_1() {
+        let tmp = tempdir().unwrap();
+        let (_hub, main_canon) = setup_bare_hub_for_create(tmp.path(), &run_isolated_git);
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        let reifu_exe = fake_reifu_executable();
+
+        // Exit 0 正常系
+        let log_ok = tmp.path().join("args-ok.jsonl");
+        let client_ok = fake_worktree_reifu_client(
+            &git_exe,
+            &[("FAKE_REIFU_ARGS_LOG_FILE", log_ok.to_str().unwrap())],
+        );
+        let created = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-ok",
+            &client_ok,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap();
+        assert_eq!(created.branch.as_deref(), Some("feat-ok"));
+        assert_eq!(created.warning, None);
+        assert!(std::path::Path::new(&created.path)
+            .join(".reifu.jsonc")
+            .is_file());
+        let recorded_ok: Vec<Vec<String>> = fs::read_to_string(&log_ok)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            recorded_ok,
+            vec![vec![
+                "worktree", "add", "--json", "--from", "main", "feat-ok"
+            ]]
+        );
+
+        // Exit 1 で作成済み (linked: false) -> link --force -> sync を順にやり直す
+        let log_retry = tmp.path().join("args-retry.jsonl");
+        let client_retry = fake_worktree_reifu_client(
+            &git_exe,
+            &[
+                ("FAKE_REIFU_WORKTREE_ADD", "link_fail"),
+                ("FAKE_REIFU_ARGS_LOG_FILE", log_retry.to_str().unwrap()),
+            ],
+        );
+        let retried = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-retry",
+            &client_retry,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap();
+        assert_eq!(retried.warning, None);
+        let recorded_retry: Vec<Vec<String>> = fs::read_to_string(&log_retry)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            recorded_retry,
+            vec![
+                vec!["worktree", "add", "--json", "--from", "main", "feat-retry"],
+                vec!["link", &retried.path, "--force", "--json"],
+                vec!["sync", &retried.path, "--json"],
+            ]
+        );
+
+        // Exit 1 + sync 後に差分が残る -> 作成は成功し warning を返す
+        let client_dirty = fake_worktree_reifu_client(
+            &git_exe,
+            &[
+                ("FAKE_REIFU_WORKTREE_ADD", "link_fail"),
+                ("FAKE_REIFU_SYNC_DIRTY", "1"),
+            ],
+        );
+        let with_warn = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-dirty-sync",
+            &client_dirty,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap();
+        assert!(with_warn.warning.is_some());
+        assert!(std::path::Path::new(&with_warn.path).is_dir());
+
+        // Exit 1 + link --force が失敗 -> 作成は成功し warning を返す
+        let client_link_err = fake_worktree_reifu_client(
+            &git_exe,
+            &[
+                ("FAKE_REIFU_WORKTREE_ADD", "link_fail"),
+                ("FAKE_REIFU_LINK_FAIL", "1"),
+            ],
+        );
+        let with_link_warn = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-link-err",
+            &client_link_err,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap();
+        assert!(
+            with_link_warn
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("リンクのやり直しに失敗")),
+            "{:?}",
+            with_link_warn.warning
+        );
+    }
+
+    #[test]
+    fn create_feature_worktree_rejects_uncreated_wrong_path_and_invalid_preconditions() {
+        let tmp = tempdir().unwrap();
+        let (hub, main_canon) = setup_bare_hub_for_create(tmp.path(), &run_isolated_git);
+        let git = isolated_git();
+        let git_exe = shikiban_infra::git_client::resolve_git("").unwrap();
+        let reifu_exe = fake_reifu_executable();
+
+        // Exit 1 で作成されていない場合 -> stderr 末尾を含むエラー
+        let client_fail = fake_worktree_reifu_client(
+            &git_exe,
+            &[("FAKE_REIFU_WORKTREE_ADD", "fail_not_created")],
+        );
+        let err = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-none",
+            &client_fail,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ReifuFailed);
+        assert!(err.message.contains("simulated worktree creation failure"));
+
+        // JSON の path が別のフォルダーを指す場合 -> エラーで返し、そのフォルダーは消さない
+        let unrelated = tmp.path().join("unrelated");
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(unrelated.join(".reifu.jsonc"), "{}\n").unwrap();
+        let unrelated_canon = OsFsProbe.canonicalize(unrelated.to_str().unwrap()).unwrap();
+        for mode in ["wrong_path", "wrong_path_exit_1"] {
+            let client_wrong = fake_worktree_reifu_client(
+                &git_exe,
+                &[
+                    ("FAKE_REIFU_WORKTREE_ADD", mode),
+                    ("FAKE_REIFU_WORKTREE_WRONG_PATH", &unrelated_canon),
+                ],
+            );
+            let err = create_feature_worktree_on_disk(
+                &main_canon,
+                "feat-wrong",
+                &client_wrong,
+                reifu_exe,
+                &git,
+                &git_exe,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ReifuFailed);
+            assert!(unrelated.exists(), "must never delete unrelated folder");
+        }
+
+        // 重複フォルダー（reifu を起動しない）
+        let args_log = tmp.path().join("args-dup.jsonl");
+        let client_dup = fake_worktree_reifu_client(
+            &git_exe,
+            &[("FAKE_REIFU_ARGS_LOG_FILE", args_log.to_str().unwrap())],
+        );
+        let dup_dir = hub.join("dup-dir");
+        fs::create_dir(&dup_dir).unwrap();
+        let err = create_feature_worktree_on_disk(
+            &main_canon,
+            "dup-dir",
+            &client_dup,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ProjectExists);
+        assert!(!args_log.exists());
+
+        // 重複ローカルブランチ（reifu を起動しない）
+        run_isolated_git(std::path::Path::new(&main_canon), &["branch", "dup-branch"]);
+        let err = create_feature_worktree_on_disk(
+            &main_canon,
+            "dup-branch",
+            &client_dup,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ProjectExists);
+        assert!(!args_log.exists());
+
+        // 未コミットの変更（reifu を起動しない）
+        let dirty_file = std::path::Path::new(&main_canon).join("dirty.txt");
+        fs::write(&dirty_file, "x").unwrap();
+        let err = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-clean",
+            &client_dup,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GitFailed);
+        assert!(!args_log.exists());
+        fs::remove_file(&dirty_file).unwrap();
+
+        // 切り離された HEAD（reifu を起動しない）
+        run_isolated_git(
+            std::path::Path::new(&main_canon),
+            &["checkout", "--detach", "HEAD"],
+        );
+        let err = create_feature_worktree_on_disk(
+            &main_canon,
+            "feat-detached",
+            &client_dup,
+            reifu_exe,
+            &git,
+            &git_exe,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GitFailed);
+        assert!(!args_log.exists());
+
+        // 一覧にないパス・基準でないワークツリーは require_listed_base_worktree で拒否
+        run_isolated_git(std::path::Path::new(&main_canon), &["checkout", "main"]);
+        let feat_wt = hub.join("feat-nonbase");
+        run_isolated_git(
+            &hub.join(".bare"),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat-nonbase",
+                feat_wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        fs::write(feat_wt.join(".reifu.jsonc"), "{}\n").unwrap();
+        let feat_canon = OsFsProbe.canonicalize(feat_wt.to_str().unwrap()).unwrap();
+
+        let mut runtime = test_runtime(&tmp.path().join("app"));
+        assert_eq!(
+            require_listed_base_worktree(&runtime, &main_canon)
+                .unwrap_err()
+                .code,
+            ErrorCode::PathOutsideRoot
+        );
+        add_project_in_runtime(&mut runtime, &main_canon, "2026-12-29T00:00:00Z").unwrap();
+        assert_eq!(
+            require_listed_base_worktree(&runtime, &main_canon).unwrap(),
+            main_canon
+        );
+        assert_eq!(
+            require_listed_base_worktree(&runtime, &feat_canon)
+                .unwrap_err()
+                .code,
+            ErrorCode::PathInvalid
+        );
     }
 }

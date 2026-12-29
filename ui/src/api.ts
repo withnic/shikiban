@@ -447,6 +447,19 @@ export async function selectProject(path: string): Promise<ProjectListResponse> 
   return invoke<ProjectListResponse>("select_project", { path });
 }
 
+export interface CreateFeatureWorktreeResult {
+  path: string;
+  branch: string | null;
+  warning: string | null;
+}
+
+export async function createFeatureWorktree(
+  project: string,
+  name: string,
+): Promise<CreateFeatureWorktreeResult> {
+  return invoke<CreateFeatureWorktreeResult>("create_feature_worktree", { project, name });
+}
+
 export async function launchAgent(
   agentId: string,
   dir?: string,

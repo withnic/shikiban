@@ -1,9 +1,9 @@
 use shikiban_core::error::ErrorCode;
 use shikiban_core::git::{
     args_add_all, args_commit, args_init, args_rev_list_left_right_count, args_rev_parse_head,
-    args_status_porcelain, build_git_args, parse_porcelain_z, parse_rev_list_left_right_count,
-    validate_branch_ref_name, validate_commit_message, GitOp, RevListCounts,
-    MAX_COMMIT_MESSAGE_LEN,
+    args_show_ref_branch, args_status_porcelain, build_git_args, parse_porcelain_z,
+    parse_rev_list_left_right_count, validate_branch_ref_name, validate_commit_message, GitOp,
+    RevListCounts, MAX_COMMIT_MESSAGE_LEN,
 };
 
 #[test]
@@ -31,6 +31,14 @@ fn builds_allowed_git_arguments() {
             "--count",
             "refs/heads/release/v1.0...HEAD"
         ]
+    );
+    assert_eq!(
+        args_show_ref_branch("feat-1").unwrap(),
+        vec!["show-ref", "--verify", "--quiet", "refs/heads/feat-1"]
+    );
+    assert_eq!(
+        args_show_ref_branch("-bad").unwrap_err().code,
+        ErrorCode::UnsafeArgument
     );
     assert_eq!(args_add_all(), vec!["add", "-A"]);
     assert_eq!(
@@ -197,18 +205,30 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
         GitOp::RevListLeftRightCount {
             base_branch: "main".to_string(),
         },
+        GitOp::ShowRefBranch {
+            branch: "feat-1".to_string(),
+        },
         GitOp::AddAll,
         GitOp::Commit {
             message: "test".to_string(),
         },
     ];
-    let allowed_subcmds = ["init", "status", "rev-parse", "rev-list", "add", "commit"];
+    let allowed_subcmds = [
+        "init",
+        "status",
+        "rev-parse",
+        "rev-list",
+        "show-ref",
+        "add",
+        "commit",
+    ];
     for op in &all_ops {
         let subcmd = match op {
             GitOp::Init => "init",
             GitOp::StatusPorcelain => "status",
             GitOp::RevParseHead => "rev-parse",
             GitOp::RevListLeftRightCount { .. } => "rev-list",
+            GitOp::ShowRefBranch { .. } => "show-ref",
             GitOp::AddAll => "add",
             GitOp::Commit { .. } => "commit",
         };
@@ -235,6 +255,7 @@ fn security_core_git_public_api_only_allows_safe_subcommands() {
             "validate_branch_ref_name",
             "args_rev_list_left_right_count",
             "parse_rev_list_left_right_count",
+            "args_show_ref_branch",
             "args_init",
             "args_status_porcelain",
             "args_rev_parse_head",

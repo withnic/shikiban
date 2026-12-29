@@ -39,11 +39,11 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 | :---- | :---- | :---- |
 | `shikiban-core` | `config` | TOML 設定の型・既定値・内蔵定義とのマージ・バリデーション（02 §2.1・§3） |
 |  | `state` | `state.json` の型、`projects` の追加・更新・上限、一覧の並び |
-|  | `path_policy` | UNC の拒否、プロジェクト内判定（正規化済みのパス同士で比較）、新しいプロジェクト名の検査 |
+|  | `path_policy` | UNC の拒否、プロジェクト内判定（正規化済みのパス同士で比較）、新しいプロジェクト名・機能追加ワークツリー名の検査 |
 |  | `launch` | エージェント・エディターの定義と作業ディレクトリ・最初の指示から `LaunchPlan`（program / args / cwd / 方式）を作る。`{prompt}` の置き換え、`.cmd` の包み方、`wt` の `;` エスケープ、危険文字の拒否 |
 |  | `chat` | AI チャット（仕様 022 §3.6）の AI 列挙・本文と会話 ID の検査・引数と標準入力の組み立て・1 行 1 JSON 出力の解析 |
 |  | `reifu` | reifu の引数の組み立てと、JSON / NDJSON の型と解析、終了コードの意味づけ、ランの表示状態のリデューサー |
-|  | `git` | Git の引数の組み立てと、`status --porcelain -z`・`rev-list --left-right --count` の解析 |
+|  | `git` | Git の引数の組み立てと、`status --porcelain -z`・`rev-list --left-right --count`・`show-ref --verify --quiet` の解析 |
 |  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
 |  | `setup` | セットアップ項目の定数表、状態判定（`evaluate_setup`）、winget / npm / rustup / vswhere / `git config` の引数組み立て、Git 名前・メール検証、reifu リリース選択・URL/リダイレクト許可ホスト・チェックサム・zip パス検証、`PATH` 合成・追加 |
 | `shikiban-infra` | `store` | 設定・状態ファイルの読み書き（アトミックな置き換え）。保存先のディレクトリは引数で受ける |
@@ -67,11 +67,11 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
-| `ui` | `api.ts` / `projects.ts` / `dashboard_poller.ts` / `progress_view.ts` / `specs_view.ts` / `markdown.ts` / `chat.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | 3 列レイアウト（左: プロジェクト一覧のワークツリーツリー・状態・キーボード操作・フォーカス/スクロール/開閉保持・ポーリング・ウィンドウ復帰時の差分チェック再取得、中央: 進捗・仕様タブ・安全な Markdown 描画・段階・reifu パネル・ツリー、右: AI チャット）、新規作成と導入・Phase 0 の資料・コミット確認・ランの進み具合・設定・初回起動時のセットアップと案内バナー |
+| `ui` | `api.ts` / `projects.ts` / `dashboard_poller.ts` / `progress_view.ts` / `specs_view.ts` / `markdown.ts` / `chat.ts` / `new_project.ts` / `add_feature_dialog.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | 3 列レイアウト（左: プロジェクト一覧のワークツリーツリー・状態・キーボード操作・フォーカス/スクロール/開閉保持・ポーリング・ウィンドウ復帰時の差分チェック再取得、中央: 進捗・仕様タブ・安全な Markdown 描画・段階・reifu パネル・ツリー、右: AI チャット）、新規作成と導入・機能追加ワークツリー作成・Phase 0 の資料・コミット確認・ランの進み具合・設定・初回起動時のセットアップと案内バナー |
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`get_project_overview(project)` / `list_running()`、`list_project_docs(active_phase?)` / `read_project_doc(path)`、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`chat_send(project, agent, message, allow_edit)` / `chat_cancel(project, agent)` / `chat_reset(project, agent)`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project` / `create_feature_worktree(project, name)`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`get_project_overview(project)` / `list_running()`、`list_project_docs(active_phase?)` / `read_project_doc(path)`、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`chat_send(project, agent, message, allow_edit)` / `chat_cancel(project, agent)` / `chat_reset(project, agent)`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 * `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
@@ -107,7 +107,7 @@ shikiban/
 │   └── src/{main,app,chat,commands,executables,overview,project_docs,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
-│   └── src/{main,api,projects,dashboard_poller,progress_view,specs_view,markdown,chat,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
+│   └── src/{main,api,projects,dashboard_poller,progress_view,specs_view,markdown,chat,new_project,add_feature_dialog,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
 │       └── *.test.ts
 ├── docs/
 │   ├── design/

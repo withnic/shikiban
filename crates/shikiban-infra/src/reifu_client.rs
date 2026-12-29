@@ -3,16 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shikiban_core::error::{ErrorCode, UiError};
+use shikiban_core::path_policy::validate_local_absolute_path;
 use shikiban_core::reifu::{
     args_init, args_link, args_new, args_phase_list, args_preset_list, args_ps, args_status,
-    args_sync, classify_exit_code, parse_link_report, parse_phase_list, parse_presets,
-    parse_ps_report, parse_setup_report, parse_status_report, parse_sync_report, LinkAction,
-    LinkCommandReport, PhaseListReport, Preset, PsReport, ReifuCommandKind, ReifuExitOutcome,
-    SetupReport, StatusReport, SyncReport,
+    args_sync, args_worktree_add, classify_exit_code, parse_link_report, parse_phase_list,
+    parse_presets, parse_ps_report, parse_setup_report, parse_status_report, parse_sync_report,
+    LinkAction, LinkCommandReport, PhaseListReport, Preset, PsReport, ReifuCommandKind,
+    ReifuExitOutcome, SetupReport, StatusReport, SyncReport,
 };
 
 use crate::exec::{
-    resolve_required_exe, run_command, stderr_tail, ActiveOp, ExecOutput, ExecRequest,
+    resolve_required_exe, run_command, stderr_tail, ActiveOp, BusyLease, ExecOutput, ExecRequest,
     ProjectBusyTracker, ResolvedExecutable, STDERR_TAIL_LINES,
 };
 
@@ -259,6 +260,26 @@ impl ReifuClient {
         parse_sync_report(&out.stdout)
     }
 
+    /// すでに `dir` の `BusyLease` を保持した状態で `reifu sync` を実行する。
+    pub fn sync_with_lease(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        dry_run: bool,
+        _lease: &BusyLease,
+    ) -> Result<SyncReport, UiError> {
+        let args = args_sync(dir, dry_run)?;
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Sync,
+            args,
+            self.timeouts.standard,
+            None,
+            "reifu sync",
+        )?;
+        parse_sync_report(&out.stdout)
+    }
+
     /// `reifu link <dir> [--check | --force] --json`（`--check` の Exit 3 を正常に返す）
     pub fn link(
         &self,
@@ -280,6 +301,53 @@ impl ReifuClient {
             "reifu link",
         )?;
         parse_link_report(&out.stdout)
+    }
+
+    /// すでに `dir` の `BusyLease` を保持した状態で `reifu link` を実行する。
+    pub fn link_with_lease(
+        &self,
+        configured_path: &str,
+        dir: &str,
+        action: LinkAction,
+        _lease: &BusyLease,
+    ) -> Result<LinkCommandReport, UiError> {
+        let args = args_link(dir, action)?;
+        let kind = match action {
+            LinkAction::Check => ReifuCommandKind::LinkCheck,
+            LinkAction::Repair | LinkAction::Force => ReifuCommandKind::LinkApply,
+        };
+        let (out, _) = self.run_once(
+            configured_path,
+            kind,
+            args,
+            self.timeouts.standard,
+            None,
+            "reifu link",
+        )?;
+        parse_link_report(&out.stdout)
+    }
+
+    /// すでに `base_dir` の `BusyLease` を保持した状態で `reifu worktree add --json --from <from_branch> <name>` を実行し、
+    /// 生の `ExecOutput` を返す（リンク段階の Exit 1 でも作成結果の JSON を検証するため）。
+    pub fn worktree_add_with_lease(
+        &self,
+        configured_path: &str,
+        base_dir: &str,
+        from_branch: &str,
+        name: &str,
+        _lease: &BusyLease,
+    ) -> Result<ExecOutput, UiError> {
+        validate_local_absolute_path(base_dir)?;
+        let args = args_worktree_add(from_branch, name)?;
+        let program = resolve_reifu(configured_path)?;
+        let req = ExecRequest {
+            program,
+            args,
+            cwd: Some(base_dir.to_string()),
+            env: self.extra_env.clone(),
+            timeout: self.timeouts.setup,
+        };
+        run_command(&req).map_err(UiError::from)
     }
 
     pub fn trust_codex(&self, configured_path: &str, dir: &str) -> Result<(), UiError> {

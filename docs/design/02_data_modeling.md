@@ -146,6 +146,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `logs <dir> --json`: ランの記録（`agent` / `reviewer` / フェーズ状態・失敗情報）。古い記録の `implementer` / `implement_agent` は alias で読む（仕様 022 §3.1・§3.3）。
 * `sync <dir> [--dry-run] --json`: `SyncReport`（`dry_run`, `changed_paths[]`, `warnings[]`, `targets{}`）
 * `link <dir> [--check | --force] --json`: `LinkCommandReport`（`has_issues`, `links[]`）。`--check` の Exit 3 は「問題あり」として正常に読む
+* `worktree add --json --from <ref> <name>`: `WorktreeAddReport`（`path`, `branch?`, `linked`, `synced`）。リンク段階で終了コード 1 を返すことがあるため、作成結果の `path` が同じグループの仲間と確認できた場合は作成を成功扱いし、`linked: false` かつ新しいワークツリーがクリーンなときに限り `link --force` と `sync` をやり直す（仕様 023 §3.6）
 * `run <dir> ... --stream-json`: `schema_version: 1` の `RunEvent`。`schema_version` が 1 以外なら読むのをやめ、ランを「非対応の形式」として中止する
 
 ### 2.4 Git の出力（読み取る型）
@@ -153,6 +154,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `git status --porcelain=v1 -z --untracked-files=all`: コミット対象の一覧（状態の 2 文字とパス）。設計のコミットの確認画面と `get_project_overview` の `worktree.dirty` で使う。
 * `git rev-parse --verify HEAD`: コミットが 1 つでもあるか（段階の判定で使う）。
 * `git rev-list --left-right --count refs/heads/<base_branch>...HEAD`: 基準でないワークツリーにおける基準ブランチとの差（`behind` / `ahead`）。`get_project_overview` の `worktree` フィールドに載せる（仕様 023 §3.5）。失敗しても概要全体は失敗にせず `worktree` を `null` にする。
+* `git show-ref --verify --quiet refs/heads/<branch>`: 機能追加ワークツリー作成時のローカルブランチ重複チェック（`GitOp::ShowRefBranch`、仕様 023 §3.6）。
 
 ### 2.5 ワークツリーグループ（仕様 023 §3.1〜§3.3）
 
@@ -172,6 +174,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
   * `[prompts]` の各値: 1〜1000 文字、制御文字なし。
   * `reifu_path` / `git_path`: 空、または実在する `.exe` の絶対パス（正規化後もローカル絶対パスかつ `.exe` であること）。`workspace_dirs[]`: 実在するローカルディレクトリの絶対パス（最大 20 個）。
   * 新しいプロジェクトの名前: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、末尾が `.` でない、Windows の予約名（`CON` / `PRN` / `AUX` / `NUL` / `COM1`〜`COM9` / `LPT1`〜`LPT9`、拡張子付きを含む）でない。親フォルダーは実在し、`親\名前` はまだ存在しない。
+  * 機能追加ワークツリーの名前（仕様 023 §3.6）: `validate_worktree_name` で `^[a-z0-9][a-z0-9_-]{0,49}$`、`main` / `master` / `worktrees` および Windows の予約名でないことを検査し、フォルダー名とブランチ名に使う。
   * プリセット: `preset list` が返した名前のどれか。
   * コミットメッセージ: 1〜2000 文字、`\0` を含まない（改行は可）。
   * Git の名前・メールアドレス（セットアップ画面）: 前後の空白を除いて 1〜200 文字、改行・`\0` を含まない。メールアドレスは `@` を 1 つだけ含み、その前後が空でない。

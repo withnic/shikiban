@@ -13,6 +13,7 @@ pub enum GitOp {
     StatusPorcelain,
     RevParseHead,
     RevListLeftRightCount { base_branch: String },
+    ShowRefBranch { branch: String },
     AddAll,
     Commit { message: String },
 }
@@ -65,6 +66,7 @@ pub fn build_git_args(op: &GitOp) -> Result<Vec<String>, UiError> {
         GitOp::StatusPorcelain => Ok(args_status_porcelain()),
         GitOp::RevParseHead => Ok(args_rev_parse_head()),
         GitOp::RevListLeftRightCount { base_branch } => args_rev_list_left_right_count(base_branch),
+        GitOp::ShowRefBranch { branch } => args_show_ref_branch(branch),
         GitOp::AddAll => Ok(args_add_all()),
         GitOp::Commit { message } => args_commit(message),
     }
@@ -137,6 +139,17 @@ pub fn parse_rev_list_left_right_count(output: &str) -> Result<RevListCounts, Ui
         )
     })?;
     Ok(RevListCounts { ahead, behind })
+}
+
+/// `git show-ref --verify --quiet refs/heads/<branch>` の引数。
+pub fn args_show_ref_branch(branch: &str) -> Result<Vec<String>, UiError> {
+    validate_branch_ref_name(branch)?;
+    Ok(vec![
+        "show-ref".to_string(),
+        "--verify".to_string(),
+        "--quiet".to_string(),
+        format!("refs/heads/{branch}"),
+    ])
 }
 
 /// `git init` の引数。

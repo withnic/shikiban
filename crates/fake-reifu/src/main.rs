@@ -18,6 +18,16 @@ fn main() -> ExitCode {
         }
     }
 
+    if let Ok(path) = env::var("FAKE_REIFU_ARGS_LOG_FILE") {
+        if !path.is_empty() {
+            if let Ok(serialized) = serde_json::to_string(&args) {
+                if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(file, "{serialized}");
+                }
+            }
+        }
+    }
+
     let scenario = env::var("FAKE_REIFU_SCENARIO").unwrap_or_else(|_| "ok".to_string());
     let sleep_ms = env::var("FAKE_REIFU_SLEEP_MS")
         .ok()
@@ -96,6 +106,7 @@ fn main() -> ExitCode {
         "limits" => handle_limits_clear(&args),
         "sync" => handle_sync(&args, effective_scenario),
         "link" => handle_link(&args, effective_scenario),
+        "worktree" => handle_worktree(&args, effective_scenario),
         "run" => handle_run(&args, effective_scenario, sleep_ms),
         other => {
             eprintln!("unknown subcommand: {other}");
@@ -620,6 +631,24 @@ fn handle_sync(args: &[String], scenario: &str) -> ExitCode {
     let root = target_dir(args);
     let dry_run = has_flag(args, "--dry-run");
 
+    if env::var("FAKE_REIFU_SYNC_FAIL")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        eprintln!("error: simulated sync failure");
+        return ExitCode::from(1);
+    }
+    if !dry_run
+        && env::var("FAKE_REIFU_SYNC_DIRTY")
+            .ok()
+            .is_some_and(|v| !v.is_empty())
+    {
+        let _ = fs::write(
+            std::path::Path::new(&root).join("sync-dirty.txt"),
+            "dirty\n",
+        );
+    }
+
     let (changed_paths, warnings, claude_status, exit_code) = match scenario {
         "warnings" => (
             vec![".claude/settings.json", ".codex/config.toml"],
@@ -660,6 +689,24 @@ fn handle_link(args: &[String], scenario: &str) -> ExitCode {
     let check = has_flag(args, "--check");
     let force = has_flag(args, "--force");
 
+    if env::var("FAKE_REIFU_LINK_FAIL")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        eprintln!("error: simulated link failure");
+        return ExitCode::from(1);
+    }
+    if force
+        && env::var("FAKE_REIFU_LINK_DIRTY")
+            .ok()
+            .is_some_and(|v| !v.is_empty())
+    {
+        let _ = fs::write(
+            std::path::Path::new(&root).join("link-dirty.txt"),
+            "dirty\n",
+        );
+    }
+
     let (has_issues, claude_status, gemini_status, exit_code) =
         if scenario == "link_issues" && check {
             (true, "DIFFERENT", "MISSING", 3u8)
@@ -682,6 +729,148 @@ fn handle_link(args: &[String], scenario: &str) -> ExitCode {
     });
     println!("{report}");
     ExitCode::from(exit_code)
+}
+
+fn strip_verbatim_prefix(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().into_owned();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if !rest.to_ascii_uppercase().starts_with(r"UNC\") {
+            return rest.to_string();
+        }
+    }
+    s
+}
+
+fn handle_worktree(args: &[String], scenario: &str) -> ExitCode {
+    if args.get(1).map(String::as_str) != Some("add") || !has_flag(args, "--json") {
+        eprintln!("expected worktree add --json --from <ref> <name>");
+        return ExitCode::from(1);
+    }
+    let Some(from_ref) = find_flag_value(args, "--from") else {
+        eprintln!("missing --from <ref>");
+        return ExitCode::from(1);
+    };
+    let mut skip_next = false;
+    let mut name: Option<&str> = None;
+    for arg in &args[2..] {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(
+            arg.as_str(),
+            "--from"
+                | "-from"
+                | "-b"
+                | "--branch"
+                | "-branch"
+                | "--path"
+                | "-path"
+                | "--editor"
+                | "-editor"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        name = Some(arg.as_str());
+    }
+    let Some(name) = name else {
+        eprintln!("missing worktree <name>");
+        return ExitCode::from(1);
+    };
+
+    let mode = env::var("FAKE_REIFU_WORKTREE_ADD")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| scenario.to_string());
+
+    if mode == "fail_not_created" {
+        eprintln!("error: failed to create worktree");
+        eprintln!("detail: simulated worktree creation failure");
+        return ExitCode::from(1);
+    }
+    if mode == "wrong_path" || mode == "wrong_path_exit_1" {
+        let wrong_path = env::var("FAKE_REIFU_WORKTREE_WRONG_PATH")
+            .unwrap_or_else(|_| r"C:\unrelated\folder".to_string());
+        println!(
+            "{}",
+            json!({
+                "path": wrong_path,
+                "branch": name,
+                "linked": true,
+                "synced": true
+            })
+        );
+        return ExitCode::from(if mode == "wrong_path_exit_1" { 1 } else { 0 });
+    }
+
+    let Ok(cwd) = env::current_dir() else {
+        eprintln!("cannot determine current directory");
+        return ExitCode::from(1);
+    };
+    let Some(parent) = cwd.parent() else {
+        eprintln!("cannot determine parent directory");
+        return ExitCode::from(1);
+    };
+    let dest = if env::var("FAKE_REIFU_WORKTREE_SUBDIR").ok().as_deref() == Some("worktrees") {
+        let dir = parent.join("worktrees");
+        let _ = fs::create_dir_all(&dir);
+        dir.join(name)
+    } else {
+        parent.join(name)
+    };
+    let dest_str = dest.to_string_lossy().into_owned();
+    let git_exe = env::var("FAKE_REIFU_GIT_PATH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "git".to_string());
+    let output = std::process::Command::new(git_exe)
+        .current_dir(&cwd)
+        .args(["worktree", "add", "-b", name, &dest_str, from_ref])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            eprintln!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            return ExitCode::from(1);
+        }
+        Err(err) => {
+            eprintln!("failed to run git worktree add: {err}");
+            return ExitCode::from(1);
+        }
+    }
+
+    let canon_dest = fs::canonicalize(&dest)
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or(dest_str);
+
+    if mode == "link_fail" {
+        println!(
+            "{}",
+            json!({
+                "path": canon_dest,
+                "branch": name,
+                "linked": false,
+                "synced": false
+            })
+        );
+        eprintln!("error: link failed: CLAUDE.md already exists as a regular file");
+        return ExitCode::from(1);
+    }
+
+    println!(
+        "{}",
+        json!({
+            "path": canon_dest,
+            "branch": name,
+            "linked": true,
+            "synced": true
+        })
+    );
+    ExitCode::SUCCESS
 }
 
 fn emit_event(val: &Value) {
