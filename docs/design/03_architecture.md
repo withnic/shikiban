@@ -67,7 +67,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
-| `ui` | `api.ts` / `projects.ts` / `dashboard_poller.ts` / `progress_view.ts` / `specs_view.ts` / `markdown.ts` / `chat.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | 3 列レイアウト（左: プロジェクト一覧・状態・ポーリング、中央: 進捗・仕様タブ・安全な Markdown 描画・段階・reifu パネル・ツリー、右: AI チャット）、新規作成と導入・Phase 0 の資料・コミット確認・ランの進み具合・設定・初回起動時のセットアップと案内バナー |
+| `ui` | `api.ts` / `projects.ts` / `dashboard_poller.ts` / `progress_view.ts` / `specs_view.ts` / `markdown.ts` / `chat.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | 3 列レイアウト（左: プロジェクト一覧のワークツリーツリー・状態・キーボード操作・フォーカス/スクロール/開閉保持・ポーリング・ウィンドウ復帰時の差分チェック再取得、中央: 進捗・仕様タブ・安全な Markdown 描画・段階・reifu パネル・ツリー、右: AI チャット）、新規作成と導入・Phase 0 の資料・コミット確認・ランの進み具合・設定・初回起動時のセットアップと案内バナー |
 
 ### 2.2 IPC コマンド
 

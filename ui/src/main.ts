@@ -107,6 +107,7 @@ import {
   buildProjectRows,
   findSelectedProject,
   formatProjectCounts,
+  isSameProjectListResponse,
   normalizePathKey,
   renderProjectList,
 } from "./projects";
@@ -159,6 +160,8 @@ let selectedAgentId: string | null = null;
 let currentProjects: ProjectListItem[] = [];
 let currentSelected: string | null = null;
 let latestListRequestId = 0;
+let focusListRefreshInFlight = false;
+const collapsedGroups = new Set<string>();
 
 let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: true, notify: true };
 const runUpdates = new Map<string, RunUpdate>();
@@ -1230,16 +1233,47 @@ function renderProjectRows(): void {
     localRuns: runUpdates,
     psRuns: dashboardPoller.getRunning(),
     overviews: dashboardPoller.getOverviews(),
+    collapsedGroups,
   });
   projectCountsEl.textContent = formatProjectCounts(rows);
   renderProjectList(projectListEl, rows, {
     onSelect: (path) => {
       void handleSelectProject(path);
     },
-    onRemove: (path) => {
-      void handleRemoveProject(path);
+    onRemove: (path, memberPaths) => {
+      void handleRemoveProject(path, memberPaths);
+    },
+    onToggleGroup: (groupKey) => {
+      if (collapsedGroups.has(groupKey)) {
+        collapsedGroups.delete(groupKey);
+      } else {
+        collapsedGroups.add(groupKey);
+      }
+      renderProjectRows();
     },
   });
+}
+
+async function refreshProjectListIfChanged(): Promise<void> {
+  if (focusListRefreshInFlight) {
+    return;
+  }
+  focusListRefreshInFlight = true;
+  const baseReqId = latestListRequestId;
+  try {
+    const next = await listProjects();
+    if (baseReqId !== latestListRequestId) {
+      return;
+    }
+    if (isSameProjectListResponse(currentProjects, currentSelected, next)) {
+      return;
+    }
+    applyProjectList(next);
+  } catch {
+    // Keep existing list on transient refresh errors.
+  } finally {
+    focusListRefreshInFlight = false;
+  }
 }
 
 async function handleAddProject(): Promise<void> {
@@ -1278,17 +1312,29 @@ async function handleSelectProject(path: string): Promise<void> {
   }
 }
 
-async function handleRemoveProject(path: string): Promise<void> {
+async function handleRemoveProject(
+  path: string,
+  memberPaths?: readonly string[],
+): Promise<void> {
   const reqId = ++latestListRequestId;
+  const pathsToClean =
+    memberPaths !== undefined && memberPaths.length > 0 ? memberPaths : [path];
   try {
     // 会話が画面から消えるので、動いているチャットを先に止める。
-    await Promise.all([chatCancel(path, "claude"), chatCancel(path, "antigravity")]);
+    await Promise.all(
+      pathsToClean.flatMap((memberPath) => [
+        chatCancel(memberPath, "claude"),
+        chatCancel(memberPath, "antigravity"),
+      ]),
+    );
     const updated = await removeProject(path);
-    const key = normalizePathKey(path);
-    treeStore.delete(key);
-    reifuStore.delete(key);
-    specsStore.delete(key);
-    chatController.removeProject(path);
+    for (const memberPath of pathsToClean) {
+      const key = normalizePathKey(memberPath);
+      treeStore.delete(key);
+      reifuStore.delete(key);
+      specsStore.delete(key);
+      chatController.removeProject(memberPath);
+    }
     if (reqId === latestListRequestId) {
       applyProjectList(updated);
     }
@@ -1448,6 +1494,7 @@ async function init(): Promise<void> {
   });
 
   window.addEventListener("focus", () => {
+    void refreshProjectListIfChanged();
     dashboardPoller.onWindowFocus();
     const project = getSelectedProject();
     if (project !== null && !project.missing) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectListItem, RunUpdate, RunningProcessItem } from "./api";
 import type { ProjectOverviewState } from "./dashboard_poller";
 import {
@@ -6,7 +6,9 @@ import {
   buildProjectRows,
   findSelectedProject,
   formatProjectCounts,
+  isSameProjectListResponse,
   normalizePathKey,
+  renderProjectList,
 } from "./projects";
 
 function makeRunUpdate(project: string, running: boolean, overrides: Partial<RunUpdate["progress"]> = {}): RunUpdate {
@@ -77,12 +79,14 @@ describe("projects view model", () => {
     expect(rows).toHaveLength(3);
 
     expect(rows[0]).toEqual({
+      kind: "single",
       path: "C:\\Users\\me\\projects\\Alpha",
       name: "Alpha",
       registered: true,
       missing: false,
       isSelected: true,
       isRunning: false,
+      isBase: false,
       badgeText: null,
       badgeKind: null,
       badgeTitle: null,
@@ -93,12 +97,14 @@ describe("projects view model", () => {
     });
 
     expect(rows[1]).toEqual({
+      kind: "single",
       path: "C:\\Users\\me\\projects\\Gone",
       name: "Gone",
       registered: true,
       missing: true,
       isSelected: false,
       isRunning: false,
+      isBase: false,
       badgeText: "見つからない",
       badgeKind: "missing",
       badgeTitle: null,
@@ -109,12 +115,14 @@ describe("projects view model", () => {
     });
 
     expect(rows[2]).toEqual({
+      kind: "single",
       path: "C:\\Users\\me\\projects\\Discovered",
       name: "Discovered",
       registered: false,
       missing: false,
       isSelected: false,
       isRunning: false,
+      isBase: false,
       badgeText: "ワークスペース",
       badgeKind: "workspace",
       badgeTitle: null,
@@ -209,33 +217,35 @@ describe("projects view model", () => {
     ]);
 
     const rows = buildProjectRows(projects, null, { psRuns });
-    expect(rows.find((r) => r.name === "run")).toMatchObject({
+    const singleByName = (name: string) =>
+      rows.find((r) => r.kind === "single" && r.name === name);
+    expect(singleByName("run")).toMatchObject({
       badgeText: "実行中",
       badgeKind: "running",
       phaseLine: "フェーズ 2/5 02_cache",
       detailLine: "実装 · Codex · 1分20秒",
     });
-    expect(rows.find((r) => r.name === "gate")).toMatchObject({
+    expect(singleByName("gate")).toMatchObject({
       badgeText: "実行中",
       phaseLine: "フェーズ 2/5 02_cache",
       detailLine: "検査 · 12秒",
     });
-    expect(rows.find((r) => r.name === "feat")).toMatchObject({
+    expect(singleByName("feat")).toMatchObject({
       badgeText: "仕様作成中",
       badgeKind: "running",
       detailLine: "Claude · 30秒",
     });
-    expect(rows.find((r) => r.name === "spec")).toMatchObject({
+    expect(singleByName("spec")).toMatchObject({
       badgeText: "仕様レビュー中",
       badgeKind: "running",
       detailLine: "Antigravity · 45秒",
     });
-    expect(rows.find((r) => r.name === "wait")).toMatchObject({
+    expect(singleByName("wait")).toMatchObject({
       badgeText: "回答待ち",
       badgeKind: "waiting",
       detailLine: "Claude · 1分0秒",
     });
-    expect(rows.find((r) => r.name === "unk")).toMatchObject({
+    expect(singleByName("unk")).toMatchObject({
       badgeText: "実行中",
       phaseLine: "preparing workspace",
       detailLine: "5秒",
@@ -290,7 +300,13 @@ describe("projects view model", () => {
     ]);
 
     const rows = buildProjectRows(projects, null, { overviews, psRuns });
-    expect(rows.map((r) => r.name)).toEqual(["active", "blocked", "done", "loading", "err"]);
+    expect(rows.map((r) => (r.kind === "single" ? r.name : r.groupName))).toEqual([
+      "active",
+      "blocked",
+      "done",
+      "loading",
+      "err",
+    ]);
     expect(rows[1]).toMatchObject({ badgeText: "停止", badgeKind: "blocked", phaseLine: "1/3" });
     expect(rows[2]).toMatchObject({ badgeText: "完了", badgeKind: "done", phaseLine: "4/4" });
     expect(rows[3]).toMatchObject({ badgeText: "確認中", badgeKind: "loading" });
@@ -299,7 +315,7 @@ describe("projects view model", () => {
       badgeKind: "error",
       badgeTitle: "reifu timeout",
     });
-    expect(formatProjectCounts(rows)).toBe("実行中 1 / 全 5");
+    expect(formatProjectCounts(rows)).toBe("実行中 1 / プロジェクト 5");
   });
 
   it("prefers localRuns over psRuns without duplicating the same project", () => {
@@ -344,7 +360,7 @@ describe("projects view model", () => {
       phaseLine: "フェーズ 3/5 03_local",
       detailLine: "レビュー · Claude · 15秒",
     });
-    expect(formatProjectCounts(rows)).toBe("実行中 1 / 全 1");
+    expect(formatProjectCounts(rows)).toBe("実行中 1 / プロジェクト 1");
   });
 
   it("finds selected project case-insensitively", () => {
@@ -357,5 +373,569 @@ describe("projects view model", () => {
   it("normalizes path keys consistently", () => {
     expect(normalizePathKey("C:/Foo/Bar/")).toBe("c:\\foo\\bar");
     expect(normalizePathKey("C:\\")).toBe("c:\\");
+  });
+});
+
+interface MockTreeEl {
+  tag: string;
+  className: string;
+  textContent: string;
+  type: string;
+  title: string;
+  scrollTop: number;
+  attrs: Record<string, string>;
+  children: MockTreeEl[];
+  parent: MockTreeEl | null;
+  listeners: Map<string, Array<(ev: Event) => void>>;
+  appendChild(child: MockTreeEl): MockTreeEl;
+  replaceChildren(...nodes: MockTreeEl[]): void;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  addEventListener(name: string, fn: (ev: Event) => void): void;
+  dispatch(name: string, ev?: Partial<KeyboardEvent> & { stopPropagation?: () => void; preventDefault?: () => void }): void;
+  contains(target: unknown): boolean;
+  focus(options?: { preventScroll?: boolean }): void;
+  focusCalls: Array<{ preventScroll?: boolean } | undefined>;
+}
+
+function createTreeDom() {
+  const docState: { activeElement: MockTreeEl | null } = { activeElement: null };
+
+  const makeEl = (tag: string): MockTreeEl => {
+    const el: MockTreeEl = {
+      tag: tag.toLowerCase(),
+      className: "",
+      textContent: "",
+      type: "",
+      title: "",
+      scrollTop: 0,
+      attrs: {},
+      children: [],
+      parent: null,
+      listeners: new Map(),
+      focusCalls: [],
+      appendChild(child: MockTreeEl) {
+        child.parent = el;
+        el.children.push(child);
+        return child;
+      },
+      replaceChildren(...nodes: MockTreeEl[]) {
+        for (const c of el.children) c.parent = null;
+        el.children = [];
+        for (const n of nodes) {
+          n.parent = el;
+          el.children.push(n);
+        }
+      },
+      setAttribute(name: string, value: string) {
+        el.attrs[name] = value;
+      },
+      getAttribute(name: string) {
+        return el.attrs[name] ?? null;
+      },
+      addEventListener(name: string, fn: (ev: Event) => void) {
+        const list = el.listeners.get(name) ?? [];
+        list.push(fn);
+        el.listeners.set(name, list);
+      },
+      dispatch(name, ev = {}) {
+        const event = {
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+          ...ev,
+        } as unknown as Event;
+        for (const fn of el.listeners.get(name) ?? []) {
+          fn(event);
+        }
+      },
+      contains(target: unknown) {
+        if (target === el) return true;
+        return el.children.some((c) => c.contains(target));
+      },
+      focus(options) {
+        el.focusCalls.push(options);
+        docState.activeElement = el;
+      },
+    };
+    return el;
+  };
+
+  const documentStub = {
+    createElement: (tag: string) => makeEl(tag),
+    get activeElement() {
+      return docState.activeElement;
+    },
+  };
+
+  vi.stubGlobal("document", documentStub);
+
+  const findAll = (root: MockTreeEl, predicate: (el: MockTreeEl) => boolean): MockTreeEl[] => {
+    const out: MockTreeEl[] = [];
+    const walk = (node: MockTreeEl) => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return out;
+  };
+
+  return { makeEl, docState, findAll };
+}
+
+describe("worktree tree grouping, sorting, diff badges, and rendering", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("mixes single-member groups, multi-member groups, and non-grouped projects with sorting and summaries", () => {
+    const projects: ProjectListItem[] = [
+      {
+        path: "C:\\w\\plain",
+        name: "plain",
+        preset: "minimal",
+        registered: true,
+        missing: false,
+        last_opened_at: null,
+        group_key: null,
+        group_name: null,
+        branch: null,
+        is_base: false,
+      },
+      {
+        path: "C:\\w\\solo\\main",
+        name: "solo / main",
+        preset: "go-cli",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\solo\\.bare",
+        group_name: "solo",
+        branch: "main",
+        is_base: true,
+      },
+      {
+        path: "C:\\w\\hub\\zeta",
+        name: "hub / zeta",
+        preset: "rust-cli",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "feat/zeta",
+        is_base: false,
+      },
+      {
+        path: "C:\\w\\hub\\detached-dir",
+        name: "hub / detached-dir",
+        preset: "rust-cli",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: null,
+        is_base: false,
+      },
+      {
+        path: "C:\\w\\hub\\alpha",
+        name: "hub / alpha",
+        preset: "rust-cli",
+        registered: true,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "feat/alpha",
+        is_base: false,
+      },
+      {
+        path: "C:\\w\\hub\\main",
+        name: "hub / main",
+        preset: "rust-cli",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "main",
+        is_base: true,
+      },
+      {
+        path: "C:\\w\\blocked-proj",
+        name: "blocked-proj",
+        registered: true,
+        missing: false,
+        last_opened_at: null,
+      },
+    ];
+
+    const psRuns = new Map<string, RunningProcessItem>([
+      [normalizePathKey("C:\\w\\hub\\zeta"), makePsRun("C:\\w\\hub\\zeta")],
+    ]);
+    const overviews = new Map<string, ProjectOverviewState>([
+      [
+        normalizePathKey("C:\\w\\hub\\alpha"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\hub\\alpha",
+            stage: "blocked",
+            stage_label: "停止",
+            completed: 1,
+            total: 3,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 1, behind: 2, dirty: false },
+          },
+        },
+      ],
+      [
+        normalizePathKey("C:\\w\\blocked-proj"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\blocked-proj",
+            stage: "blocked",
+            stage_label: "停止",
+            completed: 0,
+            total: 2,
+            phases: [],
+          },
+        },
+      ],
+    ]);
+
+    const entries = buildProjectRows(projects, "C:\\w\\hub\\alpha", { psRuns, overviews });
+    // Top-level sort: hub (has running child: prio 0) -> blocked-proj (prio 1) -> plain -> solo
+    expect(entries.map((e) => (e.kind === "group" ? `group:${e.groupName}` : `single:${e.name}`))).toEqual([
+      "group:hub",
+      "single:blocked-proj",
+      "single:plain",
+      "single:solo / main",
+    ]);
+
+    const group = entries[0]!;
+    expect(group.kind).toBe("group");
+    if (group.kind !== "group") return;
+    expect(group.groupName).toBe("hub");
+    expect(group.preset).toBe("rust-cli");
+    expect(group.summaryLine).toBe("実行中 1 · 停止 1 · 作業中のブランチ 3");
+    expect(group.isExpanded).toBe(true);
+    expect(group.hasSelectedChild).toBe(true);
+    expect(group.isSelected).toBe(false);
+    expect(group.canRemove).toBe(true);
+    expect(group.removePath).toBe("C:\\w\\hub\\alpha");
+    expect(group.memberPaths).toHaveLength(4);
+    // Child sort: base -> running -> blocked -> others (folder basename for null branch)
+    expect(group.children.map((c) => c.name)).toEqual([
+      "main",
+      "feat/zeta",
+      "feat/alpha",
+      "detached-dir",
+    ]);
+    expect(group.children[0]?.isBase).toBe(true);
+    expect(group.children[2]?.phaseLine).toBe("1/3 · 基準より 2 件遅れ");
+
+    expect(formatProjectCounts(entries)).toBe("実行中 1 / プロジェクト 4");
+  });
+
+  it("shows merge-ready, no-diff, and behind labels according to spec 023 §3.5", () => {
+    const projects: ProjectListItem[] = [
+      { path: "C:\\w\\merge", name: "merge", registered: true, missing: false, last_opened_at: null },
+      { path: "C:\\w\\clean", name: "clean", registered: true, missing: false, last_opened_at: null },
+      { path: "C:\\w\\dirty", name: "dirty", registered: true, missing: false, last_opened_at: null },
+      { path: "C:\\w\\ready", name: "ready", registered: true, missing: false, last_opened_at: null },
+      { path: "C:\\w\\empty-total", name: "empty-total", registered: true, missing: false, last_opened_at: null },
+    ];
+
+    const overviews = new Map<string, ProjectOverviewState>([
+      [
+        normalizePathKey("C:\\w\\merge"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\merge",
+            stage: "done",
+            stage_label: "完了",
+            completed: 3,
+            total: 3,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 2, behind: 0, dirty: false },
+          },
+        },
+      ],
+      [
+        normalizePathKey("C:\\w\\clean"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\clean",
+            stage: "done",
+            stage_label: "完了",
+            completed: 2,
+            total: 2,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 0, behind: 1, dirty: false },
+          },
+        },
+      ],
+      [
+        normalizePathKey("C:\\w\\dirty"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\dirty",
+            stage: "done",
+            stage_label: "完了",
+            completed: 2,
+            total: 2,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 1, behind: 0, dirty: true },
+          },
+        },
+      ],
+      [
+        normalizePathKey("C:\\w\\ready"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\ready",
+            stage: "ready",
+            stage_label: "実装待ち",
+            completed: 1,
+            total: 4,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 3, behind: 4, dirty: false },
+          },
+        },
+      ],
+      [
+        normalizePathKey("C:\\w\\empty-total"),
+        {
+          status: "ready",
+          overview: {
+            project: "C:\\w\\empty-total",
+            stage: "done",
+            stage_label: "完了",
+            completed: 0,
+            total: 0,
+            phases: [],
+            worktree: { base_branch: "main", ahead: 0, behind: 3, dirty: false },
+          },
+        },
+      ],
+    ]);
+
+    const entries = buildProjectRows(projects, null, { overviews });
+    const byName = (name: string) => entries.find((e) => e.kind === "single" && e.name === name);
+    expect(byName("merge")).toMatchObject({
+      badgeText: "マージ待ち",
+      badgeKind: "merge-ready",
+      phaseLine: "3/3",
+    });
+    expect(byName("clean")).toMatchObject({
+      badgeText: "基準と差なし",
+      badgeKind: "done",
+      phaseLine: "2/2 · 基準より 1 件遅れ",
+    });
+    expect(byName("dirty")).toMatchObject({
+      badgeText: "完了",
+      badgeKind: "done",
+    });
+    expect(byName("ready")).toMatchObject({
+      badgeText: "実装待ち",
+      badgeKind: "stage",
+      phaseLine: "1/4 · 基準より 4 件遅れ",
+    });
+    expect(byName("empty-total")).toMatchObject({
+      badgeText: "基準と差なし",
+      badgeKind: "done",
+      phaseLine: "基準より 3 件遅れ",
+    });
+  });
+
+  it("shows remove button on a group only when at least one member is registered", () => {
+    const dom = createTreeDom();
+    const listEl = dom.makeEl("ul");
+    const onRemove = vi.fn();
+
+    const makeGroupProjects = (registeredBase: boolean): ProjectListItem[] => [
+      {
+        path: "C:\\w\\hub\\main",
+        name: "hub / main",
+        registered: registeredBase,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "main",
+        is_base: true,
+      },
+      {
+        path: "C:\\w\\hub\\feat",
+        name: "hub / feat",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "feat",
+        is_base: false,
+      },
+    ];
+
+    const workspaceOnly = buildProjectRows(makeGroupProjects(false), null);
+    renderProjectList(listEl as unknown as HTMLElement, workspaceOnly, {
+      onSelect: vi.fn(),
+      onRemove,
+    });
+    expect(dom.findAll(listEl, (el) => el.textContent === "一覧から外す")).toHaveLength(0);
+
+    const registered = buildProjectRows(makeGroupProjects(true), null);
+    renderProjectList(listEl as unknown as HTMLElement, registered, {
+      onSelect: vi.fn(),
+      onRemove,
+    });
+    const removeButtons = dom.findAll(listEl, (el) => el.textContent === "一覧から外す");
+    expect(removeButtons).toHaveLength(1);
+    removeButtons[0]!.dispatch("click");
+    expect(onRemove).toHaveBeenCalledWith("C:\\w\\hub\\main", [
+      "C:\\w\\hub\\main",
+      "C:\\w\\hub\\feat",
+    ]);
+  });
+
+  it("marks collapsed group header as selected when it contains the selected child and preserves focus, scroll, and collapse state on rerender", () => {
+    const dom = createTreeDom();
+    const listEl = dom.makeEl("ul");
+    const onToggleGroup = vi.fn();
+
+    const projects: ProjectListItem[] = [
+      {
+        path: "C:\\w\\hub\\main",
+        name: "hub / main",
+        registered: true,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "main",
+        is_base: true,
+      },
+      {
+        path: "C:\\w\\hub\\feat",
+        name: "hub / feat",
+        registered: false,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "feat",
+        is_base: false,
+      },
+    ];
+
+    const collapsedGroups = new Set<string>([normalizePathKey("C:\\w\\hub\\.bare")]);
+    const collapsedEntries = buildProjectRows(projects, "C:\\w\\hub\\feat", {
+      collapsedGroups,
+    });
+    renderProjectList(listEl as unknown as HTMLElement, collapsedEntries, {
+      onSelect: vi.fn(),
+      onRemove: vi.fn(),
+      onToggleGroup,
+    });
+
+    const groupLi = dom.findAll(listEl, (el) => el.className === "project-group")[0]!;
+    expect(groupLi.getAttribute("aria-expanded")).toBe("false");
+    expect(groupLi.getAttribute("aria-selected")).toBe("true");
+    const header = dom.findAll(listEl, (el) => el.className.includes("project-group-header"))[0]!;
+    expect(header.className).toContain("selected");
+    expect(dom.findAll(listEl, (el) => el.className.includes("project-child-item"))).toHaveLength(0);
+
+    // Focus the group toggle button and set scrollTop, then simulate a polling rerender.
+    const toggleBtn = dom.findAll(listEl, (el) => el.className === "project-group-toggle")[0]!;
+    toggleBtn.focus();
+    listEl.scrollTop = 142;
+
+    const refreshedEntries = buildProjectRows(projects, "C:\\w\\hub\\feat", {
+      collapsedGroups,
+      psRuns: new Map([[normalizePathKey("C:\\w\\hub\\feat"), makePsRun("C:\\w\\hub\\feat")]]),
+    });
+    renderProjectList(listEl as unknown as HTMLElement, refreshedEntries, {
+      onSelect: vi.fn(),
+      onRemove: vi.fn(),
+      onToggleGroup,
+    });
+
+    expect(listEl.scrollTop).toBe(142);
+    const groupLiAfter = dom.findAll(listEl, (el) => el.className === "project-group")[0]!;
+    expect(groupLiAfter.getAttribute("aria-expanded")).toBe("false");
+    const toggleBtnAfter = dom.findAll(listEl, (el) => el.className === "project-group-toggle")[0]!;
+    expect(dom.docState.activeElement).toBe(toggleBtnAfter);
+    expect(toggleBtnAfter.focusCalls).toEqual([{ preventScroll: true }]);
+
+    // Now test expanded state keyboard navigation (ArrowRight, ArrowDown, ArrowLeft, ArrowUp, Home, End).
+    collapsedGroups.clear();
+    const expandedEntries = buildProjectRows(projects, "C:\\w\\hub\\feat", {
+      collapsedGroups,
+    });
+    renderProjectList(listEl as unknown as HTMLElement, expandedEntries, {
+      onSelect: vi.fn(),
+      onRemove: vi.fn(),
+      onToggleGroup,
+    });
+    const expToggle = dom.findAll(listEl, (el) => el.className === "project-group-toggle")[0]!;
+    const childBtns = dom.findAll(listEl, (el) => el.className === "project-item-main");
+    expect(childBtns).toHaveLength(2);
+    expect(dom.findAll(listEl, (el) => el.className === "badge badge-base")[0]?.textContent).toBe("基準");
+
+    expToggle.focus();
+    expToggle.dispatch("keydown", { key: "ArrowRight" });
+    expect(dom.docState.activeElement).toBe(childBtns[0]);
+    childBtns[0]!.dispatch("keydown", { key: "ArrowDown" });
+    expect(dom.docState.activeElement).toBe(childBtns[1]);
+    childBtns[1]!.dispatch("keydown", { key: "Home" });
+    expect(dom.docState.activeElement).toBe(expToggle);
+    expToggle.dispatch("keydown", { key: "End" });
+    expect(dom.docState.activeElement).toBe(childBtns[1]);
+    childBtns[1]!.dispatch("keydown", { key: "ArrowLeft" });
+    expect(dom.docState.activeElement).toBe(expToggle);
+    expToggle.dispatch("keydown", { key: "ArrowLeft" });
+    expect(onToggleGroup).toHaveBeenCalledWith(normalizePathKey("C:\\w\\hub\\.bare"));
+  });
+
+  it("compares ProjectListResponse equality accurately", () => {
+    const base: ProjectListItem[] = [
+      {
+        path: "C:\\w\\hub\\main",
+        name: "hub / main",
+        preset: "rust-cli",
+        registered: true,
+        missing: false,
+        last_opened_at: null,
+        group_key: "C:\\w\\hub\\.bare",
+        group_name: "hub",
+        branch: "main",
+        is_base: true,
+      },
+    ];
+    expect(
+      isSameProjectListResponse(base, "C:\\w\\hub\\main", {
+        projects: [{ ...base[0]! }],
+        selected: "C:\\w\\hub\\main",
+      }),
+    ).toBe(true);
+    expect(
+      isSameProjectListResponse(base, "C:\\w\\hub\\main", {
+        projects: [{ ...base[0]! }],
+        selected: null,
+      }),
+    ).toBe(false);
+    expect(
+      isSameProjectListResponse(base, "C:\\w\\hub\\main", {
+        projects: [{ ...base[0]!, branch: "develop" }],
+        selected: "C:\\w\\hub\\main",
+      }),
+    ).toBe(false);
   });
 });
