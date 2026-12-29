@@ -1,5 +1,7 @@
 # shikiban（式盤）
 
+![shikiban（式盤）— reifu のプロジェクトを、ひとつの盤で動かす](docs/assets/banner.jpg)
+
 shikiban は、reifu のプロジェクト作成、設計の対話、コミット、実装とレビューを一つの画面から進める Windows 向けアプリです。プロジェクトの段階と、実装中のランの進み具合を表示します。
 
 ## インストール
