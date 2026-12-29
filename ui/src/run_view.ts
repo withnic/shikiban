@@ -1,8 +1,9 @@
 import { startWithNetworkCheck, TIMEOUT_CHOICES, timeoutLabel } from "./run_checks";
-import { type AgentLimit, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus } from "./api";
+import { type AgentLimit, type AgentStatus, type RunDefaults, type RunUpdate, type RunnerStatus, type RunningProcessItem } from "./api";
 import { dialogButton, dialogField, dialogText, openDialog } from "./dialog";
 import { activeLimit, agentLabel, agentLimits, limitBlocker, onAgentLimitsChanged } from "./limits";
 import { clearLimitButton } from "./limit_actions";
+import { agentDisplayName, formatElapsed, formatStepLabel } from "./projects";
 import { formatError } from "./toast";
 
 /**
@@ -398,12 +399,45 @@ function renderRunFlow(flow: RunFlow, progress: RunUpdate["progress"]): HTMLElem
   return box;
 }
 
+export function formatTerminalRunSummary(psRun: RunningProcessItem): string {
+  const isGate = typeof psRun.step === "string" && psRun.step.endsWith("_gate");
+  const phasePart =
+    psRun.phase_total !== null && psRun.phase_total > 0 && psRun.phase_index !== null && psRun.phase_index > 0
+      ? `フェーズ ${psRun.phase_index} / ${psRun.phase_total}${psRun.phase ? ` · ${psRun.phase}` : ""}`
+      : psRun.phase ?? psRun.progress.trim();
+  const stepPart = formatStepLabel(psRun.step);
+  const agentPart = isGate ? "" : agentDisplayName(psRun.agent);
+  const elapsedPart = formatElapsed(psRun.elapsed_ms);
+  return [phasePart, stepPart, agentPart, elapsedPart].filter(Boolean).join(" · ");
+}
+
+export function renderTerminalRunView(
+  slot: HTMLElement,
+  psRun: RunningProcessItem,
+): void {
+  const card = document.createElement("section");
+  card.className = "stage-card run-card run-card-terminal";
+  const header = document.createElement("header");
+  const heading = psRun.canceling ? "ターミナルで中止中…" : "ターミナルで実行中";
+  header.append(dialogText("strong", heading));
+  // ターミナルで始めたランには中止ボタンを出さない（仕様 022 §3.5）。
+  const summary = dialogText("p", formatTerminalRunSummary(psRun));
+  summary.className = "terminal-run-summary";
+  card.append(header, summary);
+  slot.replaceChildren(card);
+}
+
 export function renderRunView(
   slot: HTMLElement,
   update: RunUpdate | undefined,
   canceling: boolean,
   onCancel: () => void,
+  psRun?: RunningProcessItem,
 ): void {
+  if (!update?.running && psRun !== undefined) {
+    renderTerminalRunView(slot, psRun);
+    return;
+  }
   if (update === undefined) {
     slot.replaceChildren();
     return;

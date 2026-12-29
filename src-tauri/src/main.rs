@@ -6,6 +6,7 @@ mod error;
 mod executables;
 mod overview;
 mod project_commands;
+mod project_docs;
 mod run_checks;
 mod runs;
 mod settings;

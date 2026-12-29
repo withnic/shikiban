@@ -104,6 +104,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_project_status,
             crate::overview::get_project_overview,
             crate::overview::list_running,
+            crate::project_docs::list_project_docs,
+            crate::project_docs::read_project_doc,
             commands::reifu_sync,
             commands::reifu_link,
             commands::list_presets,

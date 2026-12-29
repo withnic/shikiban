@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { RunUpdate } from "./api";
-import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultChosenPhase, defaultRunPhaseMode, formatRunProgress, formatStep, initialReviewMode, limitedAgent, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
+import { describe, expect, it, vi } from "vitest";
+import type { RunUpdate, RunningProcessItem } from "./api";
+import { agentChoices, bindRunPhaseSelection, buildRunFlow, defaultChosenPhase, defaultRunPhaseMode, formatRunProgress, formatStep, formatTerminalRunSummary, initialReviewMode, limitedAgent, renderRunView, reviewModeAfterImplementerChange, runStartBlocker } from "./run_view";
 
 describe("run agent choices", () => {
   const agents = [
@@ -216,5 +216,76 @@ describe("run start blocker", () => {
     expect(reviewModeAfterImplementerChange("other", "claude", "claude")).toBe("same");
     expect(reviewModeAfterImplementerChange("other", "agy", "claude")).toBe("other");
     expect(reviewModeAfterImplementerChange("none", "claude", "claude")).toBe("none");
+  });
+});
+
+describe("terminal run display", () => {
+  it("formats terminal runs and omits agent on gate steps", () => {
+    const psRun: RunningProcessItem = {
+      project: "C:\\w\\app",
+      command: "run",
+      progress: "2/5 02_cache (implement)",
+      started_at: "2026-12-29T10:00:00Z",
+      elapsed_ms: 80_000,
+      canceling: false,
+      phase: "02_cache",
+      phase_index: 2,
+      phase_total: 5,
+      step: "implement",
+      agent: "codex",
+    };
+    expect(formatTerminalRunSummary(psRun)).toBe("フェーズ 2 / 5 · 02_cache · 実装 · Codex · 1分20秒");
+    expect(
+      formatTerminalRunSummary({ ...psRun, step: "implement_gate", agent: "codex" }),
+    ).toBe("フェーズ 2 / 5 · 02_cache · 検査 · 1分20秒");
+  });
+
+  it("renders 'ターミナルで実行中' with no cancel button", () => {
+    interface FakeEl {
+      tag: string;
+      className: string;
+      textContent: string;
+      children: FakeEl[];
+      append(...nodes: FakeEl[]): void;
+      replaceChildren(...nodes: FakeEl[]): void;
+    }
+    const makeEl = (tag: string): FakeEl => ({
+      tag,
+      className: "",
+      textContent: "",
+      children: [],
+      append(...nodes: FakeEl[]) { this.children.push(...nodes); },
+      replaceChildren(...nodes: FakeEl[]) { this.children = nodes; },
+    });
+    vi.stubGlobal("document", { createElement: makeEl });
+    try {
+      const slot = makeEl("div");
+      const psRun: RunningProcessItem = {
+        project: "C:\\w\\app",
+        command: "run",
+        progress: "1/2 01_a (review)",
+        started_at: "2026-12-29T10:00:00Z",
+        elapsed_ms: 12_000,
+        canceling: false,
+        phase: "01_a",
+        phase_index: 1,
+        phase_total: 2,
+        step: "review",
+        agent: "claude",
+      };
+      renderRunView(slot as unknown as HTMLElement, undefined, false, () => undefined, psRun);
+      const collectTags = (node: FakeEl): string[] => [
+        node.tag,
+        ...node.children.flatMap(collectTags),
+      ];
+      const collectText = (node: FakeEl): string =>
+        node.textContent + node.children.map(collectText).join(" ");
+
+      expect(collectTags(slot)).not.toContain("button");
+      expect(collectText(slot)).toContain("ターミナルで実行中");
+      expect(collectText(slot)).toContain("レビュー · Claude · 12秒");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

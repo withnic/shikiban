@@ -50,9 +50,11 @@ import {
   gitInit,
   launchAgent,
   listDir,
+  listProjectDocs,
   listProjects,
   listRunning,
   openInEditor,
+  readProjectDoc,
   onConfigChanged,
   onCodexTrustWarning,
   onRunUpdated,
@@ -73,7 +75,21 @@ import { showPhase0Dialog } from "./phase0_dialog";
 import { installerOpenedToast, projectCommandToast, renderProjectCommands } from "./project_commands";
 import { ICON_REPLACED, renderAppIcon } from "./app_icon";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
-import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
+import {
+  type ProjectDetailTab,
+  applyAgentLimits,
+  applyProjectTabVisibility,
+  renderProjectView,
+  resolveDefaultAgentId,
+} from "./project_view";
+import { buildPhaseProgressModel, getActivePhaseName, renderProgressSection } from "./progress_view";
+import {
+  type ProjectSpecsState,
+  createEmptySpecsState,
+  renderSpecsPanel,
+  restoreSpecsScroll,
+  saveSpecsScroll,
+} from "./specs_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
 import { DashboardPoller } from "./dashboard_poller";
 import {
@@ -138,7 +154,11 @@ const dashboardPoller = new DashboardPoller({
   fetchRunning: listRunning,
   normalizeKey: normalizePathKey,
   formatError: (err) => formatError(err).text,
-  onChange: () => renderProjectRows(),
+  onChange: () => {
+    renderProjectRows();
+    rerenderProgressOnly();
+    rerenderRunOnly();
+  },
 });
 const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");
 let updateNotices: UpdateNotices = { reifu: null, shikiban: null };
@@ -187,6 +207,8 @@ const cancelingRuns = new Set<string>();
 
 const treeStore: TreeStateStore = new Map();
 const reifuStore: ReifuStateStore = new Map();
+const specsStore = new Map<string, ProjectSpecsState>();
+let activeDetailTab: ProjectDetailTab = "progress";
 const contextMenu = new ContextMenuController();
 const firstRunState = createFirstRunLifecycleState();
 let shikibanVersion = "";
@@ -473,8 +495,170 @@ function rerenderTreeOnly(): void {
   });
 }
 
+function getOrCreateProjectSpecsState(projectPath: string): ProjectSpecsState {
+  const key = normalizePathKey(projectPath);
+  const existing = specsStore.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const created = createEmptySpecsState();
+  specsStore.set(key, created);
+  return created;
+}
+
+function rerenderProgressOnly(): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) {
+    return;
+  }
+  const slot = document.getElementById("project-progress-slot");
+  if (slot === null) {
+    return;
+  }
+  const key = normalizePathKey(project.path);
+  const overview = dashboardPoller.getOverviews().get(key)?.overview ?? null;
+  const localRun = runUpdates.get(key);
+  const psRun = dashboardPoller.getRunning().get(key);
+  const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
+  const model = buildPhaseProgressModel(overview, localRun, psRun, reifuState.statusRes);
+  renderProgressSection(slot, model);
+}
+
+function rerenderSpecsOnly(): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) {
+    return;
+  }
+  const panel = document.getElementById("project-tab-specs");
+  if (panel === null) {
+    return;
+  }
+  const specsState = getOrCreateProjectSpecsState(project.path);
+  renderSpecsPanel(panel, specsState, {
+    onSelectDoc: (docPath) => {
+      void selectProjectDoc(project.path, docPath);
+    },
+    onRefresh: () => {
+      void loadDocsForProject(project.path, true);
+    },
+  });
+}
+
+async function loadDocContent(
+  projectPath: string,
+  docPath: string,
+): Promise<void> {
+  const specsState = getOrCreateProjectSpecsState(projectPath);
+  const reqGen = ++specsState.contentGeneration;
+  specsState.selectedPath = docPath;
+  specsState.contentLoading = true;
+  specsState.contentError = null;
+  if (isCurrentProject(projectPath)) {
+    rerenderSpecsOnly();
+  }
+  try {
+    const text = await readProjectDoc(docPath);
+    if (specsState.contentGeneration !== reqGen) return;
+    specsState.content = text;
+    specsState.contentError = null;
+  } catch (err) {
+    if (specsState.contentGeneration !== reqGen) return;
+    specsState.content = null;
+    specsState.contentError = formatError(err).text;
+  } finally {
+    if (specsState.contentGeneration === reqGen) {
+      specsState.contentLoading = false;
+      if (isCurrentProject(projectPath)) {
+        rerenderSpecsOnly();
+      }
+    }
+  }
+}
+
+async function loadDocsForProject(projectPath: string, force = false): Promise<void> {
+  const specsState = getOrCreateProjectSpecsState(projectPath);
+  if (specsState.loading && !force) return;
+  const reqGen = ++specsState.listGeneration;
+  specsState.loading = true;
+  specsState.error = null;
+  if (isCurrentProject(projectPath)) {
+    rerenderSpecsOnly();
+  }
+  const key = normalizePathKey(projectPath);
+  const activePhase = getActivePhaseName(
+    runUpdates.get(key),
+    dashboardPoller.getRunning().get(key),
+  );
+  try {
+    const listing = await listProjectDocs(activePhase);
+    if (specsState.listGeneration !== reqGen) return;
+    if (normalizePathKey(listing.project) !== key) return;
+    specsState.listing = listing;
+    specsState.error = null;
+    const prevSelected = specsState.selectedPath;
+    const stillExists =
+      prevSelected !== null && listing.docs.some((doc) => doc.path === prevSelected);
+    const nextSelected = stillExists
+      ? prevSelected
+      : (listing.default_doc ?? listing.docs[0]?.path ?? null);
+    specsState.selectedPath = nextSelected;
+    if (nextSelected !== null) {
+      if (force || nextSelected !== prevSelected || specsState.content === null) {
+        specsState.scrollTop = nextSelected !== prevSelected ? 0 : specsState.scrollTop;
+        void loadDocContent(projectPath, nextSelected);
+      }
+    } else {
+      specsState.content = null;
+      specsState.contentError = null;
+    }
+  } catch (err) {
+    if (specsState.listGeneration !== reqGen) return;
+    specsState.error = formatError(err).text;
+  } finally {
+    if (specsState.listGeneration === reqGen) {
+      specsState.loading = false;
+      if (isCurrentProject(projectPath)) {
+        rerenderSpecsOnly();
+      }
+    }
+  }
+}
+
+async function selectProjectDoc(projectPath: string, docPath: string): Promise<void> {
+  const specsState = getOrCreateProjectSpecsState(projectPath);
+  if (specsState.selectedPath === docPath && specsState.content !== null && !specsState.contentError) {
+    return;
+  }
+  specsState.scrollTop = 0;
+  await loadDocContent(projectPath, docPath);
+}
+
+function handleSelectTab(tab: ProjectDetailTab): void {
+  const project = getSelectedProject();
+  if (project === null || project.missing) return;
+  const specsState = getOrCreateProjectSpecsState(project.path);
+  const specsPanel = document.getElementById("project-tab-specs");
+  if (activeDetailTab === "specs" && specsPanel !== null) {
+    saveSpecsScroll(specsPanel, specsState);
+  }
+  activeDetailTab = tab;
+  applyProjectTabVisibility(projectDetailEl, tab);
+  if (tab === "specs") {
+    if (specsPanel !== null) {
+      restoreSpecsScroll(specsPanel, specsState);
+    }
+    if (specsState.listing === null && !specsState.loading) {
+      void loadDocsForProject(project.path);
+    }
+  }
+}
+
 function renderDetail(project: ProjectListItem | null): void {
   contextMenu.close();
+  const prevSpecsPanel = document.getElementById("project-tab-specs");
+  if (currentSelected !== null && prevSpecsPanel !== null) {
+    saveSpecsScroll(prevSpecsPanel, getOrCreateProjectSpecsState(currentSelected));
+  }
   const treeState =
     project !== null && !project.missing
       ? getOrCreateProjectTreeState(treeStore, project.path)
@@ -487,6 +671,7 @@ function renderDetail(project: ProjectListItem | null): void {
       config: currentConfig,
       selectedAgentId,
       treeState,
+      activeTab: activeDetailTab,
     },
     {
       onSelectAgent: (agentId) => {
@@ -521,16 +706,27 @@ function renderDetail(project: ProjectListItem | null): void {
       onFolderContextMenu: (dirPath, x, y) => {
         handleFolderContextMenu(dirPath, x, y);
       },
+      onSelectTab: (tab) => {
+        handleSelectTab(tab);
+      },
     },
   );
 
   if (project !== null && !project.missing && treeState !== null) {
     rerenderStageSlotOnly();
+    rerenderProgressOnly();
     rerenderReifuPanelOnly();
     rerenderRunOnly();
+    rerenderSpecsOnly();
     rerenderProjectCommandsOnly();
     rerenderAppIconOnly();
     void refreshProjectStatus(project.path, true);
+    if (activeDetailTab === "specs") {
+      const specsState = getOrCreateProjectSpecsState(project.path);
+      if (specsState.listing === null && !specsState.loading) {
+        void loadDocsForProject(project.path);
+      }
+    }
 
     const rootKey = normalizePathKey(project.path);
     if (currentConfig?.general.show_details && !treeState.listings.has(rootKey) && !treeState.loading.has(rootKey)) {
@@ -590,6 +786,7 @@ async function refreshProjectStatus(
       reifuState.loadingStatus = false;
       if (isCurrentProject(projectPath)) {
         rerenderStageSlotOnly();
+        rerenderProgressOnly();
         rerenderReifuPanelOnly();
       }
       void refreshProjectCommands(projectPath);
@@ -969,6 +1166,11 @@ async function handleOpenEditor(editorId: string): Promise<void> {
 }
 
 function applyProjectList(response: ProjectListResponse): void {
+  const prevKey = currentSelected !== null ? normalizePathKey(currentSelected) : null;
+  const nextKey = response.selected !== null ? normalizePathKey(response.selected) : null;
+  if (prevKey !== nextKey) {
+    activeDetailTab = "progress";
+  }
   currentProjects = response.projects;
   currentSelected = response.selected;
   dashboardPoller.setProjects(response.projects);
@@ -1036,6 +1238,7 @@ async function handleRemoveProject(path: string): Promise<void> {
     const key = normalizePathKey(path);
     treeStore.delete(key);
     reifuStore.delete(key);
+    specsStore.delete(key);
     if (reqId === latestListRequestId) {
       applyProjectList(updated);
     }
@@ -1068,9 +1271,15 @@ function rerenderRunOnly(): void {
   if (slot === null || currentSelected === null) return;
   const project = currentSelected;
   const key = normalizePathKey(project);
-  renderRunView(slot, runUpdates.get(key), cancelingRuns.has(key), () => {
-    void handleRunCancel(project);
-  });
+  renderRunView(
+    slot,
+    runUpdates.get(key),
+    cancelingRuns.has(key),
+    () => {
+      void handleRunCancel(project);
+    },
+    dashboardPoller.getRunning().get(key),
+  );
 }
 
 function handleRunUpdate(update: RunUpdate): void {
@@ -1099,7 +1308,10 @@ function handleRunUpdate(update: RunUpdate): void {
       if (!update.running) handleRefreshTree(update.project);
     }
   }
-  if (isCurrentProject(update.project)) rerenderRunOnly();
+  if (isCurrentProject(update.project)) {
+    rerenderProgressOnly();
+    rerenderRunOnly();
+  }
 }
 
 function applyConfigResponse(response: ConfigResponse): void {
@@ -1121,6 +1333,7 @@ async function refreshAfterConfig(response: ConfigResponse): Promise<void> {
   if (response.config_error !== null) return;
   treeStore.clear();
   reifuStore.clear();
+  specsStore.clear();
   const reqId = ++latestListRequestId;
   const projects = await listProjects();
   if (reqId === latestListRequestId) applyProjectList(projects);

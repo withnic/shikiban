@@ -55,11 +55,14 @@ export function getEnabledEditors(editors: readonly EditorDef[]): EditorDef[] {
   return editors.filter((e) => e.enabled);
 }
 
+export type ProjectDetailTab = "progress" | "specs";
+
 export interface ProjectViewProps {
   project: ProjectListItem | null;
   config: Config | null;
   selectedAgentId: string | null;
   treeState: ProjectTreeState | null;
+  activeTab?: ProjectDetailTab;
 }
 
 export interface ProjectViewCallbacks {
@@ -70,6 +73,34 @@ export interface ProjectViewCallbacks {
   onToggleDir: (dirPath: string) => void;
   onRefreshTree: () => void;
   onFolderContextMenu: (dirPath: string, clientX: number, clientY: number) => void;
+  onSelectTab?: (tab: ProjectDetailTab) => void;
+}
+
+function setTabElementState(
+  btn: HTMLButtonElement | null,
+  panel: HTMLElement | null,
+  active: boolean,
+): void {
+  if (btn !== null) {
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.className = active ? "detail-tab active" : "detail-tab";
+  }
+  if (panel !== null) {
+    panel.hidden = !active;
+  }
+}
+
+/**
+ * 中央の列の「進捗」「仕様」タブの表示だけを切り替える。
+ * DOM を作り直さないため、「仕様」のスクロール位置が失われない。
+ */
+export function applyProjectTabVisibility(root: ParentNode, tab: ProjectDetailTab): void {
+  const progressBtn = root.querySelector<HTMLButtonElement>("#tab-btn-progress");
+  const specsBtn = root.querySelector<HTMLButtonElement>("#tab-btn-specs");
+  const progressPanel = root.querySelector<HTMLElement>("#project-tab-progress");
+  const specsPanel = root.querySelector<HTMLElement>("#project-tab-specs");
+  setTabElementState(progressBtn, progressPanel, tab === "progress");
+  setTabElementState(specsBtn, specsPanel, tab === "specs");
 }
 
 export function renderProjectView(
@@ -247,15 +278,66 @@ export function renderProjectView(
     container.appendChild(toolbar);
   }
   container.appendChild(stageSlot);
+
+  const activeTab: ProjectDetailTab = props.activeTab ?? "progress";
+  const tabBar = document.createElement("div");
+  tabBar.className = "detail-tabs";
+  tabBar.setAttribute("role", "tablist");
+  tabBar.setAttribute("aria-label", "プロジェクトの表示切り替え");
+
+  const progressTabBtn = document.createElement("button");
+  progressTabBtn.id = "tab-btn-progress";
+  progressTabBtn.type = "button";
+  progressTabBtn.setAttribute("role", "tab");
+  progressTabBtn.setAttribute("aria-controls", "project-tab-progress");
+  progressTabBtn.textContent = "進捗";
+  progressTabBtn.addEventListener("click", () => {
+    callbacks.onSelectTab?.("progress");
+  });
+
+  const specsTabBtn = document.createElement("button");
+  specsTabBtn.id = "tab-btn-specs";
+  specsTabBtn.type = "button";
+  specsTabBtn.setAttribute("role", "tab");
+  specsTabBtn.setAttribute("aria-controls", "project-tab-specs");
+  specsTabBtn.textContent = "仕様";
+  specsTabBtn.addEventListener("click", () => {
+    callbacks.onSelectTab?.("specs");
+  });
+
+  tabBar.append(progressTabBtn, specsTabBtn);
+  container.appendChild(tabBar);
+
+  const progressPanel = document.createElement("div");
+  progressPanel.id = "project-tab-progress";
+  progressPanel.className = "detail-tab-panel";
+  progressPanel.setAttribute("role", "tabpanel");
+  progressPanel.setAttribute("aria-labelledby", "tab-btn-progress");
+
+  const specsPanel = document.createElement("div");
+  specsPanel.id = "project-tab-specs";
+  specsPanel.className = "detail-tab-panel detail-tab-panel-specs";
+  specsPanel.setAttribute("role", "tabpanel");
+  specsPanel.setAttribute("aria-labelledby", "tab-btn-specs");
+
+  const progressSlot = document.createElement("div");
+  progressSlot.id = "project-progress-slot";
+  progressSlot.className = "project-progress-slot";
+  progressPanel.appendChild(progressSlot);
+
   const runSlot = document.createElement("div");
   runSlot.id = "project-run-slot";
-  container.appendChild(runSlot);
+  progressPanel.appendChild(runSlot);
 
   // Phase 3 の reifu パネル差し込み口
   const reifuSlot = document.createElement("div");
   reifuSlot.id = "project-reifu-slot";
   reifuSlot.className = "project-reifu-slot";
-  container.appendChild(reifuSlot);
+  progressPanel.appendChild(reifuSlot);
+
+  container.append(progressPanel, specsPanel);
+  setTabElementState(progressTabBtn, progressPanel, activeTab === "progress");
+  setTabElementState(specsTabBtn, specsPanel, activeTab === "specs");
 
   // ファイルツリーは詳細を表示するとき（プロモード）だけ出す（仕様 019）。
   if (config === null || !config.general.show_details) return;
@@ -298,5 +380,5 @@ export function renderProjectView(
   }
 
   treeSection.append(treeHeader, treeBody);
-  container.appendChild(treeSection);
+  progressPanel.appendChild(treeSection);
 }

@@ -509,6 +509,33 @@ export async function listRunning(): Promise<RunningProcessItem[]> {
   return invoke<RunningProcessItem[]>("list_running");
 }
 
+export type DocCategory = "specs" | "design";
+
+export interface ProjectDocItem {
+  path: string;
+  category: DocCategory;
+  title: string;
+  checked: number;
+  total: number;
+}
+
+export interface ProjectDocsListing {
+  project: string;
+  docs: ProjectDocItem[];
+  default_doc: string | null;
+}
+
+export async function listProjectDocs(activePhase?: string | null): Promise<ProjectDocsListing> {
+  return invoke<ProjectDocsListing>(
+    "list_project_docs",
+    activePhase ? { activePhase } : {},
+  );
+}
+
+export async function readProjectDoc(path: string): Promise<string> {
+  return invoke<string>("read_project_doc", { path });
+}
+
 export async function reifuSync(apply: boolean): Promise<SyncReport> {
   return invoke<SyncReport>("reifu_sync", { apply });
 }
