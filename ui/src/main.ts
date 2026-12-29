@@ -44,6 +44,9 @@ import {
   type ProjectListResponse,
   type PromptKind,
   addProject,
+  chatCancel,
+  chatReset,
+  chatSend,
   getConfig,
   getProjectOverview,
   getProjectStatus,
@@ -55,6 +58,7 @@ import {
   listRunning,
   openInEditor,
   readProjectDoc,
+  onChatEvent,
   onConfigChanged,
   onCodexTrustWarning,
   onRunUpdated,
@@ -91,6 +95,13 @@ import {
   saveSpecsScroll,
 } from "./specs_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
+import {
+  ChatController,
+  type ChatLayoutState,
+  computeChatLayoutState,
+  createInitialChatLayoutState,
+  renderChatPane,
+} from "./chat";
 import { DashboardPoller } from "./dashboard_poller";
 import {
   buildProjectRows,
@@ -137,6 +148,9 @@ const newProjectBtn = getRequiredElement<HTMLButtonElement>("new-project-btn");
 const projectListEl = getRequiredElement<HTMLUListElement>("project-list");
 const projectCountsEl = getRequiredElement<HTMLDivElement>("project-counts");
 const projectDetailEl = getRequiredElement<HTMLElement>("project-detail");
+const appLayoutEl = getRequiredElement<HTMLDivElement>("app-layout");
+const chatPaneEl = getRequiredElement<HTMLElement>("chat-pane");
+const chatReopenBtn = getRequiredElement<HTMLButtonElement>("chat-reopen-btn");
 const toastContainer = getRequiredElement<HTMLDivElement>("toast-container");
 
 let currentConfig: Config | null = null;
@@ -158,8 +172,38 @@ const dashboardPoller = new DashboardPoller({
     renderProjectRows();
     rerenderProgressOnly();
     rerenderRunOnly();
+    rerenderChat();
   },
 });
+let chatLayout: ChatLayoutState = createInitialChatLayoutState(window.innerWidth);
+const chatController = new ChatController({
+  send: chatSend,
+  cancel: chatCancel,
+  reset: chatReset,
+  formatError: (err) => formatError(err).text,
+  isProjectRunning: (project) => {
+    const key = normalizePathKey(project);
+    return runningProjects.has(key) || dashboardPoller.getRunning().has(key);
+  },
+  onChange: () => {
+    rerenderChat();
+  },
+});
+
+function applyChatLayout(): void {
+  appLayoutEl.classList.toggle("chat-narrow", chatLayout.narrow);
+  chatPaneEl.hidden = chatLayout.collapsed;
+  chatReopenBtn.hidden = !chatLayout.collapsed;
+}
+
+function rerenderChat(): void {
+  renderChatPane(chatPaneEl, chatController, {
+    onCollapse: () => {
+      chatLayout = { ...chatLayout, collapsed: true };
+      applyChatLayout();
+    },
+  });
+}
 const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");
 let updateNotices: UpdateNotices = { reifu: null, shikiban: null };
 let updating: UpdateProduct | null = null;
@@ -1174,8 +1218,11 @@ function applyProjectList(response: ProjectListResponse): void {
   currentProjects = response.projects;
   currentSelected = response.selected;
   dashboardPoller.setProjects(response.projects);
+  const selectedItem = getSelectedProject();
+  chatController.setProject(selectedItem !== null && !selectedItem.missing ? selectedItem.path : null);
   renderProjectRows();
-  renderDetail(getSelectedProject());
+  renderDetail(selectedItem);
+  rerenderChat();
 }
 
 function renderProjectRows(): void {
@@ -1239,6 +1286,7 @@ async function handleRemoveProject(path: string): Promise<void> {
     treeStore.delete(key);
     reifuStore.delete(key);
     specsStore.delete(key);
+    chatController.removeProject(path);
     if (reqId === latestListRequestId) {
       applyProjectList(updated);
     }
@@ -1311,6 +1359,7 @@ function handleRunUpdate(update: RunUpdate): void {
   if (isCurrentProject(update.project)) {
     rerenderProgressOnly();
     rerenderRunOnly();
+    rerenderChat();
   }
 }
 
@@ -1373,7 +1422,21 @@ async function init(): Promise<void> {
     onConfigChanged((response) => { void refreshAfterConfig(response).catch(reportError); }),
     onSetupState(handleFirstRunState),
     onUpdatesChanged(() => { void refreshUpdates().catch(reportError); }),
+    onChatEvent((event) => { chatController.handleEvent(event); }),
   ]).catch(reportError);
+  applyChatLayout();
+  rerenderChat();
+  chatReopenBtn.addEventListener("click", () => {
+    chatLayout = { ...chatLayout, collapsed: false };
+    applyChatLayout();
+  });
+  window.addEventListener("resize", () => {
+    const next = computeChatLayoutState(window.innerWidth, chatLayout);
+    if (next !== chatLayout) {
+      chatLayout = next;
+      applyChatLayout();
+    }
+  });
   settingsBtn.addEventListener("click", () => {
     void getConfig().then((response) => showSettings(response, () => openFirstRunSetup(), checkShikibanUpdate, () => ({ shikiban: shikibanVersion, setup: latestSetupStateEvent?.report }))).catch(reportError);
   });

@@ -41,6 +41,7 @@ describe("toast error formatting", () => {
       "busy",
       "timeout",
       "storage_failed",
+      "chat_unavailable",
     ];
     for (const code of allCodes) {
       expect(ERROR_LABELS[code].length).toBeGreaterThan(0);

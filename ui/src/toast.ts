@@ -22,6 +22,7 @@ export const ERROR_LABELS: Record<ErrorCode, string> = {
   storage_failed: "ファイルの保存に失敗しました",
   setup_failed: "セットアップの処理に失敗しました",
   cancelled: "操作を中止しました",
+  chat_unavailable: "この AI のチャットは利用できません",
 };
 
 export interface FormattedError {

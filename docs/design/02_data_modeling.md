@@ -14,7 +14,7 @@
 | エディター定義（`EditorDef`） | 「エディターで開く」の対象 1 種類。`id`・表示名・コマンド配列（最後にプロジェクトのパスを足して起動）。内蔵は `zed` / `vscode` / `goland` |
 | 起動先（`Launcher`） | エージェントを動かす場所。`windows_terminal`（新規タブ）と、その代わりの `console`（新しいコンソールウィンドウ） |
 | 段階（`Stage`） | プロジェクトの進み具合。§4.2 の規則で `status` と Git の状態から決める |
-| reifu 操作 | shikiban が子プロセスとして呼ぶ reifu のサブコマンド。`preset list` / `new` / `init` / `status` / `sync` / `link` / `run` |
+| reifu 操作 | shikiban が子プロセスとして呼ぶ reifu のサブコマンド。`preset list` / `new` / `init` / `status` / `phase list` / `ps` / `logs` / `sync` / `link` / `run` |
 | ラン | `reifu run --stream-json` の 1 回分。1 つのプロジェクトにつき同時に 1 つまで |
 | AI チャット（`ChatAgent`） | 右の列でプロジェクトごとに AI と対話する機能。対象は `claude` / `antigravity`（`codex` はダミーで実行不可、`chat_unavailable`）。会話は「プロジェクト × AI」ごとにメモリ上で保持し、ファイルやログには保存しない。権限は「相談だけ」（既定）と「編集も許可」の 2 種（仕様 022 §3.6） |
 | セットアップ項目（`SetupItemId`） | 初回起動時のセットアップで確認・導入する固定 11 項目（必須: Git・Git の名前とメール・reifu・内蔵エージェント 4 種から 1 つ以上、任意: Rust・Go・Node.js・Windows Terminal） |
@@ -44,7 +44,7 @@ version = 1
 reifu_path = ""                  # 空なら reifu.exe を自動検出する
 git_path = ""                    # 空なら git.exe を自動検出する
 launcher = "windows_terminal"    # windows_terminal | console
-workspace_dirs = []              # 例: ['C:\Users\me\projects']。直下だけを見る
+workspace_dirs = []              # 例: ['C:\Users\me\projects']。直下と bare 構成の <hub> 配下を見る
 show_details = false             # 詳細を表示する（プロモード、仕様 019）。オフならファイルツリーを出さない
 
 [tree]
@@ -141,6 +141,9 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * `preset list --json`: `{ name, source }` の配列
 * `new <dir> [--dry-run] --json` / `init <dir> [--dry-run] --json`: `SetupReport`（`command`, `root`, `preset`, `dry_run`, `files[]`, `links[]`, `changed_paths[]`, `warnings[]`）
 * `status <dir> --json`: `root`, `state_missing`, `has_issues`, `links[]`, `targets{}`, `runner{ blocked, git_repo, git_dirty, phases[], pending_phases?[], agents[{ name, available, is_custom, executable? }], latest_run?{ run_id, started_at, updated_at, status, completed, total } }`。`pending_phases` は最新チェックポイントで完了していない現在のフェーズの名前を昇順で返す。空配列は未完了フェーズなし、省略は旧版 reifu で不明を表す。
+* `phase list <dir> --json`: フェーズの名前と状態（`completed` / `pending` 等）。`get_project_overview` で完了数・全体数・一覧を作る（仕様 022 §3.3）。
+* `ps --json`: 実行中の reifu プロセス一覧（`command` / `dir` / `options` / `progress` / `started_at` / `elapsed_ms` / `canceling`）。`list_running` で登録済み・ワークスペースのパスに一致するものだけ返す（仕様 022 §3.3）。
+* `logs <dir> --json`: ランの記録（`agent` / `reviewer` / フェーズ状態・失敗情報）。古い記録の `implementer` / `implement_agent` は alias で読む（仕様 022 §3.1・§3.3）。
 * `sync <dir> [--dry-run] --json`: `SyncReport`（`dry_run`, `changed_paths[]`, `warnings[]`, `targets{}`）
 * `link <dir> [--check | --force] --json`: `LinkCommandReport`（`has_issues`, `links[]`）。`--check` の Exit 3 は「問題あり」として正常に読む
 * `run <dir> ... --stream-json`: `schema_version: 1` の `RunEvent`。`schema_version` が 1 以外なら読むのをやめ、ランを「非対応の形式」として中止する

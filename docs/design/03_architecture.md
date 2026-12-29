@@ -59,16 +59,18 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認、起動時バックグラウンド検出（実行ファイル・セットアップ） |
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
+|  | `overview` | 全プロジェクトの状態（`get_project_overview` / `list_running`）と、一覧にないパスの拒否（仕様 022 §3.3） |
+|  | `project_docs` | 選択中プロジェクトの `docs/specs`・`docs/design` 直下 Markdown 文書の一覧・本文読み込み（1 MiB 上限・リンク脱出拒否、仕様 022 §3.5） |
 |  | `chat` | AI チャット IPC（`chat_send` / `chat_cancel` / `chat_reset`）、`chat-event` の送信、「プロジェクト × AI」ごとの会話 ID と同時送信の排他、アプリ終了時の一括停止 |
 |  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
 |  | `setup` | 起動時のセットアップ確認・単体・まとめて共通の導入待ち行列と状態・ログイベント送信（`setup-checked` / `setup-state` / `setup-log`）、Git 設定、`%USERPROFILE%` でのログイン起動 |
-| `ui` | `api.ts` / `projects.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | プロジェクト一覧・新規作成と導入のダイアログ・プロジェクトの画面（段階・次にやること・対話の開始・エディターで開く・ツリー）・reifu パネル・Phase 0 の資料・コミット確認・ランの進み具合・設定画面・初回起動時のセットアップ画面と案内バナー |
+| `ui` | `api.ts` / `projects.ts` / `dashboard_poller.ts` / `progress_view.ts` / `specs_view.ts` / `markdown.ts` / `chat.ts` / `new_project.ts` / `project_view.ts` / `tree.ts` / `context_menu.ts` / `reifu_panel.ts` / `phase0_dialog.ts` / `project_commands.ts` / `app_icon.ts` / `commit_dialog.ts` / `run_view.ts` / `settings.ts` / `first_run_setup.ts` / `toast.ts` | 3 列レイアウト（左: プロジェクト一覧・状態・ポーリング、中央: 進捗・仕様タブ・安全な Markdown 描画・段階・reifu パネル・ツリー、右: AI チャット）、新規作成と導入・Phase 0 の資料・コミット確認・ランの進み具合・設定・初回起動時のセットアップと案内バナー |
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`chat_send(project, agent, message, allow_edit)` / `chat_cancel(project, agent)` / `chat_reset(project, agent)`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`get_project_overview(project)` / `list_running()`、`list_project_docs(active_phase?)` / `read_project_doc(path)`、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`chat_send(project, agent, message, allow_edit)` / `chat_cancel(project, agent)` / `chat_reset(project, agent)`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 * `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
@@ -101,10 +103,10 @@ shikiban/
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/
-│   └── src/{main,app,chat,commands,executables,runs,settings,setup,error}.rs
+│   └── src/{main,app,chat,commands,executables,overview,project_docs,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
-│   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
+│   └── src/{main,api,projects,dashboard_poller,progress_view,specs_view,markdown,chat,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
 │       └── *.test.ts
 ├── docs/
 │   ├── design/
@@ -140,7 +142,7 @@ shikiban/
 2. **結合テスト（`shikiban-infra`、Windows）**:
    * `store`: 一時ディレクトリでの読み書き、壊れたファイル、アトミック保存。
    * `fs`: 隠す名前・2,000 件上限・プロジェクト外へのジャンクション（`junction` クレートで作る）・ワークスペースフォルダーの列挙。
-   * `reifu_client`: `fake-reifu` を使い、`preset list` / `new` / `init`（dry-run を含む）/ `status` / `sync`（警告あり）/ `link --check`（Exit 3）/ `run --stream-json`（イベント列・完了済みフェーズのスキップ・stdin を閉じての中止・壊れた出力・非ゼロ終了・タイムアウト）を確かめる。
+   * `reifu_client`: `fake-reifu` を使い、`preset list` / `new` / `init`（dry-run を含む）/ `status` / `sync`（警告あり）/ `link --check`（Exit 3）/ `run --stream-json`（イベント列・reifu 0.20 形式の引数 `--agent` / `--force`・stdin を閉じての中止・壊れた出力・非ゼロ終了・タイムアウト）を確かめる。
    * `git_client`: 一時ディレクトリで本物の `git` を使い、`init` → ファイル作成 → `status` → `add -A` → `commit` を確かめる（テスト内で `user.name` / `user.email` を環境変数で渡し、グローバル設定を変えない）。`git` がない環境ではテストを失敗させ、理由を出す。
    * `launch`: 起動計画の検証に加え、`console` 方式でテスト用のヘルパーを起動し、作業ディレクトリと引数が正しく渡ることを確かめる。
 3. **セキュリティテスト**: `..`・UNC・ジャンクションでの脱出、`.cmd` 経由の危険文字、`wt` の `;`、制御文字入りの設定、壊れた設定ファイルを上書きしないこと、UI から任意の最初の指示を渡せないこと、Git の危険なサブコマンドを組み立てられないこと。
@@ -234,3 +236,4 @@ shikiban/
 * `2026-12-29`（仕様 022 §3.1）: 開始ダイアログの既定は前回の選択や保存済みの `run_defaults.no_review` にかかわらず「レビューなし」（`no_review: true`）にした。レビューするランでは都度レビュー担当を選ぶ運用に合わせ、意図しないレビュー起動を防ぐため。また、段階判定では `runner.phases` が空でなく `pending_phases` が空配列かつ `runner.blocked` が `false` なら、完了台帳を正として最新ランが失敗していても `blocked` にせず（未コミットの変更がなければ）`done` にする。
 * `2026-12-29`（仕様 022 §3.2）: bare 構成のリポジトリは `<hub>` 直下に `.reifu.jsonc` がなく、`.bare` フォルダーを持つ。ワークスペース列挙では `<hub>/*` と `<hub>/worktrees/*` のうち、リンク・ジャンクションを経由せず通常の `.git` ファイルと `.reifu.jsonc` の両方を持つフォルダーだけをプロジェクトとして検出し、表示名は登録済みも含めて `<hub 名> / <フォルダー名>` とする。「フォルダーを追加」で `<hub>` を選んだ場合は `main` → `master` → 最初のワークツリーを登録する。
 * `2026-12-29`（仕様 022 §3.6）: AI チャットでは、コマンドインジェクションと `.cmd` の文字数・危険文字制限を避けるため、自由な本文は標準入力だけで渡し、書き込み後すぐ閉じる（大きな本文でのパイプ詰まりを防ぐため別スレッドで書く）。Codex のチャットは準備中のダミーとし、UI の無効化に加えて Rust 側でも `chat_unavailable` で断ってプロセスを起動しない。停止時に孫プロセスを残さないよう Windows の Job Object でプロセスツリーごと終了する（ランがない終了時にも動作中のチャットを一括停止する）。また `chat_reset` では会話 ID の削除と同時に世代番号を進め、停止直後に遅れて届いた前のターンの完了が消した会話 ID を書き戻さないようにする。
+* `2026-12-29`（仕様 022 §3.6・§3.7 の画面）: 右の列のチャット UI は `ui/src/chat.ts` にまとめ、会話状態を「正規化パス × AI」ごとにメモリ上で保持する。DOM の骨格を一度作ってパーツごとに更新し、入力中のフォーカスと IME 変換を切らさないようにした。また `chat_send` の Promise 解決前に届いたイベントを取りこぼさない `pendingStart` と、完了・リセット済みの古い `turn` を捨てる `minAcceptedTurn` を持たせる。ウィンドウ幅の初期値は 1440px（左 300px・中央残り・右 380px）、1200px 未満では既定で畳み、開くと中央の上にオーバーレイ表示する。

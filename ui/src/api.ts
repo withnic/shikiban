@@ -318,7 +318,8 @@ export type ErrorCode =
   | "timeout"
   | "storage_failed"
   | "setup_failed"
-  | "cancelled";
+  | "cancelled"
+  | "chat_unavailable";
 
 export interface UiError {
   code: ErrorCode;
@@ -808,3 +809,36 @@ export const skipUpdate = (product: UpdateProduct, version: string): Promise<voi
   invoke("skip_update", { product, version });
 export const applyUpdate = (product: UpdateProduct, version: string): Promise<string> =>
   invoke("apply_update", { product, version });
+
+export type ChatAgent = "codex" | "claude" | "antigravity";
+
+export type ChatEventKind = "delta" | "tool" | "notice" | "done" | "error" | "canceled";
+
+export interface ChatSendResult {
+  turn: number;
+}
+
+export interface ChatEvent {
+  project: string;
+  agent: ChatAgent;
+  turn: number;
+  kind: ChatEventKind;
+  text: string;
+}
+
+export const chatSend = (
+  project: string,
+  agent: ChatAgent,
+  message: string,
+  allowEdit: boolean,
+): Promise<ChatSendResult> =>
+  invoke<ChatSendResult>("chat_send", { project, agent, message, allowEdit });
+
+export const chatCancel = (project: string, agent: ChatAgent): Promise<void> =>
+  invoke<void>("chat_cancel", { project, agent });
+
+export const chatReset = (project: string, agent: ChatAgent): Promise<void> =>
+  invoke<void>("chat_reset", { project, agent });
+
+export const onChatEvent = (callback: (event: ChatEvent) => void): Promise<() => void> =>
+  listen<ChatEvent>("chat-event", ({ payload }) => callback(payload));
