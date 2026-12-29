@@ -754,6 +754,58 @@ describe("worktree tree grouping, sorting, diff badges, and rendering", () => {
     });
   });
 
+  it("marks the worktree with the newest commit once every member is checked", () => {
+    const member = (name: string): ProjectListItem => ({
+      path: `C:\\hub\\${name}`,
+      name,
+      registered: name === "main",
+      missing: false,
+      last_opened_at: null,
+      group_key: "c:\\hub\\.bare",
+      group_name: "hub",
+      branch: name,
+      is_base: name === "main",
+    });
+    const ready = (name: string, last_commit_at: number | null): [string, ProjectOverviewState] =>
+      [
+        normalizePathKey(`C:\\hub\\${name}`),
+        {
+          status: "ready" as const,
+          overview: {
+            project: `C:\\hub\\${name}`,
+            stage: "done" as const,
+            stage_label: "完了",
+            completed: 1,
+            total: 1,
+            phases: [],
+            last_commit_at,
+          },
+        },
+      ];
+    const projects = [member("main"), member("feat-a"), member("feat-b")];
+    const latest = (overviews: Parameters<typeof buildProjectRows>[2]) => {
+      const group = buildProjectRows(projects, null, overviews)[0]!;
+      if (group.kind !== "group") throw new Error("expected a group");
+      return group.children.filter((c) => c.isLatest).map((c) => c.name);
+    };
+
+    const main = ready("main", 1_000_000);
+    const a = ready("feat-a", 3_000_000);
+    expect(latest({ overviews: new Map([main, a, ready("feat-b", 2_000_000)]) })).toEqual([
+      "feat-a",
+    ]);
+    expect(latest({ overviews: new Map([main, a, ready("feat-b", 3_000_000)]) })).toEqual([
+      "feat-a",
+      "feat-b",
+    ]);
+    // 基準と並んだら基準だけに付ける
+    expect(
+      latest({ overviews: new Map([ready("main", 3_000_000), a, ready("feat-b", 1_000_000)]) }),
+    ).toEqual(["main"]);
+    expect(latest({ overviews: new Map([main, a, ready("feat-b", null)]) })).toEqual(["feat-a"]);
+    expect(latest({ overviews: new Map([main, a]) })).toEqual([]);
+  });
+
   it("shows remove button on a group only when at least one member is registered", () => {
     const dom = createTreeDom();
     const listEl = dom.makeEl("ul");

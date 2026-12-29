@@ -103,3 +103,59 @@ describe("buildPhaseProgressModel", () => {
     expect(getActivePhaseName(undefined, makePsRun({ command: "feature", phase: "03_done" }))).toBeNull();
   });
 });
+
+describe("latest completed phase", () => {
+  const withPhases = (phases: ProjectOverview["phases"]): ProjectOverview => ({
+    ...baseOverview,
+    phases,
+  });
+
+  it("picks the newest completion time, not the last in order", () => {
+    const model = buildPhaseProgressModel(
+      withPhases([
+        { name: "01", status: "completed", at: "2026-12-29T14:35:31Z" },
+        { name: "02", status: "completed", at: "2026-12-28T10:00:00Z" },
+        { name: "03", status: "completed" },
+        { name: "04", status: "pending" },
+      ]),
+      undefined,
+      undefined,
+      null,
+    );
+    expect(model.latest).toEqual({ name: "01", at: "2026-12-29T14:35:31Z" });
+  });
+
+  it("falls back to the last completed phase, and is null when none is completed", () => {
+    const noTimes = withPhases([
+      { name: "01", status: "completed" },
+      { name: "02", status: "completed" },
+      { name: "03", status: "pending" },
+    ]);
+    expect(buildPhaseProgressModel(noTimes, undefined, undefined, null).latest).toEqual({
+      name: "02",
+      at: null,
+    });
+    const none = withPhases([{ name: "01", status: "pending" }]);
+    expect(buildPhaseProgressModel(none, undefined, undefined, null).latest).toBeNull();
+  });
+
+  it("prefers a phase that the current run has just finished", () => {
+    const run = makeLocalRun(true, {
+      phases: [
+        ["01_init", "completed"],
+        ["02_cache", "completed"],
+        ["03_done", "implementing"],
+      ],
+      phase: "03_done",
+    });
+    const overview = withPhases([
+      { name: "01_init", status: "completed", at: "2026-12-29T14:35:31Z" },
+      { name: "02_cache", status: "pending" },
+      { name: "03_done", status: "pending" },
+    ]);
+    expect(buildPhaseProgressModel(overview, run, undefined, null).latest).toEqual({
+      name: "02_cache",
+      at: null,
+    });
+  });
+});

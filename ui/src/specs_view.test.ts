@@ -223,4 +223,40 @@ describe("tabs and specs scroll preservation", () => {
     expect(specsPanel.querySelector<MockEl>(".specs-content-pane")).toBe(contentPane);
     expect(contentPane.scrollTop).toBe(420);
   });
+
+  it("hides older completed phases until the fold button is pressed", () => {
+    const doc = installMockDocument();
+    const slot = createMockElement("div", doc);
+    const model = buildPhaseProgressModel(
+      {
+        project: "C:\\w\\app",
+        stage: "ready",
+        stage_label: "実装待ち",
+        completed: 3,
+        total: 4,
+        phases: [
+          { name: "01", status: "completed", at: "2026-12-01T00:00:00Z" },
+          { name: "02", status: "completed", at: "2026-12-03T00:00:00Z" },
+          { name: "03", status: "completed", at: "2026-12-02T00:00:00Z" },
+          { name: "04", status: "pending" },
+        ],
+      },
+      undefined,
+      undefined,
+      null,
+    );
+    const onToggle = vi.fn();
+    const rowNames = () =>
+      slot.querySelector<MockEl>(".phase-list")!.children.map((li) => li.children[1]!.textContent);
+
+    renderProgressSection(slot as unknown as HTMLElement, model, { expanded: false, onToggle });
+    expect(rowNames()).toEqual(["02", "04"]);
+    const button = slot.querySelector<MockEl>("#phase-fold-btn")!;
+    expect(button.textContent).toBe("▸ 前に完了した 2 件を表示");
+    button.dispatch("click");
+    expect(onToggle).toHaveBeenCalledTimes(1);
+
+    renderProgressSection(slot as unknown as HTMLElement, model, { expanded: true, onToggle });
+    expect(rowNames()).toEqual(["01", "02", "03", "04"]);
+  });
 });

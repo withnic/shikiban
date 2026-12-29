@@ -13,6 +13,7 @@ pub enum GitOp {
     StatusPorcelain,
     StatusPorcelainIgnored,
     RevParseHead,
+    HeadCommitTime,
     RevListLeftRightCount {
         base_branch: String,
     },
@@ -93,6 +94,7 @@ pub fn build_git_args(op: &GitOp) -> Result<Vec<String>, UiError> {
         GitOp::StatusPorcelain => Ok(args_status_porcelain()),
         GitOp::StatusPorcelainIgnored => Ok(args_status_porcelain_ignored()),
         GitOp::RevParseHead => Ok(args_rev_parse_head()),
+        GitOp::HeadCommitTime => Ok(args_head_commit_time()),
         GitOp::RevListLeftRightCount { base_branch } => args_rev_list_left_right_count(base_branch),
         GitOp::ShowRefBranch { branch } => args_show_ref_branch(branch),
         GitOp::LogSubjects {
@@ -366,6 +368,16 @@ pub fn args_rev_parse_head() -> Vec<String> {
     vec![
         "rev-parse".to_string(),
         "--verify".to_string(),
+        "HEAD".to_string(),
+    ]
+}
+
+/// `git log -1 --format=%ct HEAD` の引数（最後のコミットの日時。UNIX 秒）。
+pub fn args_head_commit_time() -> Vec<String> {
+    vec![
+        "log".to_string(),
+        "-1".to_string(),
+        "--format=%ct".to_string(),
         "HEAD".to_string(),
     ]
 }

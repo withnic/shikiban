@@ -34,6 +34,8 @@ pub struct ProjectOverview {
     pub total: u32,
     pub phases: Vec<PhaseListEntry>,
     pub worktree: Option<WorktreeDiff>,
+    /// 最後のコミットの日時（UNIX 秒）。ワークツリーでない・コミットがないときは `None`。
+    pub last_commit_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,6 +108,8 @@ fn execute_get_project_overview(
 ) -> CommandResult<ProjectOverview> {
     let (matched_path, canonical) = resolve_listed_project(known_projects, project, probe)?;
     let worktree = compute_worktree_diff(&canonical, git_path, git_client);
+    let last_commit_at = shikiban_infra::worktree::inspect_worktree(&canonical)
+        .and_then(|_| git_client.head_commit_time(git_path, &canonical).ok());
     if !has_reifu_config_file(&canonical, probe) {
         let stage_info = determine_stage(&StageInput {
             has_reifu_config: false,
@@ -121,6 +125,7 @@ fn execute_get_project_overview(
             total: 0,
             phases: Vec::new(),
             worktree,
+            last_commit_at,
         });
     }
 
@@ -148,6 +153,7 @@ fn execute_get_project_overview(
         total,
         phases: phase_list.phases,
         worktree,
+        last_commit_at,
     })
 }
 
@@ -346,6 +352,7 @@ mod tests {
         assert_eq!(no_reifu.total, 0);
         assert!(no_reifu.phases.is_empty());
         assert_eq!(no_reifu.worktree, None);
+        assert_eq!(no_reifu.last_commit_at, None);
     }
 
     #[test]
@@ -416,6 +423,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(main_overview.worktree, None);
+        assert_eq!(
+            main_overview.last_commit_at,
+            git_client.head_commit_time("", &repo_str).ok()
+        );
+        assert!(main_overview.last_commit_at.is_some());
 
         // 非基準ワークツリーでは ahead=2, behind=1, dirty=true
         let feat_overview = execute_get_project_overview(

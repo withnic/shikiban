@@ -169,6 +169,8 @@ let currentSelected: string | null = null;
 let latestListRequestId = 0;
 let focusListRefreshInFlight = false;
 const collapsedGroups = new Set<string>();
+/** 前に完了したフェーズを開いているプロジェクト。 */
+const expandedPhaseLists = new Set<string>();
 
 let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: true, notify: true };
 const runUpdates = new Map<string, RunUpdate>();
@@ -662,7 +664,13 @@ function rerenderProgressOnly(): void {
   const psRun = dashboardPoller.getRunning().get(key);
   const reifuState = getOrCreateProjectReifuState(reifuStore, project.path);
   const model = buildPhaseProgressModel(overview, localRun, psRun, reifuState.statusRes);
-  renderProgressSection(slot, model);
+  renderProgressSection(slot, model, {
+    expanded: expandedPhaseLists.has(key),
+    onToggle: () => {
+      if (!expandedPhaseLists.delete(key)) expandedPhaseLists.add(key);
+      rerenderProgressOnly();
+    },
+  });
 }
 
 function rerenderSpecsOnly(): void {

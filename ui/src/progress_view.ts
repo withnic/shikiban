@@ -1,5 +1,5 @@
 import type { ProjectOverview, ProjectStatusResponse, RunUpdate, RunningProcessItem } from "./api";
-import { agentDisplayName, formatStepLabel } from "./projects";
+import { agentDisplayName, formatShortDateTime, formatStepLabel } from "./projects";
 
 export type PhaseProgressStatus = "completed" | "running" | "pending" | "failed";
 
@@ -16,6 +16,13 @@ export interface PhaseProgressModel {
   total: number;
   percent: number;
   phases: PhaseProgressItem[];
+  /** 最後に完了したフェーズ。`at` は記録がないとき・ランの途中では null。 */
+  latest: { name: string; at: string | null } | null;
+}
+
+export interface ProgressFoldOptions {
+  expanded: boolean;
+  onToggle: () => void;
 }
 
 function isGateStep(step: string | null | undefined): boolean {
@@ -65,6 +72,47 @@ export function getActivePhaseName(
     return psRun.phase;
   }
   return null;
+}
+
+/**
+ * 最後に完了したフェーズを選ぶ。今のランで終わったばかりのもの → 完了日時が最も新しいもの →
+ * 日時の記録がなければ並び順で最後の完了、の順に決める。
+ */
+function findLatestCompleted(
+  completedNames: readonly string[],
+  overview: ProjectOverview | null,
+  localRun: RunUpdate | undefined,
+): PhaseProgressModel["latest"] {
+  const ledger = new Map(
+    (overview?.phases ?? [])
+      .filter((entry) => entry.status === "completed")
+      .map((entry) => [entry.name, entry.at ?? null] as const),
+  );
+  if (localRun !== undefined) {
+    const justDone = localRun.progress.phases
+      .filter(([name, state]) => state === "completed" && !ledger.has(name))
+      .map(([name]) => name)
+      .filter((name) => completedNames.includes(name));
+    const name = justDone[justDone.length - 1];
+    if (name !== undefined) return { name, at: null };
+  }
+  let latest: PhaseProgressModel["latest"] = null;
+  let latestTime = Number.NEGATIVE_INFINITY;
+  for (const name of completedNames) {
+    const at = ledger.get(name) ?? null;
+    const time = at === null ? Number.NaN : Date.parse(at);
+    if (time >= latestTime) {
+      latest = { name, at };
+      latestTime = time;
+    }
+  }
+  const last = completedNames[completedNames.length - 1];
+  return latest ?? (last === undefined ? null : { name: last, at: null });
+}
+
+export function formatCompletedAt(at: string): string {
+  const text = formatShortDateTime(new Date(at));
+  return text === "" ? "" : `${text} 完了`;
 }
 
 /**
@@ -159,13 +207,23 @@ export function buildPhaseProgressModel(
   const total = phases.length;
   const completed = phases.filter((p) => p.status === "completed").length;
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
-  return { completed, total, percent, phases };
+  const latest = findLatestCompleted(
+    phases.filter((p) => p.status === "completed").map((p) => p.name),
+    overview,
+    localRun,
+  );
+  return { completed, total, percent, phases, latest };
 }
 
 export function renderProgressSection(
   container: HTMLElement,
   model: PhaseProgressModel,
+  fold?: ProgressFoldOptions,
 ): void {
+  const hadFocus =
+    typeof document.getElementById === "function" &&
+    document.activeElement != null &&
+    document.activeElement === document.getElementById("phase-fold-btn");
   container.replaceChildren();
   if (model.total === 0) {
     return;
@@ -201,9 +259,27 @@ export function renderProgressSection(
   fill.style.width = `${model.percent}%`;
   track.appendChild(fill);
 
+  const isOlderCompleted = (phase: PhaseProgressItem): boolean =>
+    phase.status === "completed" && phase.name !== model.latest?.name;
+  const olderCount = model.phases.filter(isOlderCompleted).length;
+  const collapsed = fold !== undefined && !fold.expanded;
+  let foldBtn: HTMLButtonElement | null = null;
+  if (fold !== undefined && olderCount > 0) {
+    foldBtn = document.createElement("button");
+    foldBtn.id = "phase-fold-btn";
+    foldBtn.type = "button";
+    foldBtn.className = "phase-fold-btn";
+    foldBtn.setAttribute("aria-expanded", fold.expanded ? "true" : "false");
+    foldBtn.textContent = fold.expanded
+      ? `▾ 前に完了した ${olderCount} 件を隠す`
+      : `▸ 前に完了した ${olderCount} 件を表示`;
+    foldBtn.addEventListener("click", fold.onToggle);
+  }
+
   const list = document.createElement("ol");
   list.className = "phase-list";
   for (const phase of model.phases) {
+    if (collapsed && isOlderCompleted(phase)) continue;
     const li = document.createElement("li");
     li.className = `phase-row phase-${phase.status}`;
     if (phase.status === "running") {
@@ -220,7 +296,18 @@ export function renderProgressSection(
 
     li.append(badge, name);
 
-    const detail = [phase.stepLabel, phase.agentLabel]
+    const isLatest = phase.status === "completed" && phase.name === model.latest?.name;
+    if (isLatest) {
+      li.className += " phase-latest";
+      const mark = document.createElement("span");
+      mark.className = "badge phase-badge-latest";
+      mark.textContent = "最新";
+      li.appendChild(mark);
+    }
+    const completedAt =
+      isLatest && model.latest?.at != null ? formatCompletedAt(model.latest.at) : null;
+
+    const detail = [phase.stepLabel, phase.agentLabel, completedAt]
       .filter((s): s is string => Boolean(s))
       .join(" · ");
     if (detail) {
@@ -233,6 +320,9 @@ export function renderProgressSection(
     list.appendChild(li);
   }
 
-  card.append(header, track, list);
+  card.append(header, track);
+  if (foldBtn !== null) card.appendChild(foldBtn);
+  card.appendChild(list);
   container.appendChild(card);
+  if (hadFocus) foldBtn?.focus();
 }

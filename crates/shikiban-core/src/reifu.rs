@@ -1307,6 +1307,9 @@ pub enum PhaseLedgerStatus {
 pub struct PhaseListEntry {
     pub name: String,
     pub status: PhaseLedgerStatus,
+    /// 完了した日時（RFC 3339）。台帳に記録がなければ `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// `reifu phase list <dir> --json` のレスポンス。

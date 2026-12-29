@@ -189,6 +189,16 @@ impl GitClient {
         Ok(hash.to_string())
     }
 
+    /// HEAD のコミット日時（UNIX 秒）を返す（読み取り専用）。
+    pub fn head_commit_time(&self, configured_path: &str, repo_dir: &str) -> Result<i64, UiError> {
+        let out = self.run_git(configured_path, repo_dir, &GitOp::HeadCommitTime, None, &[])?;
+        ensure_git_ok(&out)?;
+        out.stdout
+            .trim()
+            .parse()
+            .map_err(|_| UiError::new(ErrorCode::GitFailed, "コミットの日時を読み取れませんでした"))
+    }
+
     /// `git log -z --max-count=<max_count> --format=%s refs/heads/<base_branch>..<head>`（読み取り専用）。
     pub fn log_subjects(
         &self,

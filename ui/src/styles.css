@@ -1711,6 +1711,35 @@ body {
   color: var(--text-muted);
 }
 
+.phase-row.phase-latest {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.badge-latest,
+.phase-badge-latest {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
+.phase-fold-btn {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.phase-fold-btn:hover {
+  color: inherit;
+}
+
 .phase-badge-completed {
   background-color: rgba(34, 197, 94, 0.18);
   color: #86efac;

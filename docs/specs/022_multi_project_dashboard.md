@@ -51,7 +51,7 @@
 
 IPC を 2 つ足す。どちらも、一覧（登録済み＋ワークスペース）にあるパスだけを受け付け、ほかは `path_invalid` にする。
 
-1. `get_project_overview(project)`: `reifu status --json` と `reifu phase list --json` から、段階（`Stage`）・表示名・完了数・全体数・フェーズの一覧（名前と `completed` / `pending`）を返す。
+1. `get_project_overview(project)`: `reifu status --json` と `reifu phase list --json` から、段階（`Stage`）・表示名・完了数・全体数・フェーズの一覧（名前・`completed` / `pending`・完了日時）を返す。
 2. `list_running()`: `reifu ps --json` を 1 回呼び、一覧のプロジェクトに一致するもの（正規化したパスで比べる）だけを返す。項目は `project` / `command` / `progress` / `started_at` / `elapsed_ms` / `canceling` / `phase` / `phase_index` / `phase_total` / `step` / `agent`。
    * `command` が `run` のものは `reifu logs <dir> --json` も読み、実行中のフェーズの状態と担当を取る。`implementing` は実装担当（フェーズの `agent`、なければランの `agent`）、`reviewing` は `reviewer`。
    * `progress` は `2/5 02_cache (implement)` の形なら分解する。合わなければ文字列のまま見せる。`_gate` で終わるステップは reifu 自身の検査なので、担当は空にする。
@@ -83,7 +83,7 @@ UI の取り直し:
 ### 3.5 中央の列（進捗と仕様）
 
 * 見出し・段階・操作の下に「進捗」と「仕様」のタブを置く。既定は「進捗」。
-* 「進捗」: 完了数の棒、フェーズの一覧（完了・実行中・未着手・失敗。実行中の行にはステップと担当 AI）、今のランの欄。ターミナルで始めたランも、`list_running` の内容で同じ形に出す（`ターミナルで実行中` と書き、中止ボタンは出さない）。reifu パネルなど今ある欄はこのタブに残す。
+* 「進捗」: 完了数の棒、フェーズの一覧（完了・実行中・未着手・失敗。実行中の行にはステップと担当 AI。最後に完了したフェーズには `最新` と完了日時を付ける。それより前に完了したものは既定で折りたたみ、`前に完了した n 件を表示` で開く。開閉はプロジェクトごとにアプリを閉じるまで覚える）、今のランの欄。ターミナルで始めたランも、`list_running` の内容で同じ形に出す（`ターミナルで実行中` と書き、中止ボタンは出さない）。reifu パネルなど今ある欄はこのタブに残す。
 * 「仕様」: `docs/specs/*.md` と `docs/design/*.md` の一覧と本文。既定で開くのは、実行中または次のフェーズのファイルに書かれた最初の `docs/specs/<名前>.md`、なければ番号が最大の仕様書。チェック項目があれば `済み 3/8` を出す。
 * IPC: `list_project_docs()` は選択中のプロジェクトの文書の相対パス・題（最初の見出し）・チェック項目の数と、既定で開く文書を返す。`read_project_doc(path)` は本文を返す。
   * 受け付けるのは `docs/specs/` と `docs/design/` 直下の `.md` だけ。リンク・ジャンクション、正規化後にプロジェクトの外になるもの、1 MiB を超えるものは断る。UTF-8 でない部分は置換文字にする。

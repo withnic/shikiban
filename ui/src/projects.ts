@@ -34,6 +34,9 @@ export interface ProjectRowViewModel {
   detailLine: string | null;
   sortPriority: number;
   canRemove: boolean;
+  /** 同じグループの中で最後のコミットが最も新しい。 */
+  isLatest?: boolean;
+  lastCommitLine?: string;
 }
 
 export interface ProjectSingleEntry extends ProjectRowViewModel {
@@ -372,6 +375,37 @@ function buildProjectRowViewModel(
   };
 }
 
+/** `12/29 23:41` の形（この PC の時刻）。読めない日時は空文字。 */
+export function formatShortDateTime(date: Date): string {
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 最後のコミットの日時を各行に付け、最も新しい行に印を付ける。基準が同じ日時で並ぶときは基準だけに付ける。 */
+function markLatestCommit(
+  children: readonly ProjectRowViewModel[],
+  state: ProjectListState,
+): void {
+  const overviewOf = (row: ProjectRowViewModel) =>
+    state.overviews?.get(normalizePathKey(row.path));
+  const timeOf = (row: ProjectRowViewModel) => overviewOf(row)?.overview?.last_commit_at ?? null;
+  // 調べ終わる前に印を付けると、あとから別の行へ動いてしまう。
+  const allChecked = children.every((row) => {
+    const entry = overviewOf(row);
+    return row.missing || (entry !== undefined && (entry.status === "error" || entry.overview !== null));
+  });
+  const times = children.map(timeOf).filter((time): time is number => time !== null);
+  const newest = Math.max(...times);
+  const baseIsNewest = children.some((row) => row.isBase && timeOf(row) === newest);
+  for (const row of children) {
+    const time = timeOf(row);
+    if (time === null) continue;
+    row.lastCommitLine = `最終コミット ${formatShortDateTime(new Date(time * 1000))}`;
+    if (allChecked && time === newest && (row.isBase || !baseIsNewest)) row.isLatest = true;
+  }
+}
+
 function buildGroupSummaryLine(children: readonly ProjectRowViewModel[]): string | null {
   const parts: string[] = [];
   const runningCount = children.filter((child) => child.isRunning).length;
@@ -459,6 +493,8 @@ export function buildProjectRows(
         isBase: Boolean(member.is_base),
       });
     });
+
+    markLatestCommit(children, state);
 
     children.sort((a, b) => {
       const baseDiff = (a.isBase ? 0 : 1) - (b.isBase ? 0 : 1);
@@ -610,6 +646,14 @@ function appendRowContent(
     titleRow.appendChild(baseBadge);
   }
 
+  if (row.isLatest) {
+    const latestBadge = document.createElement("span");
+    latestBadge.className = "badge badge-latest";
+    latestBadge.textContent = "最新";
+    latestBadge.title = "このプロジェクトの中で、最後のコミットが一番新しい";
+    titleRow.appendChild(latestBadge);
+  }
+
   if (options.showPreset) {
     const preset = presetLabel(row.preset);
     if (preset) {
@@ -644,6 +688,13 @@ function appendRowContent(
     detailEl.className = "project-detail-line";
     detailEl.textContent = row.detailLine;
     container.appendChild(detailEl);
+  }
+
+  if (row.lastCommitLine) {
+    const commitEl = document.createElement("div");
+    commitEl.className = "project-detail-line";
+    commitEl.textContent = row.lastCommitLine;
+    container.appendChild(commitEl);
   }
 
   const pathEl = document.createElement("div");

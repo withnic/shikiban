@@ -544,6 +544,7 @@ export type PhaseLedgerStatus = "completed" | "pending" | "other";
 export interface PhaseListEntry {
   name: string;
   status: PhaseLedgerStatus;
+  at?: string;
 }
 
 export interface WorktreeDiff {
@@ -561,6 +562,8 @@ export interface ProjectOverview {
   total: number;
   phases: PhaseListEntry[];
   worktree?: WorktreeDiff | null;
+  /** 最後のコミットの日時（UNIX 秒）。 */
+  last_commit_at?: number | null;
 }
 
 export interface RunningProcessItem {

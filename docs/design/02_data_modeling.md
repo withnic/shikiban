@@ -168,6 +168,7 @@ reifu リポジトリの `docs/design/02_data_modeling.md`（「コンパニオ�
 * グループの仲間が 1 つでも登録済みなら、別メンバーを選んでも `state.projects` を増やさず `selected` だけを変える。「一覧から外す」はグループ全体の登録を外す（ファイルは消さない）。登録がなくワークスペースだけから見つかったグループには出さない。登録済み・選択中のワークツリーが消えて `<hub>`（`.bare`）が残っている場合は、起動時と一覧取得時に既定ワークツリーへ付け替える。
 * 左の列は、仲間が 2 つ以上のグループを親（`group_name`・プリセット・`実行中 n` / `停止 n` / `作業中のブランチ n` のまとめ）と子（ブランチ名、なければフォルダー名。基準を先頭にし `基準` バッジ、続けて実行中 → 停止 → その他 → 名前順）のツリーで出し、1 つだけまたは非 git の項目は単一行で出す。見出しは `実行中 n / プロジェクト m`（`m` はグループと単一行の数）。開閉状態はアプリを閉じるまでメモリにだけ保持し、畳んだグループに選択中の子がある場合は親を選択中の見た目にする。
 * 概要（`get_project_overview`）の `worktree` があるとき、段階が `done`・`dirty` でない・`ahead > 0` なら `マージ待ち`、`done` で `ahead = 0` なら `基準と差なし` とし、`behind > 0` なら進みの行に `基準より n 件遅れ` を足す。
+* グループの中で `last_commit_at`（HEAD のコミット日時）が最も新しい行に `最新` を付ける（基準が同じ日時で並ぶときは基準だけ。未コミットの変更は数えない）。フェーズの一覧は、最後に完了したものより前の完了分を既定で折りたたむ
 * `preview_worktree_merge(project)` は `{head, branch, base_branch, base_path, commits, ahead, behind, conflicts}` を返す。`merge_worktree(project, expected_head)` は対象・基準の両方を `ProjectBusyTracker::try_acquire_pair` で押さえて条件を再検査し、早送り可能なら `--ff-only`、そうでなければ `--no-ff` で取り込み、失敗時に `MERGE_HEAD` があれば `--abort` する。
 * `resolve_merge` は `PromptKind::ResolveMerge` で固定指示を渡し、ブランチ名は検査（英数字と `._/-` のみ、先頭は英数字、200 文字まで）を通ったものだけを含める。
 * `preview_worktree_removal(project)` は `{path, branch, ignored, ignored_total}` を返す。`remove_worktree(project)` は基準でない・`ahead == 0`・`dirty` でない・実行中ラン/チャットがないことを確認し、`reifu worktree remove --json --delete-branch --dry-run` の `path` / `branch` 一致確認後に削除を実行する。成功後は登録の付け替え・基準ワークツリー選択・画面とバックエンドのチャット会話消去を行う。
