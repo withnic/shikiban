@@ -31,6 +31,7 @@
 * `args_run` は `--skip-completed` を付けない。完了済みを飛ばすのは reifu の既定。`RunOptions.skip_completed` は IPC・UI からもなくす。担当は `--agent` で渡す。
 * 「フェーズを選んで始める」（仕様 020。完了済みでもやり直す）では、`--from` / `--phase` に `--force` を付ける。`--force` はほかの場合には付けない（`--resume` と併用できない）。
 * 開始ダイアログの「完了済みのフェーズを飛ばす」をなくす。
+* **レビューは「レビューなし」を既定にする**（2026-12-29 に決定）: 開始ダイアログは、前回の選択や保存済みの `run_defaults.no_review` にかかわらず、開くたびに「レビューなし」（`--no-review`）を選んだ状態にする。レビューするランでは、その都度レビュー担当を選ぶ。`RunDefaults::default()` と UI の初期値も `no_review: true` にする。前回のランの再開では、そのランの設定に従う。
 * `RunState` / `RunPlan` の `agent`、`PhaseRunRecord` の `agent` を読む。古いランの記録も読めるよう、`implementer` / `implement_agent` を serde の alias で受ける。UI に渡す名前は今のままでよい。
 * `run_started` より前に `run_failed` だけが届く場合、知らないイベント・知らないフィールドがある場合も、ランの表示を壊さない。
 * プリセット名の表示に、`go-library`・`go-wails`・`kotlin-android`・`python-uv`・`rust-rune`・`rust-tauri` を足す。知らないプリセットはそのままの名前を出す。
@@ -124,6 +125,7 @@ UI の取り直し:
 
 ### 4.1 reifu 0.20（Phase 28）
 - [ ] 始める・再開・フェーズを選んで始める、のそれぞれで 0.20 が受け付ける引数になる。`--skip-completed` をどこからも出さない
+- [ ] 開始ダイアログの既定が「レビューなし」で、前回レビューありで始めたあとや、保存済みの `no_review: false` があっても変わらない
 - [ ] 0.20 の `run_started` / `run_plan` / `logs --json` と、古い記録の両方を読める
 - [ ] 全フェーズ完了のあとに失敗したランが残っていても、`停止` ではなく `完了` になる
 - [ ] 0.20 より古い reifu で、必須の更新の案内が出る
