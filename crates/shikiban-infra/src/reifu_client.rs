@@ -24,6 +24,9 @@ pub const DEFAULT_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// その他の単発 reifu 操作の既定タイムアウト（02 §4.3）。
 pub const DEFAULT_OP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// `reifu worktree remove` の制限時間。生成物の多いフォルダーの削除には数分かかる。
+const WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// reifu 操作のタイムアウト設定（テストで短く差し込める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReifuTimeouts {
@@ -369,7 +372,12 @@ impl ReifuClient {
             args,
             cwd: Some(base_dir.to_string()),
             env: self.extra_env.clone(),
-            timeout: self.timeouts.standard,
+            // `node_modules` や `target` を消し終える前に打ち切ると、半端に残る。
+            timeout: if dry_run {
+                self.timeouts.standard
+            } else {
+                self.timeouts.standard.max(WORKTREE_REMOVE_TIMEOUT)
+            },
         };
         let out = run_command(&req).map_err(UiError::from)?;
         let err_tail = stderr_tail(&out.stderr, STDERR_TAIL_LINES);
