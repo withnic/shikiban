@@ -841,20 +841,20 @@ fn reifu_minimum_version_comparison_handles_boundaries_and_uncomparable_versions
     use shikiban_core::setup::{compare_reifu_to_minimum, MIN_REIFU_VERSION};
     use std::cmp::Ordering;
 
-    assert_eq!(MIN_REIFU_VERSION, "0.20.0");
+    assert_eq!(MIN_REIFU_VERSION, "0.21.0");
     for (version, expected) in [
         ("0.19.0", Some(Ordering::Less)),
         ("v0.19.0", Some(Ordering::Less)),
         ("0.19.9", Some(Ordering::Less)),
         ("0.10.0", Some(Ordering::Less)),
-        ("0.20.0", Some(Ordering::Equal)),
-        ("v0.20.0", Some(Ordering::Equal)),
-        ("0.20.1", Some(Ordering::Greater)),
+        ("0.21.0", Some(Ordering::Equal)),
+        ("v0.21.0", Some(Ordering::Equal)),
+        ("0.21.1", Some(Ordering::Greater)),
         ("1.0.0", Some(Ordering::Greater)),
         ("dev", None),
-        ("0.20", None),
-        ("0.20.0.1", None),
-        ("0.20.0-rc.1", None),
+        ("0.21", None),
+        ("0.21.0.1", None),
+        ("0.21.0-rc.1", None),
         ("", None),
     ] {
         assert_eq!(compare_reifu_to_minimum(version), expected, "{version}");

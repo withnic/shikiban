@@ -409,7 +409,10 @@ pub fn args_link(dir: &str, action: LinkAction) -> Result<Vec<String>, UiError> 
     Ok(args)
 }
 
-/// `reifu run <dir> --agent <a> [--reviewer <b> | --no-review] [--resume | (--from <p> | --phase <p>) --force] [--allow-dirty] [--notify] [--timeout <N>m] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+/// `reifu run <dir> --agent <a> [--review [--reviewer <b>] | --no-review] [--resume | (--from <p> | --phase <p>) --force] [--allow-dirty] [--notify] [--timeout <N>m] --stream-json --cancel-on-stdin-eof` の引数を組み立てる。
+///
+/// reifu 0.21 はレビューなしが既定で、`--reviewer` だけではレビューしない。
+/// `--resume` は前回のレビューの有無を引き継ぎ、`--review` / `--no-review` との同時指定を拒否する。
 pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError> {
     validate_local_absolute_path(dir)?;
     validate_agent_name(&options.implementer)?;
@@ -440,9 +443,17 @@ pub fn args_run(dir: &str, options: &RunOptions) -> Result<Vec<String>, UiError>
         options.implementer.clone(),
     ];
 
-    if options.no_review {
-        args.push("--no-review".to_string());
-    } else if let Some(rev) = reviewer {
+    if !options.resume {
+        args.push(
+            if options.no_review {
+                "--no-review"
+            } else {
+                "--review"
+            }
+            .to_string(),
+        );
+    }
+    if let Some(rev) = reviewer {
         validate_agent_name(rev)?;
         args.push("--reviewer".to_string());
         args.push(rev.to_string());

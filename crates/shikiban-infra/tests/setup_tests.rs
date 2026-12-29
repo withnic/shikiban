@@ -494,7 +494,7 @@ fn check_all_and_set_git_identity_use_injected_probes_and_commands() {
             if req.program.ends_with("reifu.exe") && req.args == ["version", "--json"] {
                 return Ok(ExecOutput {
                     exit_code: Some(0),
-                    stdout: r#"{"version":"0.20.0"}"#.into(),
+                    stdout: r#"{"version":"0.21.0"}"#.into(),
                     stderr: String::new(),
                 });
             }

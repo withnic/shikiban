@@ -111,8 +111,8 @@ pub const NPM_PACKAGE_CODEX: &str = "@openai/codex";
 
 pub const NPM_PACKAGE_GEMINI: &str = "@google/gemini-cli";
 
-/// shikiban が必要とする reifu の最低バージョン（仕様 022。reifu 0.20 の引数・JSON 形式に対応）。
-pub const MIN_REIFU_VERSION: &str = "0.20.0";
+/// shikiban が必要とする reifu の最低バージョン（`run --review` が入った版）。
+pub const MIN_REIFU_VERSION: &str = "0.21.0";
 
 /// `version`（`v` 付きも可）を [`MIN_REIFU_VERSION`] と比べる。
 /// `MAJOR.MINOR.PATCH` の数字 3 つでない版（`dev`・プレリリースなど）は比べられないので `None`。

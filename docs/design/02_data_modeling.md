@@ -132,7 +132,7 @@ enabled = true
 * New に前回の親フォルダーがなければ、`workspace_dirs` の先頭を使う。両方なければ場所を選ぶまで確認を無効にする。チェックを入れた場合は、作成・Git 初期化・状態の登録が成功したあとで正規化済みの親を `workspace_dirs` の末尾に保存する。重複と上限（20 件）を保存時にも確認する。設定保存のエラーは `workspace_error` で返し、登録済みプロジェクトを保持する。
 
 * `skipped_reifu_update` と `skipped_shikiban_update` は、それぞれ見送った版を `v` なしで保存する。省略時は未指定。reifu の必須更新には適用しない。
-* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`RunDefaults::default()` と開始ダイアログの既定は「レビューなし」（`no_review: true`）とし、開始ダイアログは前回の選択や保存済みの `run_defaults.no_review` にかかわらず毎回「レビューなし」を開いた状態にする（仕様 022）。`--resume` の既定値は最新ランから毎回判断し、`--skip-completed` は reifu 0.20 で廃止されたため使わない（完了済みを飛ばすのは reifu の既定）。`--allow-dirty` は毎回オフで確認を求める。
+* `run_defaults` はランのプロセス起動後に実装担当・レビュー担当・レビューなし・通知を更新する。同じ担当でレビューする場合は両方に同じ名前を記録し、レビューなしならレビュー担当を空にする。`RunDefaults::default()` と開始ダイアログの既定は「レビューなし」（`no_review: true`）とし、開始ダイアログは前回の選択や保存済みの `run_defaults.no_review` にかかわらず毎回「レビューなし」を開いた状態にする（仕様 022）。レビューするランには `--review --reviewer <名前>`、しないランには `--no-review` を渡し、`--resume` のときはどちらも渡さない（reifu が前回の設定を引き継ぐ）。`--resume` の既定値は最新ランから毎回判断し、`--skip-completed` は reifu 0.20 で廃止されたため使わない（完了済みを飛ばすのは reifu の既定）。`--allow-dirty` は毎回オフで確認を求める。
 
 ### 2.3 reifu の出力（読み取る型）
 
@@ -294,7 +294,7 @@ reifu の終了コード `2`（ドリフト・衝突・ランの安全停止）�
 
 ## PATH・バージョン・Codex の信頼のデータ（仕様 010）
 
-* `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.20.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
+* `SetupCheckReport` に `reifu_version`（`reifu version --json` の `version`。読めなければ `null`）と `reifu_update_required`（最低バージョン `0.21.0` より古い）を足す。サイドバーと設定画面のバージョンはこの値から出す。shikiban のバージョンは Tauri のアプリ情報から取る。
 * `status --json` の `codex` は任意。`codex.trust`（`trusted`・`untrusted`・`unknown`）がないとき（古い reifu・Codex を使わない）は信頼の確認をしない。
 * `reifu_run_start` は、Codex を使うランで `codex.trust` が `unknown` なら `confirm_codex_trust` を返す。UI は聞いたあと `trust_prompt_handled: true`（013 で `codex_prompt_handled` から改名）を付けて呼び直す。「今はしない」は正規化済みプロジェクトパスをキーにアプリのメモリに保持する。`untrusted` は `codex-trust-warning` イベントで知らせて続ける。
 * 調査の `codex_trust`（ネットワークの文字列があり、`network_access` が `true` で、最新のランが Codex を使い、`codex.trust` が `trusted` でない）は、`RunRecovery.trust_codex: true` で再開する。再開では `reifu codex trust` を呼び、未コミットの変更を許してから報告書を消す。

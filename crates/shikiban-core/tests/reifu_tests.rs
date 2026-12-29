@@ -90,7 +90,7 @@ fn builds_run_args_that_start_from_a_chosen_phase() {
             only: false,
         }),
     };
-    let tail = |args: Vec<String>| args[4..7].to_vec();
+    let tail = |args: Vec<String>| args[5..8].to_vec();
     assert_eq!(
         tail(args_run(SAMPLE_DIR, &options).unwrap()),
         ["--from", "03_timer", "--force"]
@@ -137,6 +137,7 @@ fn builds_run_args_for_all_option_combinations() {
             SAMPLE_DIR,
             "--agent",
             "codex",
+            "--review",
             "--stream-json",
             "--cancel-on-stdin-eof"
         ]
@@ -156,6 +157,7 @@ fn builds_run_args_for_all_option_combinations() {
             SAMPLE_DIR,
             "--agent",
             "codex",
+            "--review",
             "--reviewer",
             "codex",
             "--stream-json",
@@ -196,7 +198,7 @@ fn builds_run_args_for_all_option_combinations() {
         implementer: "agy".to_string(),
         reviewer: None,
         no_review: true,
-        resume: true,
+        resume: false,
         allow_dirty: false,
         notify: false,
         timeout_minutes: None,
@@ -211,12 +213,21 @@ fn builds_run_args_for_all_option_combinations() {
             "--agent",
             "agy",
             "--no-review",
-            "--resume",
             "--stream-json",
             "--cancel-on-stdin-eof"
         ]
     );
     assert!(!no_review_args.iter().any(|a| a == "--force"));
+
+    // 再開は前回のレビューの有無を引き継ぐ。どちらのフラグも付けると reifu が拒否する。
+    let resumed = RunOptions {
+        resume: true,
+        ..no_review
+    };
+    let resumed_args = args_run(SAMPLE_DIR, &resumed).unwrap();
+    assert!(!resumed_args
+        .iter()
+        .any(|a| a == "--review" || a == "--no-review"));
 }
 
 #[test]

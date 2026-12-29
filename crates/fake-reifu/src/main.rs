@@ -85,10 +85,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             let updated = effective_scenario != "up_to_date";
-            let to = if updated { "0.20.1" } else { "0.20.0" };
+            let to = if updated { "0.21.1" } else { "0.21.0" };
             println!(
                 "{}",
-                json!({"from": "0.20.0", "to": to, "updated": updated, "path": "reifu.exe"})
+                json!({"from": "0.21.0", "to": to, "updated": updated, "path": "reifu.exe"})
             );
             ExitCode::SUCCESS
         }
@@ -118,7 +118,7 @@ fn main() -> ExitCode {
 fn handle_version(args: &[String], scenario: &str) -> ExitCode {
     let current = match scenario {
         "old_version" | "old_update_supported" => "0.19.0",
-        _ => "0.20.0",
+        _ => "0.21.0",
     };
     if has_flag(args, "--check") {
         if scenario == "check_error" || scenario == "old_version" {
@@ -126,11 +126,11 @@ fn handle_version(args: &[String], scenario: &str) -> ExitCode {
             return ExitCode::from(1);
         }
         let available = scenario != "up_to_date";
-        let latest = if available { "0.20.1" } else { current };
+        let latest = if available { "0.21.1" } else { current };
         println!(
             "{}",
             json!({"current": current, "latest": latest, "update_available": available,
-            "url": "https://github.com/withnic/reifu/releases/tag/v0.20.1", "comparable": true})
+            "url": "https://github.com/withnic/reifu/releases/tag/v0.21.1", "comparable": true})
         );
     } else {
         println!("{}", json!({"version": current}));
@@ -1073,6 +1073,14 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
         eprintln!("flag provided but not defined: --implementer");
         return ExitCode::from(1);
     }
+    if has_flag(args, "--review") && has_flag(args, "--no-review") {
+        eprintln!("--review and --no-review are mutually exclusive");
+        return ExitCode::from(1);
+    }
+    if has_flag(args, "--resume") && (has_flag(args, "--review") || has_flag(args, "--no-review")) {
+        eprintln!("resume cannot be combined with --review or --no-review");
+        return ExitCode::from(1);
+    }
     if has_flag(args, "--resume") && has_flag(args, "--force") {
         eprintln!("cannot combine --resume with --force");
         return ExitCode::from(1);
@@ -1080,7 +1088,8 @@ fn handle_run(args: &[String], scenario: &str, sleep_ms: Option<u64>) -> ExitCod
 
     let agent = find_flag_value(args, "--agent").unwrap_or("codex");
     let reviewer = find_flag_value(args, "--reviewer").unwrap_or("");
-    let no_review = has_flag(args, "--no-review");
+    // 0.21 はレビューなしが既定。`--reviewer` だけではレビューしない。
+    let no_review = !has_flag(args, "--review");
     let dry_run = has_flag(args, "--dry-run");
 
     if scenario == "recovery" || env::var_os("FAKE_REIFU_REQUIRE_NETWORK").is_some() {
