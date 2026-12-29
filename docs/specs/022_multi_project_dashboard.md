@@ -20,6 +20,7 @@
 ### Out-of-Scope
 * ターミナルで始めたランの中止、`reifu feature` / `worktree` の GUI 化
 * 仕様書の編集、全文検索
+* Codex のチャットの実行（タブだけのダミーにする。§3.6）
 * チャットの履歴のファイル保存（アプリを閉じると画面の履歴は消える）、画像の添付、モデルの選択、Gemini のチャット
 
 ## 3. 詳細仕様
@@ -89,6 +90,7 @@ UI の取り直し:
 ### 3.6 右の列（AI チャット）
 
 * `Codex` / `Claude` / `Antigravity` のタブ、会話、入力欄、「送信」「停止」「新しい会話」を置く。Enter で送信、Shift+Enter で改行。変換の確定の Enter（`isComposing`）では送らない。
+* **Codex はダミー**（2026-12-29 に決定）: タブは出すが、選ぶと「Codex のチャットは準備中です」と出し、入力欄・送信・権限の切り替えを無効にする。プロセスは起動しない。IPC も `codex` を `chat_unavailable` で断る。ランの担当としての Codex と、ターミナルでの起動には影響しない。
 * 会話は「プロジェクト × AI」ごとに分ける。プロジェクトを切り替えても会話と実行は続き、戻ると見える。
 * 権限は「相談だけ」（既定）と「編集も許可」の 2 つ。会話ごとに選び、アプリの起動のたびに「相談だけ」に戻る。「編集も許可」のときは、AI がファイルを変更できることを入力欄の上に常に出す。
 * そのプロジェクトでランなど（`list_running` を含む）が動いている間は、「編集も許可」では送れない（理由を出す）。「相談だけ」では送れる。
@@ -98,14 +100,13 @@ UI の取り直し:
 | AI | 引数（相談だけ / 編集も許可） | 続きの会話 | 標準入力 |
 | :---- | :---- | :---- | :---- |
 | Claude | `-p --output-format stream-json --verbose --include-partial-messages` に、`--tools Read,Glob,Grep` / `--permission-mode acceptEdits` | `--resume <id>` | 本文 |
-| Codex | `exec --json --skip-git-repo-check -s` に `read-only` / `workspace-write`。最後に `-` | `-s` の値のあとに `resume <id>` | 本文 |
+| Codex | なし（ダミー） | なし | なし |
 | Antigravity | `--mode` に `plan` / `accept-edits`、`--input-format stream-json --output-format stream-json`。最後に `-p=` | `--conversation <id>`（`-p=` の前） | `{"event":"user","message":{"role":"user","content":"<本文>"}}` と改行 |
 
 * 本文は必ず標準入力で渡し、コマンドラインに入れない。書いたら標準入力を閉じる。上限は 20,000 文字、空白だけは断る。
 * 会話の ID は AI の出力から取り、`^[0-9A-Za-z-]{1,64}$` に合うものだけを使う。
-* 出力（1 行 1 JSON）の読み方（2026-12-29 に Claude Code 2.1.358・agy 1.6.4・codex-cli 0.177.4 の実物で確認）:
+* 出力（1 行 1 JSON）の読み方（2026-12-29 に Claude Code 2.1.358・agy 1.6.4 の実物で確認）:
   * Claude: ID は `system` / `init` の `session_id`。本文は `stream_event` の `event.delta.text`（`text_delta`）。`assistant` の全文は、差分を 1 つも受けていないときだけ使う（二重に出さない）。ツールは `assistant` の `tool_use` の `name`。終わりは `result`（`is_error` なら `error`）。
-  * Codex: ID は `thread.started` の `thread_id`。本文は `item.completed` の `item.type = agent_message` の `text`。`command_execution` / `file_change` は `tool`。`item.type = error` と `type = error` は `notice`（再接続の知らせなど。終わりではない）。終わりは `turn.completed` / `turn.failed`。
   * Antigravity: ID は `init` の `conversation_id`。本文は `step_update` の `step_type = agent_response` の `text_delta`。ほかの `step_type`（`user_input` / `system_message` を除く）は `tool`。終わりは `result`（`status` が `SUCCESS` でなければ `error`）。
   * 知らない行・JSON でない行は無視する。終わりのイベントなしで終了したら、終了コードと stderr の末尾 20 行を `error` にする。
 * 同じ「プロジェクト × AI」で同時に送れるのは 1 つ。「停止」はプロセスツリーごと止める。アプリの終了時にも動いているチャットをすべて止める（ランがなければ確認は出さない）。
@@ -141,13 +142,15 @@ UI の取り直し:
 - [ ] `docs/specs`・`docs/design` の外、リンク、大きすぎるファイルを断る
 
 ### 4.4 チャットの実行（Phase 31）
-- [ ] 3 つの AI の引数が §3.6 の表のとおりで、本文がコマンドラインに入らない
+- [ ] Claude と Antigravity の引数が §3.6 の表のとおりで、本文がコマンドラインに入らない
 - [ ] 実物から写した出力の見本を読み、本文・ツール・知らせ・終わり・エラーになる
 - [ ] 2 回目の送信で同じ会話が続く。「新しい会話」で切れる
 - [ ] 「停止」とアプリの終了で子プロセスが残らない
+- [ ] `codex` への送信を Rust 側で断り、プロセスを起動しない
 - [ ] ランが動いている間、「編集も許可」を Rust 側で断る
 
 ### 4.5 チャットの画面と仕上げ（Phase 32）
+- [ ] Codex のタブは「準備中」と出て、入力と送信ができない
 - [ ] 3 列で表示され、AI のタブ・送信・停止・新しい会話・権限の切り替えが動く
 - [ ] プロジェクトを切り替えても会話が混ざらず、戻ると続きが見える
 - [ ] 起動のたびに「相談だけ」に戻り、「編集も許可」のときは警告が出たままになる
