@@ -88,6 +88,8 @@ fn main() -> ExitCode {
         "sandbox" => handle_network(&args, effective_scenario),
         "scan" => handle_scan(&args, effective_scenario),
         "logs" => handle_logs(&args, effective_scenario),
+        "ps" => handle_ps(&args, effective_scenario),
+        "phase" => handle_phase(&args, effective_scenario),
         "status" => handle_status(&args, effective_scenario),
         "codex" => handle_codex_trust(&args),
         "trust" => handle_agent_trust(&args),
@@ -498,6 +500,19 @@ fn handle_scan(args: &[String], scenario: &str) -> ExitCode {
 
 fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
     if has_flag(args, "--json") {
+        if env::var("FAKE_REIFU_LOGS_FAIL")
+            .ok()
+            .is_some_and(|v| !v.is_empty())
+        {
+            eprintln!("logs unavailable");
+            return ExitCode::from(1);
+        }
+        if let Ok(raw) = env::var("FAKE_REIFU_LOGS_JSON") {
+            if !raw.is_empty() {
+                println!("{raw}");
+                return ExitCode::SUCCESS;
+            }
+        }
         let error = (scenario == "secret_failure").then_some(
             "秘密情報か個人情報が見つかったので、コミットしていません（1 error, 0 warning）",
         );
@@ -543,6 +558,61 @@ fn handle_logs(args: &[String], scenario: &str) -> ExitCode {
     if let Ok(log) = env::var("FAKE_REIFU_PHASE_LOG") {
         println!("{log}");
     }
+    ExitCode::SUCCESS
+}
+
+fn handle_ps(args: &[String], _scenario: &str) -> ExitCode {
+    if !has_flag(args, "--json") {
+        eprintln!("expected ps --json");
+        return ExitCode::from(1);
+    }
+    if let Ok(raw) = env::var("FAKE_REIFU_PS_JSON") {
+        if !raw.is_empty() {
+            println!("{raw}");
+            return ExitCode::SUCCESS;
+        }
+    }
+    println!("{}", json!({ "processes": [] }));
+    ExitCode::SUCCESS
+}
+
+fn handle_phase(args: &[String], scenario: &str) -> ExitCode {
+    if args.get(1).map(String::as_str) != Some("list") || !has_flag(args, "--json") {
+        eprintln!("expected phase list [dir] --json");
+        return ExitCode::from(1);
+    }
+    let root = args
+        .get(2)
+        .filter(|s| !s.starts_with('-'))
+        .cloned()
+        .unwrap_or_else(|| r"C:\projects\sample".to_string());
+    if let Ok(raw) = env::var("FAKE_REIFU_PHASE_LIST_JSON") {
+        if !raw.is_empty() {
+            println!("{raw}");
+            return ExitCode::SUCCESS;
+        }
+    }
+    let phases: Vec<Value> = match scenario {
+        "status_done" => vec![
+            json!({ "name": "01_foundation", "status": "completed" }),
+            json!({ "name": "02_launch", "status": "completed" }),
+        ],
+        "status_new_phases" => vec![
+            json!({ "name": "01_foundation", "status": "completed" }),
+            json!({ "name": "02_launch", "status": "completed" }),
+            json!({ "name": "03_new", "status": "pending" }),
+        ],
+        "status_ready_partial" | "status_blocked" | "status_failed" => vec![
+            json!({ "name": "01_foundation", "status": "completed" }),
+            json!({ "name": "02_launch", "status": "pending" }),
+        ],
+        "status_design_pending" | "status_no_git" | "status_not_reifu" => vec![],
+        _ => vec![
+            json!({ "name": "01_foundation", "status": "pending" }),
+            json!({ "name": "02_launch", "status": "pending" }),
+        ],
+    };
+    println!("{}", json!({ "root": root, "phases": phases }));
     ExitCode::SUCCESS
 }
 

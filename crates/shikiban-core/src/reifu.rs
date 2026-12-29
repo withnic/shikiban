@@ -128,6 +128,8 @@ pub enum ReifuCommandKind {
     Trust,
     LimitsClear,
     Logs,
+    Ps,
+    PhaseList,
     Run,
 }
 
@@ -317,6 +319,22 @@ pub fn args_status(dir: &str) -> Result<Vec<String>, UiError> {
     validate_local_absolute_path(dir)?;
     Ok(vec![
         "status".to_string(),
+        dir.to_string(),
+        "--json".to_string(),
+    ])
+}
+
+/// `reifu ps --json` の引数を組み立てる。
+pub fn args_ps() -> Vec<String> {
+    vec!["ps".to_string(), "--json".to_string()]
+}
+
+/// `reifu phase list <dir> --json` の引数を組み立てる。
+pub fn args_phase_list(dir: &str) -> Result<Vec<String>, UiError> {
+    validate_local_absolute_path(dir)?;
+    Ok(vec![
+        "phase".to_string(),
+        "list".to_string(),
         dir.to_string(),
         "--json".to_string(),
     ])
@@ -1195,6 +1213,188 @@ pub struct ScanFinding {
     pub rule: String,
     pub masked: String,
     pub severity: String,
+}
+
+/// `reifu phase list --json` のフェーズ状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseLedgerStatus {
+    Completed,
+    Pending,
+    #[serde(other)]
+    Other,
+}
+
+/// `reifu phase list --json` の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseListEntry {
+    pub name: String,
+    pub status: PhaseLedgerStatus,
+}
+
+/// `reifu phase list <dir> --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseListReport {
+    #[serde(default)]
+    pub root: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub phases: Vec<PhaseListEntry>,
+}
+
+/// `reifu ps --json` の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsProcess {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub pid: u32,
+    pub command: String,
+    pub dir: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub progress: String,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub elapsed_ms: i64,
+    #[serde(default)]
+    pub canceling: bool,
+}
+
+/// `reifu ps --json` のレスポンス。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsReport {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub processes: Vec<PsProcess>,
+}
+
+/// `ps` の `progress` 文字列を分解した結果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedPsProgress {
+    pub phase: Option<String>,
+    pub phase_index: Option<u32>,
+    pub phase_total: Option<u32>,
+    pub step: Option<String>,
+}
+
+/// `reifu ps` の `progress`（例: `2/5 02_cache (implement)`、`waiting_input`）を分解する。
+/// 知らない形なら全項目を `None` にして返す（元の文字列は呼び出し側でそのまま見せる）。
+pub fn parse_ps_progress(progress: &str) -> ParsedPsProgress {
+    let trimmed = progress.trim();
+    if trimmed.is_empty() {
+        return ParsedPsProgress::default();
+    }
+    if trimmed == "waiting_input" {
+        return ParsedPsProgress {
+            step: Some("waiting_input".to_string()),
+            ..ParsedPsProgress::default()
+        };
+    }
+    let Some((counts, rest)) = trimmed.split_once(' ') else {
+        return ParsedPsProgress::default();
+    };
+    let Some((idx_str, total_str)) = counts.split_once('/') else {
+        return ParsedPsProgress::default();
+    };
+    let (Ok(phase_index), Ok(phase_total)) = (idx_str.parse::<u32>(), total_str.parse::<u32>())
+    else {
+        return ParsedPsProgress::default();
+    };
+    if phase_index == 0 || phase_total == 0 {
+        return ParsedPsProgress::default();
+    }
+    let rest = rest.trim();
+    let Some(without_paren) = rest.strip_suffix(')') else {
+        return ParsedPsProgress::default();
+    };
+    let Some((phase, step)) = without_paren.rsplit_once(" (") else {
+        return ParsedPsProgress::default();
+    };
+    let phase = phase.trim();
+    let step = step.trim();
+    if phase.is_empty() || step.is_empty() {
+        return ParsedPsProgress::default();
+    }
+    ParsedPsProgress {
+        phase: Some(phase.to_string()),
+        phase_index: Some(phase_index),
+        phase_total: Some(phase_total),
+        step: Some(step.to_string()),
+    }
+}
+
+fn option_flag_value(options: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("--{flag}=");
+    if let Some(val) = options
+        .iter()
+        .find_map(|opt| opt.strip_prefix(&prefix))
+        .filter(|v| !v.is_empty())
+    {
+        return Some(val.to_string());
+    }
+    let exact = format!("--{flag}");
+    options
+        .windows(2)
+        .find_map(|w| (w[0] == exact && !w[1].is_empty()).then(|| w[1].clone()))
+}
+
+/// `reifu ps` の 1 件から担当 AI を決める（仕様 022 §3.3）。
+/// `_gate` で終わるステップは reifu 自身の検査なので常に `None`。
+pub fn resolve_ps_agent(
+    proc: &PsProcess,
+    parsed: &ParsedPsProgress,
+    run_state: Option<&RunState>,
+) -> Option<String> {
+    if parsed.step.as_deref().is_some_and(|s| s.ends_with("_gate")) {
+        return None;
+    }
+    if proc.command == "run" {
+        if let Some(state) = run_state {
+            let phase_record = if let Some(phase_name) = parsed.phase.as_deref() {
+                state.phases.iter().find(|p| p.name == phase_name)
+            } else {
+                state.phases.iter().find(|p| {
+                    matches!(p.status, PhaseStatus::Implementing | PhaseStatus::Reviewing)
+                })
+            };
+            let phase_agent = phase_record
+                .and_then(|p| p.agent.as_deref())
+                .filter(|a| !a.is_empty());
+            let run_agent = (!state.agent.is_empty()).then_some(state.agent.as_str());
+            let reviewer = (!state.reviewer.is_empty()).then_some(state.reviewer.as_str());
+
+            match phase_record.map(|p| p.status) {
+                Some(PhaseStatus::Implementing) => phase_agent.or(run_agent).map(str::to_owned),
+                Some(PhaseStatus::Reviewing) => reviewer.map(str::to_owned),
+                _ => match parsed.step.as_deref() {
+                    Some(step) if step.starts_with("review") => reviewer.map(str::to_owned),
+                    Some(step) if step.starts_with("implement") => {
+                        phase_agent.or(run_agent).map(str::to_owned)
+                    }
+                    _ => None,
+                },
+            }
+        } else if parsed
+            .step
+            .as_deref()
+            .is_some_and(|s| s.starts_with("review"))
+        {
+            option_flag_value(&proc.options, "reviewer")
+        } else {
+            option_flag_value(&proc.options, "agent")
+        }
+    } else {
+        option_flag_value(&proc.options, "agent")
+    }
+}
+
+pub fn parse_phase_list(json: &str) -> Result<PhaseListReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("phase list", err))
+}
+
+pub fn parse_ps_report(json: &str) -> Result<PsReport, UiError> {
+    serde_json::from_str(json).map_err(|err| bad_output("ps", err))
 }
 
 pub fn parse_scan_report(json: &str) -> Result<ScanReport, UiError> {

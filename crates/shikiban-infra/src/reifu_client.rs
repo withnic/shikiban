@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use shikiban_core::error::{ErrorCode, UiError};
 use shikiban_core::reifu::{
-    args_init, args_link, args_new, args_preset_list, args_status, args_sync, classify_exit_code,
-    parse_link_report, parse_presets, parse_setup_report, parse_status_report, parse_sync_report,
-    LinkAction, LinkCommandReport, Preset, ReifuCommandKind, ReifuExitOutcome, SetupReport,
-    StatusReport, SyncReport,
+    args_init, args_link, args_new, args_phase_list, args_preset_list, args_ps, args_status,
+    args_sync, classify_exit_code, parse_link_report, parse_phase_list, parse_presets,
+    parse_ps_report, parse_setup_report, parse_status_report, parse_sync_report, LinkAction,
+    LinkCommandReport, PhaseListReport, Preset, PsReport, ReifuCommandKind, ReifuExitOutcome,
+    SetupReport, StatusReport, SyncReport,
 };
 
 use crate::exec::{
@@ -210,6 +211,33 @@ impl ReifuClient {
             "reifu status",
         )?;
         parse_status_report(&out.stdout)
+    }
+
+    /// `reifu ps --json`（読み取り専用のため `busy` ロックを取らない）
+    pub fn ps(&self, configured_path: &str) -> Result<PsReport, UiError> {
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::Ps,
+            args_ps(),
+            self.timeouts.standard,
+            None,
+            "reifu ps",
+        )?;
+        parse_ps_report(&out.stdout)
+    }
+
+    /// `reifu phase list <dir> --json`（読み取り専用のため `busy` ロックを取らない）
+    pub fn phase_list(&self, configured_path: &str, dir: &str) -> Result<PhaseListReport, UiError> {
+        let args = args_phase_list(dir)?;
+        let (out, _) = self.run_once(
+            configured_path,
+            ReifuCommandKind::PhaseList,
+            args,
+            self.timeouts.standard,
+            None,
+            "reifu phase list",
+        )?;
+        parse_phase_list(&out.stdout)
     }
 
     /// `reifu sync <dir> [--dry-run] --json`（Exit 0 および Exit 2 の結果を正常に返す）

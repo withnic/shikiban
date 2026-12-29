@@ -621,3 +621,53 @@ fn starts_only_the_new_phase_without_skip_completed_and_passes_force_for_phase()
         assert!(stderr.contains(bad_flag), "stderr={stderr}");
     }
 }
+
+#[test]
+fn ps_and_phase_list_work_with_fake_reifu() {
+    use shikiban_core::reifu::PhaseLedgerStatus;
+
+    let tmp = tempdir().expect("tempdir");
+    let args_file = tmp.path().join("args.json");
+    let project_dir = r"C:\Users\me\projects\demo";
+    let bin = fake_reifu_exe();
+
+    let ps_json = serde_json::json!({
+        "processes": [{
+            "schema_version": 1,
+            "id": "p1",
+            "pid": 4242,
+            "command": "run",
+            "dir": project_dir,
+            "options": ["--agent=agy", "--no-review"],
+            "progress": "2/5 02_cache (implement)",
+            "started_at": "2026-12-29T11:00:00Z",
+            "elapsed_ms": 12000,
+            "canceling": false
+        }]
+    })
+    .to_string();
+
+    let client = ReifuClient::new().with_extra_env(vec![
+        ("FAKE_REIFU_SCENARIO".into(), "status_new_phases".into()),
+        (
+            "FAKE_REIFU_ARGS_FILE".into(),
+            args_file.to_string_lossy().into_owned(),
+        ),
+        ("FAKE_REIFU_PS_JSON".into(), ps_json),
+    ]);
+
+    let ps = client.ps(bin).expect("ps");
+    assert_eq!(ps.processes.len(), 1);
+    assert_eq!(ps.processes[0].command, "run");
+    assert_eq!(ps.processes[0].progress, "2/5 02_cache (implement)");
+    assert_eq!(read_recorded_args(&args_file), vec!["ps", "--json"]);
+
+    let phases = client.phase_list(bin, project_dir).expect("phase_list");
+    assert_eq!(phases.phases.len(), 3);
+    assert_eq!(phases.phases[0].status, PhaseLedgerStatus::Completed);
+    assert_eq!(phases.phases[2].status, PhaseLedgerStatus::Pending);
+    assert_eq!(
+        read_recorded_args(&args_file),
+        vec!["phase", "list", project_dir, "--json"]
+    );
+}

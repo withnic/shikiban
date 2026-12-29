@@ -102,6 +102,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::open_in_editor,
             commands::list_dir,
             commands::get_project_status,
+            crate::overview::get_project_overview,
+            crate::overview::list_running,
             commands::reifu_sync,
             commands::reifu_link,
             commands::list_presets,

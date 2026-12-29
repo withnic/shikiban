@@ -471,6 +471,44 @@ export async function getProjectStatus(): Promise<ProjectStatusResponse> {
   return invoke<ProjectStatusResponse>("get_project_status");
 }
 
+export type PhaseLedgerStatus = "completed" | "pending" | "other";
+
+export interface PhaseListEntry {
+  name: string;
+  status: PhaseLedgerStatus;
+}
+
+export interface ProjectOverview {
+  project: string;
+  stage: Stage;
+  stage_label: string;
+  completed: number;
+  total: number;
+  phases: PhaseListEntry[];
+}
+
+export interface RunningProcessItem {
+  project: string;
+  command: string;
+  progress: string;
+  started_at: string;
+  elapsed_ms: number;
+  canceling: boolean;
+  phase: string | null;
+  phase_index: number | null;
+  phase_total: number | null;
+  step: string | null;
+  agent: string | null;
+}
+
+export async function getProjectOverview(project: string): Promise<ProjectOverview> {
+  return invoke<ProjectOverview>("get_project_overview", { project });
+}
+
+export async function listRunning(): Promise<RunningProcessItem[]> {
+  return invoke<RunningProcessItem[]>("list_running");
+}
+
 export async function reifuSync(apply: boolean): Promise<SyncReport> {
   return invoke<SyncReport>("reifu_sync", { apply });
 }

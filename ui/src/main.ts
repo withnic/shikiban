@@ -45,11 +45,13 @@ import {
   type PromptKind,
   addProject,
   getConfig,
+  getProjectOverview,
   getProjectStatus,
   gitInit,
   launchAgent,
   listDir,
   listProjects,
+  listRunning,
   openInEditor,
   onConfigChanged,
   onCodexTrustWarning,
@@ -73,9 +75,11 @@ import { ICON_REPLACED, renderAppIcon } from "./app_icon";
 import { ContextMenuController, buildFolderContextMenuItems } from "./context_menu";
 import { applyAgentLimits, renderProjectView, resolveDefaultAgentId } from "./project_view";
 import { onAgentLimitsChanged, reifuAgentName, setAgentLimits } from "./limits";
+import { DashboardPoller } from "./dashboard_poller";
 import {
   buildProjectRows,
   findSelectedProject,
+  formatProjectCounts,
   normalizePathKey,
   renderProjectList,
 } from "./projects";
@@ -115,6 +119,7 @@ const addProjectBtn = getRequiredElement<HTMLButtonElement>("add-project-btn");
 const settingsBtn = getRequiredElement<HTMLButtonElement>("settings-btn");
 const newProjectBtn = getRequiredElement<HTMLButtonElement>("new-project-btn");
 const projectListEl = getRequiredElement<HTMLUListElement>("project-list");
+const projectCountsEl = getRequiredElement<HTMLDivElement>("project-counts");
 const projectDetailEl = getRequiredElement<HTMLElement>("project-detail");
 const toastContainer = getRequiredElement<HTMLDivElement>("toast-container");
 
@@ -128,6 +133,13 @@ let latestListRequestId = 0;
 let runDefaults: RunDefaults = { implementer: "claude", reviewer: "codex", no_review: true, notify: true };
 const runUpdates = new Map<string, RunUpdate>();
 const runningProjects = new Set<string>();
+const dashboardPoller = new DashboardPoller({
+  fetchOverview: getProjectOverview,
+  fetchRunning: listRunning,
+  normalizeKey: normalizePathKey,
+  formatError: (err) => formatError(err).text,
+  onChange: () => renderProjectRows(),
+});
 const updateNoticesElement = getRequiredElement<HTMLDivElement>("update-notices");
 let updateNotices: UpdateNotices = { reifu: null, shikiban: null };
 let updating: UpdateProduct | null = null;
@@ -303,6 +315,7 @@ function rerenderStageSlotOnly(): void {
 }
 
 function refreshAfterWrite(project: string): void {
+  dashboardPoller.refreshProject(project);
   if (isCurrentProject(project)) {
     handleRefreshTree(project);
     void refreshProjectStatus(project, false, true);
@@ -958,12 +971,18 @@ async function handleOpenEditor(editorId: string): Promise<void> {
 function applyProjectList(response: ProjectListResponse): void {
   currentProjects = response.projects;
   currentSelected = response.selected;
+  dashboardPoller.setProjects(response.projects);
   renderProjectRows();
   renderDetail(getSelectedProject());
 }
 
 function renderProjectRows(): void {
-  const rows = buildProjectRows(currentProjects, currentSelected, runningProjects);
+  const rows = buildProjectRows(currentProjects, currentSelected, {
+    localRuns: runUpdates,
+    psRuns: dashboardPoller.getRunning(),
+    overviews: dashboardPoller.getOverviews(),
+  });
+  projectCountsEl.textContent = formatProjectCounts(rows);
   renderProjectList(projectListEl, rows, {
     onSelect: (path) => {
       void handleSelectProject(path);
@@ -1065,8 +1084,11 @@ function handleRunUpdate(update: RunUpdate): void {
     cancelingRuns.delete(key);
   }
   if (wasRunning !== update.running) renderUpdates();
+  if (wasRunning && !update.running) {
+    dashboardPoller.onRunFinished(update.project);
+  }
+  renderProjectRows();
   if (wasRunning !== update.running || !update.running) {
-    renderProjectRows();
     // Invalidate the cached stage for projects that are refreshed on their next selection.
     const state = getOrCreateProjectReifuState(reifuStore, update.project);
     state.statusGeneration++;
@@ -1148,11 +1170,16 @@ async function init(): Promise<void> {
   });
 
   window.addEventListener("focus", () => {
+    dashboardPoller.onWindowFocus();
     const project = getSelectedProject();
     if (project !== null && !project.missing) {
       void refreshProjectStatus(project.path, true, true);
     }
   });
+  document.addEventListener("visibilitychange", () => {
+    dashboardPoller.setVisible(!document.hidden);
+  });
+  dashboardPoller.setVisible(!document.hidden);
 
   try {
     applyConfigResponse(await getConfig());

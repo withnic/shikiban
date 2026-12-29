@@ -481,7 +481,7 @@ fn execute_editor_launch(
     })
 }
 
-fn has_reifu_config_file(project_root: &str, probe: &dyn FsProbe) -> bool {
+pub(crate) fn has_reifu_config_file(project_root: &str, probe: &dyn FsProbe) -> bool {
     let trimmed = project_root.trim_end_matches(['\\', '/']);
     let config_path = format!(r"{trimmed}\.reifu.jsonc");
     probe.is_file(&config_path)
@@ -1099,6 +1099,14 @@ fn select_project_in_runtime(
     runtime.state = next_state;
 
     Ok(build_list_response(runtime))
+}
+
+pub(crate) fn known_project_paths(runtime: &AppRuntime) -> Vec<String> {
+    let workspace_paths = discover_workspace_projects(&runtime.config.general.workspace_dirs);
+    build_project_list(&runtime.state, &workspace_paths, &OsFsProbe)
+        .into_iter()
+        .map(|item| item.path)
+        .collect()
 }
 
 fn build_list_response(runtime: &AppRuntime) -> ProjectListResponse {

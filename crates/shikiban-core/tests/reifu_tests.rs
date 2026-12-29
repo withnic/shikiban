@@ -993,3 +993,295 @@ fn inserts_a_log_heading_when_the_phase_step_or_agent_changes() {
         ]
     );
 }
+
+#[test]
+fn builds_ps_and_phase_list_args_and_rejects_invalid_paths() {
+    use shikiban_core::reifu::{args_phase_list, args_ps};
+
+    assert_eq!(args_ps(), vec!["ps", "--json"]);
+    assert_eq!(
+        args_phase_list(SAMPLE_DIR).unwrap(),
+        vec!["phase", "list", SAMPLE_DIR, "--json"]
+    );
+    assert_eq!(
+        args_phase_list("relative/path").unwrap_err().code,
+        ErrorCode::PathInvalid
+    );
+    assert_eq!(
+        args_phase_list(r"\\server\share\proj").unwrap_err().code,
+        ErrorCode::PathInvalid
+    );
+}
+
+#[test]
+fn parses_ps_report_and_phase_list_including_null_and_unknown_status() {
+    use shikiban_core::reifu::{parse_phase_list, parse_ps_report, PhaseLedgerStatus};
+
+    let ps = parse_ps_report(
+        r#"{"processes":[{"schema_version":1,"id":"abc","pid":1234,"command":"run","dir":"C:\\work\\app","options":["--agent=agy","--no-review"],"progress":"2/5 02_cache (implement)","started_at":"2026-12-29T11:00:00Z","canceling":false,"elapsed_ms":42000}]}"#,
+    )
+    .unwrap();
+    assert_eq!(ps.processes.len(), 1);
+    assert_eq!(ps.processes[0].command, "run");
+    assert_eq!(ps.processes[0].dir, r"C:\work\app");
+    assert_eq!(ps.processes[0].options, vec!["--agent=agy", "--no-review"]);
+    assert_eq!(ps.processes[0].progress, "2/5 02_cache (implement)");
+    assert_eq!(ps.processes[0].elapsed_ms, 42000);
+
+    let ps_null = parse_ps_report(r#"{"processes":null}"#).unwrap();
+    assert!(ps_null.processes.is_empty());
+
+    let list = parse_phase_list(
+        r#"{"root":"C:\\work\\app","phases":[{"name":"01_init","status":"completed"},{"name":"02_cache","status":"pending"},{"name":"03_future","status":"archived"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(list.phases.len(), 3);
+    assert_eq!(list.phases[0].status, PhaseLedgerStatus::Completed);
+    assert_eq!(list.phases[1].status, PhaseLedgerStatus::Pending);
+    assert_eq!(list.phases[2].status, PhaseLedgerStatus::Other);
+
+    let list_null = parse_phase_list(r#"{"root":"C:\\work\\app","phases":null}"#).unwrap();
+    assert!(list_null.phases.is_empty());
+}
+
+#[test]
+fn decomposes_ps_progress_for_normal_gate_waiting_and_unknown_shapes() {
+    use shikiban_core::reifu::{parse_ps_progress, ParsedPsProgress};
+
+    assert_eq!(
+        parse_ps_progress("2/5 02_cache (implement)"),
+        ParsedPsProgress {
+            phase: Some("02_cache".into()),
+            phase_index: Some(2),
+            phase_total: Some(5),
+            step: Some("implement".into()),
+        }
+    );
+    assert_eq!(
+        parse_ps_progress("2/5 02_cache (implement_gate)"),
+        ParsedPsProgress {
+            phase: Some("02_cache".into()),
+            phase_index: Some(2),
+            phase_total: Some(5),
+            step: Some("implement_gate".into()),
+        }
+    );
+    assert_eq!(
+        parse_ps_progress("2/5 02_cache (review_gate)"),
+        ParsedPsProgress {
+            phase: Some("02_cache".into()),
+            phase_index: Some(2),
+            phase_total: Some(5),
+            step: Some("review_gate".into()),
+        }
+    );
+    assert_eq!(
+        parse_ps_progress("waiting_input"),
+        ParsedPsProgress {
+            phase: None,
+            phase_index: None,
+            phase_total: None,
+            step: Some("waiting_input".into()),
+        }
+    );
+    assert_eq!(
+        parse_ps_progress("1/2 01_spec (waiting_input)"),
+        ParsedPsProgress {
+            phase: Some("01_spec".into()),
+            phase_index: Some(1),
+            phase_total: Some(2),
+            step: Some("waiting_input".into()),
+        }
+    );
+    for unknown in [
+        "",
+        "   ",
+        "preparing workspace",
+        "0/5 p (step)",
+        "2/0 p (step)",
+        "1/2",
+    ] {
+        assert_eq!(
+            parse_ps_progress(unknown),
+            ParsedPsProgress::default(),
+            "{unknown:?}"
+        );
+    }
+}
+
+#[test]
+fn resolves_ps_agent_for_run_gate_logs_missing_and_non_run_commands() {
+    use shikiban_core::reifu::{
+        parse_ps_progress, resolve_ps_agent, PhaseRunRecord, PsProcess, RunState,
+    };
+
+    let make_proc = |command: &str, options: &[&str], progress: &str| PsProcess {
+        id: "id".into(),
+        pid: 1,
+        command: command.into(),
+        dir: SAMPLE_DIR.into(),
+        options: options.iter().map(|s| (*s).to_string()).collect(),
+        progress: progress.into(),
+        started_at: String::new(),
+        elapsed_ms: 0,
+        canceling: false,
+    };
+    let make_state = |agent: &str, reviewer: &str, phases: Vec<PhaseRunRecord>| RunState {
+        version: 1,
+        run_id: "r1".into(),
+        started_at: String::new(),
+        updated_at: String::new(),
+        agent: agent.into(),
+        reviewer: reviewer.into(),
+        no_review: reviewer.is_empty(),
+        no_commit: false,
+        notify: None,
+        run_dir: String::new(),
+        phases,
+    };
+    let make_phase = |name: &str, status: PhaseStatus, agent: Option<&str>| PhaseRunRecord {
+        file: format!("prompts/phases/{name}.md"),
+        name: name.into(),
+        status,
+        agent: agent.map(str::to_owned),
+        base_commit: None,
+        review_base: None,
+        commit_base: None,
+        implement_commit: None,
+        review_commit: None,
+        implement_log: String::new(),
+        review_report: String::new(),
+        commands_log: None,
+        denied_commands: vec![],
+        duration_ms: 0,
+        implement_diff: None,
+        resume_step: None,
+        error: None,
+        failure_kind: None,
+        limit_agent: None,
+        limit_until: None,
+        gate_attempts: 0,
+        gate_command: None,
+        timeout: None,
+    };
+
+    // run + logs implementing: phase agent wins over run agent
+    let proc_impl = make_proc("run", &["--agent=agy"], "2/5 02_cache (implement)");
+    let state_phase_agent = make_state(
+        "codex",
+        "claude",
+        vec![make_phase(
+            "02_cache",
+            PhaseStatus::Implementing,
+            Some("agy"),
+        )],
+    );
+    assert_eq!(
+        resolve_ps_agent(
+            &proc_impl,
+            &parse_ps_progress(&proc_impl.progress),
+            Some(&state_phase_agent)
+        )
+        .as_deref(),
+        Some("agy")
+    );
+
+    // run + logs implementing: falls back to run agent when phase agent is None
+    let state_run_agent = make_state(
+        "codex",
+        "claude",
+        vec![make_phase("02_cache", PhaseStatus::Implementing, None)],
+    );
+    assert_eq!(
+        resolve_ps_agent(
+            &proc_impl,
+            &parse_ps_progress(&proc_impl.progress),
+            Some(&state_run_agent)
+        )
+        .as_deref(),
+        Some("codex")
+    );
+
+    // run + logs reviewing -> reviewer
+    let proc_rev = make_proc(
+        "run",
+        &["--agent=codex", "--reviewer=claude"],
+        "2/5 02_cache (review)",
+    );
+    let state_rev = make_state(
+        "codex",
+        "claude",
+        vec![make_phase(
+            "02_cache",
+            PhaseStatus::Reviewing,
+            Some("codex"),
+        )],
+    );
+    assert_eq!(
+        resolve_ps_agent(
+            &proc_rev,
+            &parse_ps_progress(&proc_rev.progress),
+            Some(&state_rev)
+        )
+        .as_deref(),
+        Some("claude")
+    );
+
+    // run + *_gate -> always None even if logs say implementing/reviewing
+    for gate_progress in [
+        "2/5 02_cache (implement_gate)",
+        "2/5 02_cache (review_gate)",
+    ] {
+        let proc_gate = make_proc(
+            "run",
+            &["--agent=codex", "--reviewer=claude"],
+            gate_progress,
+        );
+        assert_eq!(
+            resolve_ps_agent(
+                &proc_gate,
+                &parse_ps_progress(&proc_gate.progress),
+                Some(&state_rev)
+            ),
+            None
+        );
+    }
+
+    // run + logs missing -> fallback to options
+    assert_eq!(
+        resolve_ps_agent(&proc_impl, &parse_ps_progress(&proc_impl.progress), None).as_deref(),
+        Some("agy")
+    );
+    assert_eq!(
+        resolve_ps_agent(&proc_rev, &parse_ps_progress(&proc_rev.progress), None).as_deref(),
+        Some("claude")
+    );
+    let proc_no_opts = make_proc("run", &[], "2/5 02_cache (implement)");
+    assert_eq!(
+        resolve_ps_agent(
+            &proc_no_opts,
+            &parse_ps_progress(&proc_no_opts.progress),
+            None
+        ),
+        None
+    );
+
+    // non-run commands -> --agent= from options, or None
+    for cmd in ["feature", "spec review", "lessons extract"] {
+        let with_agent = make_proc(cmd, &["--agent=claude"], "waiting_input");
+        assert_eq!(
+            resolve_ps_agent(&with_agent, &parse_ps_progress(&with_agent.progress), None)
+                .as_deref(),
+            Some("claude")
+        );
+        let without_agent = make_proc(cmd, &[], "");
+        assert_eq!(
+            resolve_ps_agent(
+                &without_agent,
+                &parse_ps_progress(&without_agent.progress),
+                None
+            ),
+            None
+        );
+    }
+}
