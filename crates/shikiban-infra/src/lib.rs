@@ -1,4 +1,5 @@
 pub mod app_icon;
+pub mod chat;
 pub mod exec;
 pub mod fs;
 pub mod git_client;

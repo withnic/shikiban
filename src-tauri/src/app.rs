@@ -37,12 +37,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(crate::updates::Updates::default())
         .manage(crate::runs::Runs::default())
+        .manage(crate::chat::Chats::default())
         .manage(crate::executables::DetectionGeneration::default())
         .manage(crate::setup::SetupManager::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<crate::runs::Runs>().intercept_close(window) {
                     api.prevent_close();
+                } else {
+                    window.state::<crate::chat::Chats>().cancel_all_for_exit();
                 }
             }
         })
@@ -104,6 +107,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_project_status,
             crate::overview::get_project_overview,
             crate::overview::list_running,
+            crate::chat::chat_send,
+            crate::chat::chat_cancel,
+            crate::chat::chat_reset,
             crate::project_docs::list_project_docs,
             crate::project_docs::read_project_doc,
             commands::reifu_sync,

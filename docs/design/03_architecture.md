@@ -41,6 +41,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `state` | `state.json` の型、`projects` の追加・更新・上限、一覧の並び |
 |  | `path_policy` | UNC の拒否、プロジェクト内判定（正規化済みのパス同士で比較）、新しいプロジェクト名の検査 |
 |  | `launch` | エージェント・エディターの定義と作業ディレクトリ・最初の指示から `LaunchPlan`（program / args / cwd / 方式）を作る。`{prompt}` の置き換え、`.cmd` の包み方、`wt` の `;` エスケープ、危険文字の拒否 |
+|  | `chat` | AI チャット（仕様 022 §3.6）の AI 列挙・本文と会話 ID の検査・引数と標準入力の組み立て・1 行 1 JSON 出力の解析 |
 |  | `reifu` | reifu の引数の組み立てと、JSON / NDJSON の型と解析、終了コードの意味づけ、ランの表示状態のリデューサー |
 |  | `git` | Git の引数の組み立てと、`status --porcelain -z` の解析 |
 |  | `stage` | 段階の判定（02 §4.2）と「次にやること」 |
@@ -49,6 +50,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 |  | `fs` | `FsProbe` の実装（`dunce::canonicalize`）、ツリーの 1 階層分の列挙、ワークスペースフォルダー直下の reifu プロジェクトと bare 構成のワークツリー（`<hub>/*`・`<hub>/worktrees/*`）の列挙、`add_project` 時の `<hub>` 既定ワークツリー解決 |
 |  | `exec` | 実行ファイルの解決（絶対パス、`PATH` / `PATHEXT`、既知の場所、App Execution Alias）と、単発の子プロセスの実行（`CREATE_NO_WINDOW`、タイムアウト、stdout / stderr の並行読み取り）。reifu と Git の共通部分 |
 |  | `launch` | `LaunchPlan` の実行（`wt.exe` の有無の判定、`CREATE_NEW_CONSOLE`、待たずに切り離す） |
+|  | `chat` | AI チャット子プロセスの実行（別スレッドで標準入力へ書いて閉じ、stdout / stderr を並行読み取り。Windows の Job Object によるプロセスツリーごとの停止と `.cmd` の包み方） |
 |  | `app_icon` | 作ったアプリのアイコン（`build/icon.png`）の読み込みと、PNG・大きさを確かめてからの置き換え |
 |  | `installer` | 出力先フォルダー直下から最新のインストーラー（`.exe` / `.msi`）を検出する（仕様 021） |
 |  | `references` | Phase 0 の資料を `docs/references/` にコピーする（上限・同じ名前の番号付け・プロジェクトの外を指すリンクの拒否） |
@@ -57,6 +59,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 | `src-tauri` | `main` / `app` | プラグイン登録、多重起動の防止、ウィンドウを閉じるときの確認、起動時バックグラウンド検出（実行ファイル・セットアップ） |
 |  | `commands` | UI 向け IPC コマンド（§2.2） |
 |  | `runs` | 実行中のランの一覧（プロジェクトごとに 1 つ）、進捗イベントの送信、終了時の一括中止 |
+|  | `chat` | AI チャット IPC（`chat_send` / `chat_cancel` / `chat_reset`）、`chat-event` の送信、「プロジェクト × AI」ごとの会話 ID と同時送信の排他、アプリ終了時の一括停止 |
 |  | `settings` | 設定画面からの変更を検証してアトミックに保存し、設定の更新を通知する |
 |  | `updates` | reifu と shikiban の更新確認、版ごとの見送り、ラン・導入との排他、更新の実行 |
 |  | `executables` | 003 の実行ファイル一括検出のバックグラウンド実行と `executables-detected` 送信 |
@@ -65,7 +68,7 @@ crates/shikiban-core      純粋なドメイン（IO なし・プロセス起動
 
 ### 2.2 IPC コマンド
 
-`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
+`get_config` / `save_config(settings)` / `reload_config` / `open_config_file` / `detect_executables`、`list_projects` / `add_project` / `remove_project` / `select_project`、`list_presets` / `check_setup_target` / `preview_setup` / `apply_setup` / `git_init`、`get_project_status`（段階を含む）、`launch_agent(agent_id, dir?, prompt?: "phase0" | "add_feature" | "investigate", investigation_project?)`、`open_in_editor(editor_id)`、`list_dir(dir)`、`commit_preview` / `commit_apply(message)`、`reifu_sync(apply)` / `reifu_link(mode)`、`reifu_run_start(project, options?, network?, recovery?)` / `reifu_investigate(project, secret_scan?)` / `reifu_scan_unpushed(project)` / `reifu_run_cancel(project)` / `reifu_cancel_and_exit`、`chat_send(project, agent, message, allow_edit)` / `chat_cancel(project, agent)` / `chat_reset(project, agent)`、`setup_get_status` / `setup_check` / `setup_install_item(item)` / `setup_install_required` / `setup_cancel_install` / `setup_cancel_queued(item)` / `setup_set_git_identity(name, email)` / `setup_launch_agent(agent_id)`。
 
 * パスを受け取るコマンドはすべて Rust 側で `path_policy` を通す。`prompt` は種類だけを受け取り、文字列は設定から引く（UI から任意の文字列を渡させない）。
 * `setup_install_item` は `SetupItemId` の列挙値のみ、`setup_launch_agent` は内蔵エージェント ID のみを受け取り、UI から winget のパッケージ ID・作業ディレクトリ・任意の引数を渡せない。イベントは `setup-checked`（確認結果）・`setup-state`（導入状態変化）・`setup-log`（子プロセス出力 1 行）を送る。
@@ -85,10 +88,10 @@ shikiban/
 ├── tsconfig.json
 ├── crates/
 │   ├── shikiban-core/
-│   │   ├── src/{lib,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
+│   │   ├── src/{lib,chat,config,state,path_policy,executables,launch,reifu,git,stage,setup,error}.rs
 │   │   └── tests/
 │   ├── shikiban-infra/
-│   │   ├── src/{lib,store,fs,exec,launch,references,app_icon,installer,reifu_client,git_client}.rs
+│   │   ├── src/{lib,store,fs,exec,launch,chat,references,app_icon,installer,reifu_client,git_client}.rs
 │   │   ├── src/setup/{mod,registry,reifu_download,runner}.rs
 │   │   └── tests/{fixtures/, *.rs}
 │   ├── fake-reifu/            # テスト専用の偽 reifu（環境変数で決まった出力を返す。配布物に含めない）
@@ -98,7 +101,7 @@ shikiban/
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/
-│   └── src/{main,app,commands,executables,runs,settings,setup,error}.rs
+│   └── src/{main,app,chat,commands,executables,runs,settings,setup,error}.rs
 ├── ui/
 │   ├── index.html
 │   └── src/{main,api,projects,new_project,project_view,tree,context_menu,reifu_panel,phase0_dialog,project_commands,app_icon,commit_dialog,run_view,settings,first_run_setup,toast}.ts
@@ -120,6 +123,7 @@ shikiban/
 * **子プロセス**:
   * `std::process::Command` に配列で渡し、シェルを使わない（02 §3）。`.cmd` / `.bat` だけ `cmd.exe /d /c` で包み、危険文字を拒否する。Rust 標準ライブラリの BatBadBut 対策（1.77.2 以降）にも頼るが、それだけに任せない。
   * reifu と Git、セットアップ導入コマンド（winget / npm / rustup / vswhere）は `CREATE_NO_WINDOW` で起動し、stdout と stderr を別スレッドで最後まで読み続ける（reifu の背圧の仕様に合わせる）。セットアップ導入で外から入る値は検証済みの Git の名前・メールアドレスのみで、他のコマンド・パッケージ ID・引数はすべて定数に固定する。
+  * AI チャット（仕様 022 §3.6）では、自由な文字列（本文）は必ず標準入力だけで渡し、コマンドライン引数には定数と検査済みの会話 ID（`^[0-9A-Za-z-]{1,64}$`）および設定の `AgentDef.command[1..]` だけを使う。標準入力は別スレッドで書き込んで閉じ、stdout / stderr も別スレッドで読む。`.cmd` / `.bat` は既存の `cmd.exe /d /c` の包み方と危険文字検査を再利用する。停止とアプリ終了時は Windows の Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`、失敗時は `taskkill /T /F`）でプロセスツリーごと止める。会話の中身はログやファイルに書かない。
   * Git の操作は `init` / `status` / `rev-parse` / `add -A` / `commit` と、セットアップ時の `config --global --get` / `config --global`（`user.name`・`user.email` のみ）に限る。`push` / `reset` / `checkout` / `clean` などを組み立てる関数を作らない。
   * New・導入では、ジャンクションを解決した対象の直下に `.git` がなければ、ドライブのルートまで最も近い親の `.git` ファイルまたはディレクトリを探す。プレビューで親を表示し、適用時にも reifu の起動前に再検査する。入れ子になる場合はユーザーの確認を必須とする。
 * **Tauri の権限・ネットワーク境界**:
@@ -229,3 +233,4 @@ shikiban/
 * `2026-12-29`（仕様 022 §3.1）: reifu 0.20 に合わせて最低バージョンを `0.20.0` に引き上げ、`--skip-completed` を廃止（完了済みを飛ばすのは reifu の既定）、担当の引数を `--agent` に統一した。「フェーズを選んで始める」（`--from` / `--phase`）には `--force` を付け、`--resume` と排他にする。JSON は `agent` を正としつつ、古いラン記録も読めるよう `implementer` / `implement_agent` を serde の alias で受ける。`fake-reifu` も 0.20 の出力に合わせ、廃止された `--skip-completed`・`--implementer` や `--resume --force` をエラーにしてずれをテストで検出する。
 * `2026-12-29`（仕様 022 §3.1）: 開始ダイアログの既定は前回の選択や保存済みの `run_defaults.no_review` にかかわらず「レビューなし」（`no_review: true`）にした。レビューするランでは都度レビュー担当を選ぶ運用に合わせ、意図しないレビュー起動を防ぐため。また、段階判定では `runner.phases` が空でなく `pending_phases` が空配列かつ `runner.blocked` が `false` なら、完了台帳を正として最新ランが失敗していても `blocked` にせず（未コミットの変更がなければ）`done` にする。
 * `2026-12-29`（仕様 022 §3.2）: bare 構成のリポジトリは `<hub>` 直下に `.reifu.jsonc` がなく、`.bare` フォルダーを持つ。ワークスペース列挙では `<hub>/*` と `<hub>/worktrees/*` のうち、リンク・ジャンクションを経由せず通常の `.git` ファイルと `.reifu.jsonc` の両方を持つフォルダーだけをプロジェクトとして検出し、表示名は登録済みも含めて `<hub 名> / <フォルダー名>` とする。「フォルダーを追加」で `<hub>` を選んだ場合は `main` → `master` → 最初のワークツリーを登録する。
+* `2026-12-29`（仕様 022 §3.6）: AI チャットでは、コマンドインジェクションと `.cmd` の文字数・危険文字制限を避けるため、自由な本文は標準入力だけで渡し、書き込み後すぐ閉じる（大きな本文でのパイプ詰まりを防ぐため別スレッドで書く）。Codex のチャットは準備中のダミーとし、UI の無効化に加えて Rust 側でも `chat_unavailable` で断ってプロセスを起動しない。停止時に孫プロセスを残さないよう Windows の Job Object でプロセスツリーごと終了する（ランがない終了時にも動作中のチャットを一括停止する）。また `chat_reset` では会話 ID の削除と同時に世代番号を進め、停止直後に遅れて届いた前のターンの完了が消した会話 ID を書き戻さないようにする。

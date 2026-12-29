@@ -116,6 +116,14 @@ impl Runs {
         Ok(registry.pending() != 0 || registry.closing)
     }
 
+    pub fn is_project_active(&self, canonical_root: &str) -> bool {
+        let key = normalize_path_key(canonical_root);
+        let Ok(registry) = self.0 .0.lock() else {
+            return true;
+        };
+        registry.active.contains_key(&key) || registry.starting.contains(&key)
+    }
+
     pub fn intercept_close(&self, window: &tauri::Window) -> bool {
         let (lock, _) = &*self.0;
         let mut registry = lock.lock().unwrap_or_else(|err| err.into_inner());
@@ -442,6 +450,7 @@ pub async fn reifu_cancel_and_exit(app: AppHandle) -> CommandResult<()> {
             return Err(error);
         }
         drop(registry);
+        app.state::<crate::chat::Chats>().cancel_all_for_exit();
         app.exit(0);
         Ok(())
     })

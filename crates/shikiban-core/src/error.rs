@@ -27,6 +27,7 @@ pub enum ErrorCode {
     StorageFailed,
     SetupFailed,
     Cancelled,
+    ChatUnavailable,
 }
 
 /// Tauri コマンドから UI へ返す構造化エラー。
@@ -94,6 +95,7 @@ mod tests {
             (ErrorCode::StorageFailed, "storage_failed"),
             (ErrorCode::SetupFailed, "setup_failed"),
             (ErrorCode::Cancelled, "cancelled"),
+            (ErrorCode::ChatUnavailable, "chat_unavailable"),
         ];
         for (code, expected) in cases {
             let serialized = serde_json::to_value(code).expect("serialize ErrorCode");

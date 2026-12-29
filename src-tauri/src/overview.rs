@@ -40,7 +40,7 @@ pub struct RunningProcessItem {
     pub agent: Option<String>,
 }
 
-fn resolve_listed_project(
+pub(crate) fn resolve_listed_project(
     known_projects: &[String],
     requested: &str,
     probe: &dyn FsProbe,
